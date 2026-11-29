@@ -772,6 +772,12 @@ class ExecutionClient:
             proposal = SimpleNamespace(symbol=intent.get("symbol"), action=intent.get("side"),
                                        quantity=intent.get("quantity"))
             if not reduces_only(proposal, book):
+                if intent.get("send_started") is False:
+                    return ExecutionResult(
+                        outcome_class=Outcome.NO_TRADE, execution_request_id=request_id,
+                        state_after=state,
+                        note="Loss retirement restriction: unsent intent canceled; replay is not a verified reduction.",
+                    )
                 return ExecutionResult(
                     outcome_class=Outcome.AMBIGUOUS, execution_request_id=request_id,
                     state_after=state,
@@ -786,6 +792,7 @@ class ExecutionClient:
             limit_price=intent.get("limit_price"),
             execution_request_id=request_id,
             decision_id=intent.get("decision_id"),
+            strategy_decided_at=intent.get("strategy_decided_at"),
             strategy_id=intent.get("strategy_id"),
             strategy_version=intent.get("strategy_version"),
             account_strategy_id=intent.get("account_strategy_id"),
@@ -839,8 +846,17 @@ class ExecutionClient:
             raise ValueError("instrument_type must be 'option' or 'share'")
 
         with self.session._mutation_lock:  # invariant 2: one mutation per account
+            pending = self.pending_intent()
+            # Older envelopes may already have reached the server. Replaying
+            # the same request must never turn one into a provably unsent intent.
+            send_started = (
+                pending is not None
+                and pending.get("execution_request_id") == request_id
+                and pending.get("send_started") is not False
+            )
             intent = {
                 "execution_request_id": request_id,
+                "send_started": send_started,
                 "symbol": symbol,
                 "side": side,
                 "quantity": quantity,
@@ -874,6 +890,11 @@ class ExecutionClient:
 
             last: ExecutionResult | None = None
             for attempt in range(1, self.max_attempts + 1):
+                if not intent["send_started"]:
+                    # Once this write succeeds, recovery must assume that the
+                    # POST may have reached the server even if we get no reply.
+                    intent["send_started"] = True
+                    self._persist_intent(intent)
                 started = time.monotonic()
                 try:
                     resp = self.session._request("POST", "/api/paper-trade", json=body)

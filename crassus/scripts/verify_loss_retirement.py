@@ -334,6 +334,56 @@ class RetirementTests(unittest.TestCase):
         self.assertIsNone(executor.pending_intent())
         executor.submit.assert_not_called()
 
+    def persist_entry_then_crash(self, runner):
+        executor = runner.executors[self.account.alias]
+        persist = executor._persist_intent
+
+        def crash_before_send_marker(intent):
+            if intent.get("send_started"):
+                raise OSError("crash before the first send")
+            persist(intent)
+
+        with patch.object(executor, "_persist_intent", side_effect=crash_before_send_marker):
+            with self.assertRaisesRegex(OSError, "crash before the first send"):
+                executor.submit(symbol=SYM, side="buy", quantity=1, execution_request_id="unsent-buy")
+        self.assertIs(executor.pending_intent()["send_started"], False)
+        runner.sessions[self.account.alias]._request.assert_not_called()
+
+    def test_restart_retries_eligible_unsent_entry_with_original_id(self):
+        self.payload["balance_cash"] = 9900
+        runner, _, _, orders = self.two_accounts()
+        self.persist_entry_then_crash(runner)
+        self.assertEqual(orders, [])
+
+        restarted, _, _, orders = self.two_accounts()
+        restarted.startup()
+        self.assertEqual([(alias, order["execution_request_id"], order["side"]) for alias, order in orders],
+                         [(self.account.alias, "unsent-buy", "buy")])
+        self.assertIsNone(restarted.executors[self.account.alias].pending_intent())
+
+    def test_restart_cancels_unsent_entry_and_allows_retired_account_exit(self):
+        self.payload.update(balance_cash=49, trades=[TRADE])
+        runner, _, _, orders = self.two_accounts()
+        self.persist_entry_then_crash(runner)
+        self.assertEqual(orders, [])
+        runner.loss_retirement.record(self.account.username, {"below_threshold": True})
+
+        restarted, _, _, orders = self.two_accounts()
+        restarted.startup()
+        self.assertEqual(orders, [])
+        executor = restarted.executors[self.account.alias]
+        self.assertIsNone(executor.pending_intent())
+        outcome = restarted.ledger.find_by_execution_request_id("unsent-buy")
+        self.assertEqual(outcome["outcome_class"], Outcome.NO_TRADE)
+        self.assertIn("unsent intent canceled", outcome["reason"])
+
+        with patch("crassus.runner.maybe_flatten", return_value=self.decision("sell")):
+            self.run_visit(restarted)
+        self.assertEqual([(alias, order["side"]) for alias, order in orders],
+                         [(self.account.alias, "sell")])
+        self.assertNotEqual(orders[0][1]["execution_request_id"], "unsent-buy")
+        self.assertIsNone(executor.pending_intent())
+
     def test_corrupt_receipt_pending_exit_replays_only_verified_reduction(self):
         self.payload.update(balance_cash=49, trades=[TRADE])
         runner, healthy, payloads, orders = self.two_accounts()

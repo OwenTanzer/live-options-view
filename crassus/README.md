@@ -138,7 +138,13 @@ restricts only the affected account, preserves the unreadable file and emits a
 not terminate startup or the shared cycle. That account cannot open exposure or
 register again; verified reduce-only strategy exits can continue. Pending fills
 still reconcile, but an absent pending order can replay only as a verified
-position reduction. Unverified books hold orders while healthy accounts continue.
+position reduction. The runner durably marks that a send may have started before
+the first POST. On restart, an eligible unsent intent retries with its original
+request ID. When retirement blocks replay and the runner can prove the intent
+was never sent, it records the cancellation so verified exits can resume.
+Intents that may have been sent, including older records without a send marker,
+remain pending for reconciliation when replay is prohibited. Unverified books
+hold orders while healthy accounts continue.
 Retired identities cannot register again. This is a runner entry
 stop, not Worker account closure: it does not erase history, move funds, reseed,
 or liquidate. Existing strategy, protective and scheduled exits continue until
