@@ -19,6 +19,12 @@ The browser's implementation lives separately in [site/](../site).
 
 ## Boundaries worth preserving
 
+The paper API advertises `paper_reduce_only` on `/api/me`. A paper order with
+`reduce_only: true` must shrink an existing position in that instrument without
+flipping it. The check runs inside the versioned account mutation, so it is
+reevaluated on a write conflict. The flag forms part of the idempotent request
+identity and is preserved in the execution receipt.
+
 ### One Clock observer storage and account service
 
 [`one-clock-observer.js`](one-clock-observer.js) supplies trusted ingestion and

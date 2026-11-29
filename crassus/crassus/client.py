@@ -290,6 +290,10 @@ class AccountState:
     account_closed: bool = False
     closure_reason: str | None = None
     trade_history_present: bool = True
+    starting_balance: float | None = None
+    is_bot: bool = False
+    valuation_complete: bool = False
+    paper_reduce_only: bool = False
 
     def summary(self) -> dict[str, Any]:
         """Compact form for the audit record.
@@ -302,6 +306,7 @@ class AccountState:
         return {
             "username": self.username,
             "balance_cash": self.balance_cash,
+            "starting_balance": self.starting_balance,
             "trade_count": len(self.trades),
             **({"trade_history_present": False} if not self.trade_history_present else {}),
             "fetched_at": self.fetched_at,
@@ -339,6 +344,8 @@ class AccountSession:
         self.timeout_s = timeout_s
         self.http = requests.Session()
         self.liquidated = False
+        self.registration_allowed = True
+        self.recovery_reduce_only = False
         self._mutation_lock = threading.Lock()
         # Bounded provisioning state. `_now` is monotonic and injectable so the
         # backoff is testable without sleeping.
@@ -510,6 +517,8 @@ class AccountSession:
 
     def _provision(self) -> None:
         """One bounded registration attempt, with backoff and a mismatch cooldown."""
+        if not self.registration_allowed:
+            raise ConfigError("Loss-retired account cannot be provisioned again.")
         now = self._now()
         if now < self._credential_mismatch_until:
             raise ConfigError(
@@ -637,6 +646,12 @@ class AccountSession:
             trade_history_present=isinstance(payload.get("trades"), list),
             account_closed=payload.get("account_closed") is True,
             closure_reason=payload.get("closure_reason"),
+            starting_balance=payload.get("starting_balance"),
+            is_bot=payload.get("is_bot") is True,
+            paper_reduce_only=payload.get("paper_reduce_only") is True,
+            valuation_complete=(payload.get("trade_history_complete") is True
+                                and payload.get("username") == self.account.username
+                                and type(payload.get("balance_cash")) in (int, float)),
         )
 
 
@@ -654,6 +669,7 @@ class ExecutionResult:
     latency_ms: float | None = None
     state_after: AccountState | None = None
     note: str | None = None
+    quarantine: bool = False
 
 
 class ExecutionClient:
@@ -763,6 +779,16 @@ class ExecutionClient:
 
         request_id = intent["execution_request_id"]
         state = self.session.me()
+        restricted = getattr(self.session, "recovery_reduce_only", False)
+        if restricted:
+            from .retirement import verified_book, reduces_only
+            book = verified_book(state, self.session.account.username)
+            if book is None:
+                return ExecutionResult(
+                    outcome_class=Outcome.AMBIGUOUS, execution_request_id=request_id,
+                    state_after=state,
+                    note="Loss retirement restriction: pending intent retained; account history is unverified.",
+                )
         found = self.find_trade(request_id, state)
         if found:
             return ExecutionResult(
@@ -773,6 +799,34 @@ class ExecutionClient:
                 note="Recovered in-flight intent: server already holds this trade; not resubmitted.",
             )
 
+        if restricted:
+            from types import SimpleNamespace
+            proposal = SimpleNamespace(symbol=intent.get("symbol"), action=intent.get("side"),
+                                       quantity=intent.get("quantity"))
+            unsent = intent.get("send_started") is False
+            unguarded = intent.get("reduce_only") is not True
+            # A fresh read cannot fence a later fill. Preserve the request
+            # identity of a possibly-sent unguarded order in quarantine.
+            if not reduces_only(proposal, book) or (unguarded and not unsent):
+                if unsent:
+                    return ExecutionResult(
+                        outcome_class=Outcome.NO_TRADE, execution_request_id=request_id,
+                        state_after=state,
+                        note="Loss retirement restriction: unsent intent canceled; replay is not a verified reduction.",
+                    )
+                return ExecutionResult(
+                    outcome_class=Outcome.AMBIGUOUS, execution_request_id=request_id,
+                    state_after=state,
+                    note="Loss retirement restriction: pending intent quarantined for fill reconciliation.",
+                    quarantine=True,
+                )
+
+        reduce_only = restricted or intent.get("reduce_only") is True
+        if reduce_only and not state.paper_reduce_only:
+            return ExecutionResult(
+                outcome_class=Outcome.AMBIGUOUS, execution_request_id=request_id,
+                state_after=state, note="Paper API has not advertised reduce-only execution.",
+            )
         result = self.submit(
             symbol=intent["symbol"],
             side=intent["side"],
@@ -781,6 +835,7 @@ class ExecutionClient:
             limit_price=intent.get("limit_price"),
             execution_request_id=request_id,
             decision_id=intent.get("decision_id"),
+            strategy_decided_at=intent.get("strategy_decided_at"),
             strategy_id=intent.get("strategy_id"),
             strategy_version=intent.get("strategy_version"),
             account_strategy_id=intent.get("account_strategy_id"),
@@ -790,6 +845,7 @@ class ExecutionClient:
             market_snapshot_url_or_hash=intent.get("market_snapshot_url_or_hash"),
             market_snapshot_lineage=intent_lineage(intent.get("market_snapshot_lineage")),
             account_state_before=intent.get("account_state_before"),
+            **({"reduce_only": True} if reduce_only else {}),
         )
         result.note = "Replayed a persisted in-flight intent that the server had not recorded."
         return result
@@ -816,6 +872,7 @@ class ExecutionClient:
         market_snapshot_url_or_hash: str | None = None,
         market_snapshot_lineage: dict[str, Any] | None = None,
         account_state_before: dict[str, Any] | None = None,
+        reduce_only: bool = False,
     ) -> ExecutionResult:
         """Execute one intent, with bounded retry and mandatory reconciliation.
 
@@ -834,8 +891,19 @@ class ExecutionClient:
             raise ValueError("instrument_type must be 'option' or 'share'")
 
         with self.session._mutation_lock:  # invariant 2: one mutation per account
+            pending = self.pending_intent()
+            # Older envelopes may already have reached the server. Replaying
+            # the same request must never turn one into a provably unsent intent.
+            send_started = (
+                pending is not None
+                and pending.get("execution_request_id") == request_id
+                and pending.get("send_started") is not False
+            )
+            if send_started and pending.get("reduce_only") is True:
+                reduce_only = True
             intent = {
                 "execution_request_id": request_id,
+                "send_started": send_started,
                 "symbol": symbol,
                 "side": side,
                 "quantity": quantity,
@@ -854,6 +922,8 @@ class ExecutionClient:
                 "account_state_before": account_state_before,
                 "created_utc": clock.iso_utc(),
             }
+            if reduce_only:
+                intent["reduce_only"] = True
             self._persist_intent(intent)  # invariant 1: persist before sending
 
             body = {
@@ -866,9 +936,16 @@ class ExecutionClient:
                 body.update(order_type="limit", limit_price=limit_price)
             if instrument_type is not None:
                 body["instrument_type"] = instrument_type
+            if reduce_only:
+                body["reduce_only"] = True
 
             last: ExecutionResult | None = None
             for attempt in range(1, self.max_attempts + 1):
+                if not intent["send_started"]:
+                    # Once this write succeeds, recovery must assume that the
+                    # POST may have reached the server even if we get no reply.
+                    intent["send_started"] = True
+                    self._persist_intent(intent)
                 started = time.monotonic()
                 try:
                     resp = self.session._request("POST", "/api/paper-trade", json=body)
@@ -877,9 +954,9 @@ class ExecutionClient:
                     # record the margin call in the ledger and call
                     # `finalize()` before this intent is cleared.
                     raise
-                except AmbiguousExecution as exc:
-                    # Invariant 3: never retry blind after a timeout -- ask the
-                    # server whether the trade landed before sending anything.
+                except (AmbiguousExecution, TransportError) as exc:
+                    # A failed POST can lose the response after the server
+                    # received it. Reconcile before retrying the same request.
                     latency = (time.monotonic() - started) * 1000
                     resolved = self._reconcile_after_ambiguity(request_id, latency, str(exc))
                     if resolved:
@@ -892,19 +969,15 @@ class ExecutionClient:
                     )
                     self._sleep_backoff(attempt)
                     continue
-                except TransportError as exc:
-                    latency = (time.monotonic() - started) * 1000
-                    last = ExecutionResult(
-                        outcome_class=Outcome.TRANSPORT_ERROR,
-                        execution_request_id=request_id,
-                        latency_ms=latency,
-                        note=str(exc),
-                    )
-                    self._sleep_backoff(attempt)
-                    continue
-
                 latency = (time.monotonic() - started) * 1000
                 payload = self._body(resp)
+
+                if resp.status_code == 409 and isinstance(payload, dict) and payload.get("status") == "pending":
+                    return ExecutionResult(
+                        outcome_class=Outcome.AMBIGUOUS, execution_request_id=request_id,
+                        http_status=409, server_response=payload, latency_ms=latency,
+                        note="Paper API still has this request pending.",
+                    )
 
                 if resp.status_code < 300:
                     # Not cleared here -- the caller records this in the
@@ -921,13 +994,14 @@ class ExecutionClient:
                     )
 
                 if resp.status_code == 429:
-                    last = ExecutionResult(
-                        outcome_class=Outcome.RATE_LIMITED,
-                        execution_request_id=request_id,
-                        http_status=429,
-                        server_response=payload,
-                        latency_ms=latency,
-                    )
+                    if last is None or last.outcome_class != Outcome.AMBIGUOUS:
+                        last = ExecutionResult(
+                            outcome_class=Outcome.RATE_LIMITED,
+                            execution_request_id=request_id,
+                            http_status=429,
+                            server_response=payload,
+                            latency_ms=latency,
+                        )
                     self._sleep_backoff(attempt)
                     continue
 
