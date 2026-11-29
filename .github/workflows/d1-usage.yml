@@ -1,4 +1,4 @@
-name: D1 daily account budget
+name: D1 account usage and billing budget
 on:
   schedule:
     - cron: '7,37 * * * *'
@@ -17,8 +17,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Check account-wide rows since midnight UTC
+      - name: Report daily rows and check Workers Paid billing-period usage
         env:
           CLOUDFLARE_ACCOUNT_ID: 413bc8abe4485cf2a2e0d9f534436ade
           CLOUDFLARE_API_TOKEN: ${{ secrets.D1_ANALYTICS_READ_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          D1_BILLING_READ_TOKEN: ${{ secrets.D1_BILLING_READ_TOKEN }}
         run: node scripts/d1-usage.mjs
