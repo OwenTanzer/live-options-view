@@ -218,6 +218,7 @@ export async function handlePaperTrade(request, env) {
     exp: quoteResult.exp,
     side: body.side,
     qty: body.qty,
+    ...(body.reduce_only === true ? { reduce_only: true } : {}),
     order_id: executionId,
     order_type: body.order_type ?? 'market',
     limit_price: body.order_type === 'limit' ? body.limit_price : null,
@@ -238,6 +239,7 @@ export async function handlePaperTrade(request, env) {
       instrument_type: body.instrument_type ?? 'option',
       side: body.side,
       qty: body.qty,
+      ...(body.reduce_only === true ? { reduce_only: true } : {}),
       order_type: body.order_type ?? 'market',
       limit_price: body.order_type === 'limit' ? body.limit_price : null,
       username: session.username,
@@ -325,6 +327,15 @@ export async function handlePaperTrade(request, env) {
       if (held?.pos && JSON.stringify(held.contract) !== JSON.stringify(trade.contract)) return { error: 'metadata_changed' };
     }
     if (record.account_closed) return { error: 'account_closed' };
+    if (trade.reduce_only) {
+      // A late fill can change the position after the runner has read it.
+      // Check inside the versioned account mutation, including on a CAS retry.
+      const held = computeBookFromTrades(record.trades)[trade.sym];
+      const available = (held?.pos ?? 0) * (trade.side === 'sell' ? 1 : -1);
+      if (held?.instrument_type !== trade.instrument_type || !(available >= trade.qty)) {
+        return { error: 'reduce_only_would_increase_exposure' };
+      }
+    }
     if (trade.instrument_type === 'prediction' && (Date.now() >= Date.parse(trade.prediction.rules.cutoff) || Date.now() - Date.parse(trade.quote_ts) > 15000)) return { error: 'stale_prediction' };
     if (trade.side === 'buy' && (record.balance_cash < 0 || -cashDelta > record.balance_cash)) {
       const marginLimit = Number(record.paper_margin_limit ?? 1);
@@ -357,7 +368,7 @@ export async function handlePaperTrade(request, env) {
     };
   });
 
-  if (['quote_expired', 'metadata_changed', 'position_budget'].includes(kvOutcome.error)) {
+  if (['quote_expired', 'metadata_changed', 'position_budget', 'reduce_only_would_increase_exposure'].includes(kvOutcome.error)) {
     const rejection = { ...common, error: kvOutcome.error, status: 'rejected', http_status: 409 };
     try {
       const finalized = await finalizeExecutionRequest(executionStore, key, rejection, reserved.etag);

@@ -43,6 +43,7 @@ from .client import (
     Book,
     CrassusError,
     ExecutionClient,
+    ExecutionResult,
     RateLimiter,
 )
 from .config import (
@@ -342,7 +343,9 @@ class Runner:
                 continue
 
             self._recover_pending(account)
-            if getattr(state, "account_closed", False) and not self.executors[account.alias].pending_intent():
+            if (getattr(state, "account_closed", False)
+                    and not self.executors[account.alias].pending_intent()
+                    and not getattr(session, "recovery_reduce_only", False)):
                 self._retire_closed(account, state)
 
     def _recover_pending(self, account: Any) -> bool:
@@ -360,8 +363,8 @@ class Runner:
            `execution_request_id` before touching the server makes recovery
            idempotent across restarts.
 
-        Returns True if a pending intent was found and handled (whether or
-        not that produced a new ledger record).
+        Returns True when a pending intent consumed this visit. A quarantined
+        intent moves out of the active slot so verified exits can still run.
         """
         executor = self.executors[account.alias]
         intent = executor.pending_intent()
@@ -369,6 +372,18 @@ class Runner:
             return False
 
         request_id = intent.get("execution_request_id")
+        loss_store = getattr(self, "loss_retirement", None)
+        quarantined = {}
+        if loss_store is not None and getattr(self.sessions[account.alias], "recovery_reduce_only", False):
+            try:
+                quarantined = loss_store.quarantined(account.username)
+            except (OSError, ValueError) as exc:
+                self._loss_error(account, exc, "quarantine_read")
+                return True
+            if request_id in quarantined:
+                # A crash after the durable copy can leave both markers.
+                executor.finalize(request_id)
+                return False
         existing = self.ledger.find_by_execution_request_id(request_id) if request_id else None
         if existing and not _unresolved(existing.get("outcome_class")):
             # A *resolved* record already exists for this execution -- the
@@ -383,10 +398,29 @@ class Runner:
             executor.finalize(request_id)
             return True
 
-        recovered = executor.recover_pending()
+        recovered = executor.recover_pending(**({"has_quarantine": True} if quarantined else {}))
         if not recovered:
             return False
 
+        if recovered.quarantine:
+            try:
+                loss_store.save_quarantine(account.username, {**quarantined, request_id: intent})
+            except (OSError, ValueError) as exc:
+                self._loss_error(account, exc, "quarantine_write")
+                return True
+            self._record_recovered(account, intent, recovered)
+            executor.finalize(request_id)
+            return False
+
+        self._record_recovered(account, intent, recovered)
+        if _unresolved(recovered.outcome_class):
+            log.warning("%s: replay still ambiguous after recovery; intent retained for the next pass.",
+                        account.alias)
+        else:
+            executor.finalize(recovered.execution_request_id)
+        return True
+
+    def _record_recovered(self, account: Any, intent: dict, recovered: ExecutionResult) -> None:
         log.warning("%s: %s", account.alias, recovered.note)
         self.ledger.record(
             decision_id=intent.get("decision_id") or self.ledger.new_decision_id(),
@@ -414,18 +448,26 @@ class Runner:
             latency_ms=recovered.latency_ms,
             account_state_after=recovered.state_after.summary() if recovered.state_after else None,
         )
-        if _unresolved(recovered.outcome_class):
-            # The replay itself ended ambiguous again -- still don't know
-            # whether it happened, so the envelope must survive for the
-            # next recovery pass rather than being finalized here.
-            log.warning(
-                "%s: replay still ambiguous after recovery; intent retained for the next pass.",
-                account.alias,
-            )
-        else:
-            # Only cleared now that the outcome is durably on disk in the ledger.
-            executor.finalize(recovered.execution_request_id)
-        return True
+
+    def _reconcile_quarantine(self, account: Any, state: Any, intents: dict) -> bool:
+        """Reconcile fills from verified history without reissuing quarantined orders."""
+        if not intents or verified_book(state, account.username) is None:
+            return bool(intents)
+        fills = {trade.get("execution_request_id"): trade for trade in state.trades
+                 if isinstance(trade.get("execution_request_id"), str)}
+        remaining = intents.copy()
+        for request_id in intents.keys() & fills.keys():
+            existing = self.ledger.find_by_execution_request_id(request_id)
+            if not existing or _unresolved(existing.get("outcome_class")):
+                self._record_recovered(account, intents[request_id], ExecutionResult(
+                    Outcome.RECONCILED_AFTER_AMBIGUITY, request_id,
+                    server_response=fills[request_id], state_after=state,
+                    note="Reconciled a late fill from the retirement quarantine.",
+                ))
+            del remaining[request_id]
+        if remaining != intents:
+            self.loss_retirement.save_quarantine(account.username, remaining)
+        return bool(remaining)
 
     def run(self) -> None:
         self.install_signal_handlers()
@@ -548,6 +590,9 @@ class Runner:
     def _loss_receipt(self, account: Any) -> dict | None:
         try:
             receipt = self.loss_retirement.read(account.username)
+            if (receipt is None and account.username not in self.loss_restrictions
+                    and self.loss_retirement.quarantined(account.username)):
+                receipt = {"status": "receipt_unavailable", "reason": "pending_retirement_reconciliation"}
         except (OSError, ValueError, TypeError) as exc:
             return self._loss_error(account, exc, "read")
         if receipt is not None:
@@ -623,7 +668,19 @@ class Runner:
             )
             return
 
+        quarantine_pending = False
+        if retirement is not None:
+            try:
+                quarantine_pending = self._reconcile_quarantine(
+                    account, state, loss_store.quarantined(account.username)
+                )
+            except (OSError, ValueError) as exc:
+                self._loss_error(account, exc, "quarantine_reconcile")
+                return
+
         if getattr(state, "account_closed", False):
+            if quarantine_pending:
+                return
             self._retire_closed(account, state, snapshot)
             return
 
@@ -653,7 +710,7 @@ class Runner:
                 session.registration_allowed = False
                 session.recovery_reduce_only = True
                 base["loss_retirement"] = retirement
-                if (book.is_flat and state.username == account.username
+                if (book.is_flat and not quarantine_pending and state.username == account.username
                         and retirement.get("status") != "receipt_unavailable"
                         and verified_value(state, book, lambda _: {}) is not None):
                     self.ledger.record(**base, outcome_class=Outcome.NO_TRADE,
@@ -792,6 +849,9 @@ class Runner:
                 verified_book(state, account.username) is None or not reduces_only(decision, book)):
             decision = Decision.no_trade("Loss retirement blocks new or increased exposure.",
                                          decision.strategy_id, decision.strategy_version)
+        if retirement is not None and decision.is_trade and not state.paper_reduce_only:
+            decision = Decision.no_trade("Paper API has not advertised reduce-only execution.",
+                                         decision.strategy_id, decision.strategy_version)
 
         if arm:
             if arm == "baseline" and decision.action == "buy":
@@ -892,6 +952,7 @@ class Runner:
         try:
             result = executor.submit(
                 **({"execution_request_id": decision_id} if arm or account.strategy_id in PIN_EPISODES else {}),
+                **({"reduce_only": True} if retirement is not None else {}),
                 symbol=decision.symbol,
                 side=decision.action,
                 quantity=decision.quantity,

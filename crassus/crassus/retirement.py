@@ -135,6 +135,21 @@ class LossRetirement:
         atomic_json(self.path(username), receipt)
         return receipt
 
+    def quarantined(self, username):
+        path = self.path(username).with_suffix(".quarantine.json")
+        try:
+            intents = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        if not isinstance(intents, dict) or any(
+                not isinstance(intent, dict) or intent.get("execution_request_id") != request_id
+                for request_id, intent in intents.items()):
+            raise ValueError("Invalid loss retirement quarantine")
+        return intents
+
+    def save_quarantine(self, username, intents):
+        atomic_json(self.path(username).with_suffix(".quarantine.json"), intents)
+
 
 def reduces_only(decision, book):
     position = book.positions.get(decision.symbol)

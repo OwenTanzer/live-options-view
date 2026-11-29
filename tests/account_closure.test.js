@@ -29,10 +29,14 @@ const assert = require('node:assert/strict');
   });
   await updateBotIndex(env, [], { ready: true });
   const realFetch = global.fetch;
+  const option = 'QQQ261125C00600000';
   global.fetch = async () => {
     quotes++;
-    return Response.json({ quotes: [{ symbol: 'AAPL', instrument_class: 'equity',
-      bid: 99, ask: 100, bid_ts: new Date().toISOString(), ask_ts: new Date().toISOString() }] });
+    const stamp = new Date().toISOString();
+    return Response.json({ quotes: [
+      { symbol: 'AAPL', instrument_class: 'equity', bid: 99, ask: 100, bid_ts: stamp, ask_ts: stamp },
+      { symbol: option, strike: 600, type: 'call', exp: '2026-11-25', bid: 1, ask: 1, bid_ts: stamp, ask_ts: stamp },
+    ] });
   };
   const call = (path, body, cookie = '', headers = {}) => worker.fetch(new Request(`https://fixture.invalid${path}`, {
     method: body === undefined ? 'GET' : 'POST',
@@ -57,6 +61,7 @@ const assert = require('node:assert/strict');
     assert.equal(legacy.starting_balance, null, 'missing seed is unknown, never invented');
     assert.equal(legacy.is_bot, true);
     assert.equal(legacy.trade_history_complete, true);
+    assert.equal(legacy.paper_reduce_only, true);
     const marked = await storage.users.get('fixture_bot');
     marked.starting_balance = 20000;
     marked.trades = [{ sym: 'private-future', instrument_type: 'futures_option', side: 'buy', qty: 1, price: 1 }];
@@ -99,6 +104,50 @@ const assert = require('node:assert/strict');
     const h = await call('/api/paper-trade', intent('32345678-1234-4234-8234-123456789abc'), human);
     assert.equal(h.status, 400);
     assert.equal((await storage.users.get('fixture_human')).account_closed, undefined);
+
+    const guarded = await seed('fixture_reduce_only');
+    const long = await storage.users.get('fixture_reduce_only');
+    const held = { sym: option, instrument_type: 'option', side: 'buy', qty: 1, price: 1 };
+    long.trades = [held];
+    await storage.users.put(long.username, long);
+    const sell = { ...intent('42345678-1234-4234-8234-123456789abc'),
+      sym: option, instrument_type: 'option', side: 'sell', reduce_only: true };
+    assert.equal((await call('/api/paper-trade', sell, guarded)).status, 201);
+    assert.equal((await call('/api/paper-trade', sell, guarded)).status, 200, 'guarded exit replays by request ID');
+    assert.equal((await call('/api/paper-trade', { ...sell, reduce_only: false }, guarded)).status, 409);
+
+    // The initial D1 read passes the guard, but a late sell commits before
+    // the guarded write. The CAS retry must recheck and reject on the flat book.
+    const reopened = await storage.users.get(long.username);
+    reopened.trades.push(held);
+    await storage.users.put(long.username, reopened);
+    const originalPrepare = env.DB.prepare;
+    let lateFill = false;
+    env.DB.prepare = function (sql) {
+      const statement = originalPrepare.call(this, sql);
+      if (!sql.startsWith('UPDATE users SET record = ?, version = ?, updated_at = ?')) return statement;
+      return { bind: (...args) => ({ run: async () => {
+        if (!lateFill) {
+          lateFill = true;
+          const current = await storage.users.get(long.username);
+          current.version++;
+          current.balance_cash += 100;
+          current.trades.push({ ...held, side: 'sell', execution_request_id: 'late-fill' });
+          await storage.users.put(long.username, current);
+        }
+        return statement.bind(...args).run();
+      } }) };
+    };
+    const staleExit = { ...sell, execution_request_id: '52345678-1234-4234-8234-123456789abc' };
+    try {
+      const race = await call('/api/paper-trade', staleExit, guarded);
+      assert.equal(race.status, 409);
+      assert.equal((await race.json()).error, 'reduce_only_would_increase_exposure');
+      assert.equal(lateFill, true);
+    } finally { env.DB.prepare = originalPrepare; }
+    assert.equal((await call('/api/paper-trade', staleExit, guarded)).status, 409, 'rejection is durable');
+    assert.equal((await storage.users.get(long.username)).trades.length, 4, 'stale exit never opens a short');
+
     for (const username of ['crassus_freuding_phelps', 'crassus_trumpwhisp_phelps', 'crassus_newton_phelps']) {
       assert.equal((await call('/api/register', { username, password })).status, 400);
       assert.equal((await call('/api/register', { username, password }, '',

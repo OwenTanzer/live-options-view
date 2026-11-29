@@ -45,6 +45,9 @@ export function validateTradeIntent(body) {
   if (!Number.isInteger(body.qty) || body.qty <= 0 || body.qty > 100_000) {
     return 'qty must be a positive integer';
   }
+  if (body.reduce_only !== undefined && typeof body.reduce_only !== 'boolean') {
+    return 'reduce_only must be a boolean';
+  }
 
   const orderType = body.order_type ?? 'market';
   if (orderType !== 'market' && orderType !== 'limit') {
@@ -71,6 +74,7 @@ export function executionIntentMatches(trade, intent) {
     (trade?.instrument_type ?? 'option') === (intent.instrument_type ?? 'option') &&
     trade?.side === intent.side &&
     trade?.qty === intent.qty &&
+    (trade?.reduce_only === true) === (intent.reduce_only === true) &&
     (trade?.order_type ?? 'market') === (intent.order_type ?? 'market') &&
     (trade?.limit_price ?? null) === (intent.limit_price ?? null);
 }

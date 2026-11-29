@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from crassus import clock
-from crassus.client import ExecutionClient, ExecutionResult, ConfigError, AmbiguousExecution
+from crassus.client import ExecutionClient, ExecutionResult, ConfigError, AmbiguousExecution, TransportError
 from crassus.config import Account
 from crassus.market import Quote
 from crassus.runner import Runner
@@ -30,7 +30,7 @@ class RetirementTests(unittest.TestCase):
         self.account = Account("Loss", "loss_fixture", "local-password", "smoke_atm_roundtrip")
         self.payload = dict(username=self.account.username, balance_cash=99.99,
                             starting_balance=10000, is_bot=True,
-                            trade_history_complete=True, trades=[])
+                            trade_history_complete=True, paper_reduce_only=True, trades=[])
         self.strategy = Mock(return_value=self.decision("buy"))
         self.strategy.strategy_version = "test"
         self.strategy.requires_snapshot = False
@@ -327,26 +327,30 @@ class RetirementTests(unittest.TestCase):
         executor._persist_intent(intent)
         executor.submit = Mock(side_effect=AssertionError("entry must not replay"))
         self.run_visit(runner)
-        self.assertIsNotNone(executor.pending_intent())
+        self.assertIsNone(executor.pending_intent())
+        self.assertEqual(runner.loss_retirement.quarantined(self.account.username), {"pending-buy": intent})
         executor.submit.assert_not_called()
         self.payload["trades"][0] = dict(TRADE, execution_request_id="pending-buy")
         self.run_visit(runner)  # existing fill can be reconciled and recorded
         self.assertIsNone(executor.pending_intent())
+        self.assertEqual(runner.loss_retirement.quarantined(self.account.username), {})
         executor.submit.assert_not_called()
 
-    def persist_entry_then_crash(self, runner):
+    def persist_entry_then_crash(self, runner, *, after_marker=False):
         executor = runner.executors[self.account.alias]
         persist = executor._persist_intent
 
-        def crash_before_send_marker(intent):
+        def crash_before_post(intent):
             if intent.get("send_started"):
+                if after_marker:
+                    persist(intent)
                 raise OSError("crash before the first send")
             persist(intent)
 
-        with patch.object(executor, "_persist_intent", side_effect=crash_before_send_marker):
+        with patch.object(executor, "_persist_intent", side_effect=crash_before_post):
             with self.assertRaisesRegex(OSError, "crash before the first send"):
                 executor.submit(symbol=SYM, side="buy", quantity=1, execution_request_id="unsent-buy")
-        self.assertIs(executor.pending_intent()["send_started"], False)
+        self.assertIs(executor.pending_intent()["send_started"], after_marker)
         runner.sessions[self.account.alias]._request.assert_not_called()
 
     def test_restart_retries_eligible_unsent_entry_with_original_id(self):
@@ -383,6 +387,103 @@ class RetirementTests(unittest.TestCase):
                          [(self.account.alias, "sell")])
         self.assertNotEqual(orders[0][1]["execution_request_id"], "unsent-buy")
         self.assertIsNone(executor.pending_intent())
+
+    def test_restart_after_send_marker_exits_and_then_reconciles_a_late_fill(self):
+        self.payload.update(balance_cash=49, trades=[TRADE])
+        runner, _, _, orders = self.two_accounts()
+        self.persist_entry_then_crash(runner, after_marker=True)
+        self.assertEqual(orders, [])
+        runner.loss_retirement.record(self.account.username, {"below_threshold": True})
+
+        restarted, _, _, orders = self.two_accounts()
+        restarted.startup()
+        executor = restarted.executors[self.account.alias]
+        self.assertIsNone(executor.pending_intent())
+        quarantined = restarted.loss_retirement.quarantined(self.account.username)
+        self.assertIs(quarantined["unsent-buy"]["send_started"], True)
+        self.assertEqual(orders, [])
+
+        # The same state volume must make it possible to close the old
+        # position even after another restart while the entry is unresolved.
+        restarted, _, _, orders = self.two_accounts()
+        restarted.startup()
+        with patch("crassus.runner.maybe_flatten", return_value=self.decision("sell")):
+            self.run_visit(restarted)
+        self.assertEqual([(alias, order["side"], order["reduce_only"]) for alias, order in orders],
+                         [(self.account.alias, "sell", True)])
+        self.assertEqual(restarted.loss_retirement.quarantined(self.account.username), quarantined)
+        self.run_visit(restarted)
+        self.assertNotIn(self.account.alias, restarted.retired)
+
+        self.payload["trades"].append(dict(TRADE, execution_request_id="unsent-buy"))
+        with patch("crassus.runner.maybe_flatten", return_value=self.decision("sell")):
+            self.run_visit(restarted)
+        outcome = restarted.ledger.find_by_execution_request_id("unsent-buy")
+        self.assertEqual(outcome["outcome_class"], Outcome.RECONCILED_AFTER_AMBIGUITY)
+        self.assertEqual(restarted.loss_retirement.quarantined(self.account.username), {})
+        self.assertEqual([order["side"] for _, order in orders], ["sell", "sell"])
+        self.assertNotIn("unsent-buy", [order["execution_request_id"] for _, order in orders])
+        self.run_visit(restarted)
+        self.assertIn(self.account.alias, restarted.retired)
+
+    def test_restart_recovers_if_quarantine_copy_outlives_the_active_slot(self):
+        self.payload.update(balance_cash=49, trades=[TRADE])
+        runner, _, _, _ = self.two_accounts()
+        self.persist_entry_then_crash(runner, after_marker=True)
+        runner.loss_retirement.record(self.account.username, {"below_threshold": True})
+        with patch.object(runner.ledger, "record", side_effect=OSError("crash after quarantine copy")):
+            with self.assertRaisesRegex(OSError, "crash after quarantine copy"):
+                runner.startup()
+        self.assertIsNotNone(runner.executors[self.account.alias].pending_intent())
+        self.assertIn("unsent-buy", runner.loss_retirement.quarantined(self.account.username))
+
+        restarted, _, _, orders = self.two_accounts()
+        restarted.startup()
+        self.assertIsNone(restarted.executors[self.account.alias].pending_intent())
+        self.assertIn("unsent-buy", restarted.loss_retirement.quarantined(self.account.username))
+        self.assertEqual(orders, [])
+
+    def test_guarded_exit_waits_for_api_support(self):
+        self.payload.update(balance_cash=49, trades=[TRADE], paper_reduce_only=False)
+        self.runner.loss_retirement.record(self.account.username, {"below_threshold": True})
+        self.strategy.return_value = self.decision("sell")
+        self.run_visit()
+        self.assertEqual(self.submits(), 0)
+        self.payload["paper_reduce_only"] = True
+        self.run_visit()
+        self.assertIs(self.runner.executors[self.account.alias].submit.call_args.kwargs["reduce_only"], True)
+
+    def test_post_error_and_api_pending_response_keep_guarded_exit_for_reconciliation(self):
+        self.payload.update(balance_cash=49, trades=[TRADE])
+        self.runner.loss_retirement.record(self.account.username, {"below_threshold": True})
+        self.strategy.return_value = self.decision("sell")
+        session = self.runner.sessions[self.account.alias]
+        executor = ExecutionClient(session, self.runner.state_dir, backoff_base_s=0)
+        self.runner.executors[self.account.alias] = executor
+        submissions = []
+
+        def transport(method, path, **kw):
+            if method == "POST" and path == "/api/paper-trade":
+                submissions.append(kw["json"])
+                if len(submissions) == 1:
+                    raise TransportError("connection dropped after POST")
+                return FakeResponse(409, json.dumps({"status": "pending"}))
+            self.assertEqual((method, path), ("GET", "/api/me"))
+            return FakeResponse(200, json.dumps(self.payload))
+
+        session._request.side_effect = transport
+        self.run_visit()
+        pending = executor.pending_intent()
+        self.assertIs(pending["reduce_only"], True)
+        self.assertEqual(len(submissions), 2)
+        self.assertEqual(submissions[0], submissions[1])
+        request_id = pending["execution_request_id"]
+        self.payload["trades"].append(dict(TRADE, side="sell", execution_request_id=request_id))
+        self.run_visit()
+        self.assertIsNone(executor.pending_intent())
+        self.assertEqual(len(submissions), 2)
+        self.assertEqual(self.runner.ledger.find_by_execution_request_id(request_id)["outcome_class"],
+                         Outcome.RECONCILED_AFTER_AMBIGUITY)
 
     def test_corrupt_receipt_pending_exit_replays_only_verified_reduction(self):
         self.payload.update(balance_cash=49, trades=[TRADE])

@@ -275,6 +275,7 @@ class AccountState:
     starting_balance: float | None = None
     is_bot: bool = False
     valuation_complete: bool = False
+    paper_reduce_only: bool = False
 
     def summary(self) -> dict[str, Any]:
         """Compact form for the audit record.
@@ -618,6 +619,7 @@ class AccountSession:
             closure_reason=payload.get("closure_reason"),
             starting_balance=payload.get("starting_balance"),
             is_bot=payload.get("is_bot") is True,
+            paper_reduce_only=payload.get("paper_reduce_only") is True,
             valuation_complete=(payload.get("trade_history_complete") is True
                                 and payload.get("username") == self.account.username
                                 and type(payload.get("balance_cash")) in (int, float)),
@@ -638,6 +640,7 @@ class ExecutionResult:
     latency_ms: float | None = None
     state_after: AccountState | None = None
     note: str | None = None
+    quarantine: bool = False
 
 
 class ExecutionClient:
@@ -728,7 +731,7 @@ class ExecutionClient:
             (t for t in state.trades if self._trade_matches(t, execution_request_id)), None
         )
 
-    def recover_pending(self) -> ExecutionResult | None:
+    def recover_pending(self, *, has_quarantine: bool = False) -> ExecutionResult | None:
         """Resolve an intent left in flight by a crash or timeout.
 
         Follows the MOO-24 recovery procedure exactly: reload the persisted
@@ -771,7 +774,9 @@ class ExecutionClient:
             from types import SimpleNamespace
             proposal = SimpleNamespace(symbol=intent.get("symbol"), action=intent.get("side"),
                                        quantity=intent.get("quantity"))
-            if not reduces_only(proposal, book):
+            unsent = intent.get("send_started") is False
+            unguarded = intent.get("reduce_only") is not True
+            if not reduces_only(proposal, book) or (has_quarantine and unguarded and not unsent):
                 if intent.get("send_started") is False:
                     return ExecutionResult(
                         outcome_class=Outcome.NO_TRADE, execution_request_id=request_id,
@@ -781,9 +786,18 @@ class ExecutionClient:
                 return ExecutionResult(
                     outcome_class=Outcome.AMBIGUOUS, execution_request_id=request_id,
                     state_after=state,
-                    note="Loss retirement restriction: pending intent retained; replay is not a verified reduction.",
+                    note="Loss retirement restriction: pending intent quarantined for fill reconciliation.",
+                    quarantine=True,
                 )
 
+        reduce_only = intent.get("reduce_only") is True or (
+            restricted and intent.get("send_started") is False
+        )
+        if reduce_only and not state.paper_reduce_only:
+            return ExecutionResult(
+                outcome_class=Outcome.AMBIGUOUS, execution_request_id=request_id,
+                state_after=state, note="Paper API has not advertised reduce-only execution.",
+            )
         result = self.submit(
             symbol=intent["symbol"],
             side=intent["side"],
@@ -802,6 +816,7 @@ class ExecutionClient:
             market_snapshot_url_or_hash=intent.get("market_snapshot_url_or_hash"),
             market_snapshot_lineage=intent_lineage(intent.get("market_snapshot_lineage")),
             account_state_before=intent.get("account_state_before"),
+            **({"reduce_only": True} if reduce_only else {}),
         )
         result.note = "Replayed a persisted in-flight intent that the server had not recorded."
         return result
@@ -828,6 +843,7 @@ class ExecutionClient:
         market_snapshot_url_or_hash: str | None = None,
         market_snapshot_lineage: dict[str, Any] | None = None,
         account_state_before: dict[str, Any] | None = None,
+        reduce_only: bool = False,
     ) -> ExecutionResult:
         """Execute one intent, with bounded retry and mandatory reconciliation.
 
@@ -854,6 +870,8 @@ class ExecutionClient:
                 and pending.get("execution_request_id") == request_id
                 and pending.get("send_started") is not False
             )
+            if send_started and pending.get("reduce_only") is True:
+                reduce_only = True
             intent = {
                 "execution_request_id": request_id,
                 "send_started": send_started,
@@ -875,6 +893,8 @@ class ExecutionClient:
                 "account_state_before": account_state_before,
                 "created_utc": clock.iso_utc(),
             }
+            if reduce_only:
+                intent["reduce_only"] = True
             self._persist_intent(intent)  # invariant 1: persist before sending
 
             body = {
@@ -887,6 +907,8 @@ class ExecutionClient:
                 body.update(order_type="limit", limit_price=limit_price)
             if instrument_type is not None:
                 body["instrument_type"] = instrument_type
+            if reduce_only:
+                body["reduce_only"] = True
 
             last: ExecutionResult | None = None
             for attempt in range(1, self.max_attempts + 1):
@@ -903,9 +925,9 @@ class ExecutionClient:
                     # record the margin call in the ledger and call
                     # `finalize()` before this intent is cleared.
                     raise
-                except AmbiguousExecution as exc:
-                    # Invariant 3: never retry blind after a timeout -- ask the
-                    # server whether the trade landed before sending anything.
+                except (AmbiguousExecution, TransportError) as exc:
+                    # A failed POST can lose the response after the server
+                    # received it. Reconcile before retrying the same request.
                     latency = (time.monotonic() - started) * 1000
                     resolved = self._reconcile_after_ambiguity(request_id, latency, str(exc))
                     if resolved:
@@ -918,19 +940,15 @@ class ExecutionClient:
                     )
                     self._sleep_backoff(attempt)
                     continue
-                except TransportError as exc:
-                    latency = (time.monotonic() - started) * 1000
-                    last = ExecutionResult(
-                        outcome_class=Outcome.TRANSPORT_ERROR,
-                        execution_request_id=request_id,
-                        latency_ms=latency,
-                        note=str(exc),
-                    )
-                    self._sleep_backoff(attempt)
-                    continue
-
                 latency = (time.monotonic() - started) * 1000
                 payload = self._body(resp)
+
+                if resp.status_code == 409 and isinstance(payload, dict) and payload.get("status") == "pending":
+                    return ExecutionResult(
+                        outcome_class=Outcome.AMBIGUOUS, execution_request_id=request_id,
+                        http_status=409, server_response=payload, latency_ms=latency,
+                        note="Paper API still has this request pending.",
+                    )
 
                 if resp.status_code < 300:
                     # Not cleared here -- the caller records this in the
@@ -947,13 +965,14 @@ class ExecutionClient:
                     )
 
                 if resp.status_code == 429:
-                    last = ExecutionResult(
-                        outcome_class=Outcome.RATE_LIMITED,
-                        execution_request_id=request_id,
-                        http_status=429,
-                        server_response=payload,
-                        latency_ms=latency,
-                    )
+                    if last is None or last.outcome_class != Outcome.AMBIGUOUS:
+                        last = ExecutionResult(
+                            outcome_class=Outcome.RATE_LIMITED,
+                            execution_request_id=request_id,
+                            http_status=429,
+                            server_response=payload,
+                            latency_ms=latency,
+                        )
                     self._sleep_backoff(attempt)
                     continue
 
