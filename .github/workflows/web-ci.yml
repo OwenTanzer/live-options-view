@@ -71,10 +71,10 @@ jobs:
           node-version: "22"
       - name: Install locked API dependencies
         run: npm ci --prefix backend --ignore-scripts
-      - name: Check modeled daily D1 rows
+      - name: Check D1 usage monitor and modeled daily rows
         run: |
           npm ci --prefix tests/d1-budget --ignore-scripts
-          node --experimental-sqlite --test tests/d1-budget/usage.test.mjs
+          node --experimental-sqlite --test tests/d1-budget/*.test.mjs
       - name: Verify build packaging before merge
         run: node --test tests/build_stamp.test.mjs
       - name: One Clock source and cursor contract

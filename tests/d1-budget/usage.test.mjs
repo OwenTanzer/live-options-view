@@ -7,16 +7,9 @@ import { createStorage } from '../../backend/storage.js';
 import { advanceSourceCatalog, publicationCatalogPage, CATALOG_PAGE_SIZE } from '../../backend/one-clock-source-catalog.js';
 import { squeezeCatalog, catalogSources } from '../../backend/one-clock-catalog-sources.js';
 import { claimMinute, archive, budget, writeState, pruneArchive } from '../../backend/kalshi-store.js';
-import { limits, warningFraction, checkUsage } from '../../scripts/d1-usage.mjs';
-
-test('account monitor checks both row limits and refuses missing counters', () => {
-  const payload = (sum) => ({data: {viewer: {accounts: [{d1AnalyticsAdaptiveGroups: [{sum}]}]}}});
-  checkUsage(payload({rowsRead: 3_999_999, rowsWritten: 79_999}), 'fixture');
-  for (const sum of [{rowsRead: 4_000_000, rowsWritten: 0}, {rowsRead: 0, rowsWritten: 80_000}])
-    assert.throws(() => checkUsage(payload(sum), 'fixture'), /80%/);
-  assert.throws(() => checkUsage(payload({rowsRead: 0}), 'fixture'), /rowsWritten/);
-  assert.throws(() => checkUsage({errors: [{}]}, 'fixture'), /Analytics/);
-});
+// Internal daily regression budgets for the modeled workloads.
+const limits = { rowsRead: 5_000_000, rowsWritten: 100_000 };
+const warningFraction = 0.8;
 
 // Transport only. Miniflare executes real D1 statements and supplies per-statement row counters.
 const worker = `export default { async fetch(request, env) {
