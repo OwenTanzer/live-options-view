@@ -731,7 +731,7 @@ class ExecutionClient:
             (t for t in state.trades if self._trade_matches(t, execution_request_id)), None
         )
 
-    def recover_pending(self, *, has_quarantine: bool = False) -> ExecutionResult | None:
+    def recover_pending(self) -> ExecutionResult | None:
         """Resolve an intent left in flight by a crash or timeout.
 
         Follows the MOO-24 recovery procedure exactly: reload the persisted
@@ -776,8 +776,10 @@ class ExecutionClient:
                                        quantity=intent.get("quantity"))
             unsent = intent.get("send_started") is False
             unguarded = intent.get("reduce_only") is not True
-            if not reduces_only(proposal, book) or (has_quarantine and unguarded and not unsent):
-                if intent.get("send_started") is False:
+            # A fresh read cannot fence a later fill. Preserve the request
+            # identity of a possibly-sent unguarded order in quarantine.
+            if not reduces_only(proposal, book) or (unguarded and not unsent):
+                if unsent:
                     return ExecutionResult(
                         outcome_class=Outcome.NO_TRADE, execution_request_id=request_id,
                         state_after=state,
@@ -790,9 +792,7 @@ class ExecutionClient:
                     quarantine=True,
                 )
 
-        reduce_only = intent.get("reduce_only") is True or (
-            restricted and intent.get("send_started") is False
-        )
+        reduce_only = restricted or intent.get("reduce_only") is True
         if reduce_only and not state.paper_reduce_only:
             return ExecutionResult(
                 outcome_class=Outcome.AMBIGUOUS, execution_request_id=request_id,

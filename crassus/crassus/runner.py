@@ -398,7 +398,7 @@ class Runner:
             executor.finalize(request_id)
             return True
 
-        recovered = executor.recover_pending(**({"has_quarantine": True} if quarantined else {}))
+        recovered = executor.recover_pending()
         if not recovered:
             return False
 

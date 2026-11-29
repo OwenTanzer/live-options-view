@@ -137,8 +137,11 @@ restricts only the affected account, preserves the unreadable file and emits a
 `loss_retirement_receipt_error` operational event. Receipt read/write errors do
 not terminate startup or the shared cycle. That account cannot open exposure or
 register again; verified reduce-only strategy exits can continue. Pending fills
-still reconcile, but an absent pending order can replay only as a verified
-position reduction. The runner durably marks that a send may have started before
+still reconcile. A restricted account can replay a verified reduction with
+the API guard when the intent already carries it or is provably unsent.
+A possibly-sent intent without the guard goes straight to reconciliation,
+even when it would reduce the position in the current snapshot. The runner
+durably marks that a send may have started before
 the first POST. On restart, an eligible unsent intent retries with its original
 request ID. When retirement blocks replay and the runner can prove the intent
 was never sent, it records the cancellation so verified exits can resume.

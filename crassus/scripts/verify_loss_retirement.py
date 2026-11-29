@@ -487,17 +487,62 @@ class RetirementTests(unittest.TestCase):
 
     def test_corrupt_receipt_pending_exit_replays_only_verified_reduction(self):
         self.payload.update(balance_cash=49, trades=[TRADE])
-        runner, healthy, payloads, orders = self.two_accounts()
+        runner, _, _, orders = self.two_accounts()
         path = runner.loss_retirement.path(self.account.username)
         path.parent.mkdir(exist_ok=True)
         path.write_text("broken")
         executor = runner.executors[self.account.alias]
-        executor._persist_intent(dict(execution_request_id="pending-sell", symbol=SYM, side="sell", quantity=1))
-        self.run_visit(runner)
-        self.assertEqual(len(orders), 1)
-        self.assertEqual(orders[0][1]["execution_request_id"], "pending-sell")
-        self.assertIsNone(executor.pending_intent())
+        for marker in ({"send_started": False}, {"send_started": True, "reduce_only": True}):
+            with self.subTest(marker=marker):
+                self.payload["trades"] = [TRADE]
+                request_id = f"pending-sell-{marker['send_started']}"
+                executor._persist_intent(dict(execution_request_id=request_id, symbol=SYM,
+                                              side="sell", quantity=1, **marker))
+                self.run_visit(runner)
+                self.assertEqual(orders[-1][1]["execution_request_id"], request_id)
+                self.assertIs(orders[-1][1]["reduce_only"], True)
+                self.assertIsNone(executor.pending_intent())
+        self.assertEqual(len(orders), 2)
         self.assertEqual(path.read_text(), "broken")
+
+    def test_first_unguarded_exit_is_quarantined_when_fill_races_recovery_read(self):
+        for marker in ({}, {"send_started": True}):
+            with self.subTest(marker=marker):
+                self.payload.update(balance_cash=49, trades=[TRADE])
+                runner, _, _, orders = self.two_accounts()
+                store = runner.loss_retirement
+                store.record(self.account.username, {"below_threshold": True})
+                store.save_quarantine(self.account.username, {})
+                self.assertEqual(store.quarantined(self.account.username), {})
+                session = runner.sessions[self.account.alias]
+                transport = session._request.side_effect
+                executor = runner.executors[self.account.alias]
+                request_id = f"unguarded-sell-{bool(marker)}"
+                intent = dict(execution_request_id=request_id, symbol=SYM, side="sell", quantity=1, **marker)
+                executor._persist_intent(intent)
+                raced = False
+
+                def fill_after_recovery_read(method, path, **kwargs):
+                    nonlocal raced
+                    response = transport(method, path, **kwargs)
+                    if (method, path) == ("GET", "/api/me") and not raced:
+                        # Recovery receives one long, but the actual book is
+                        # already flat by the time a replay could reach it.
+                        self.payload["trades"].append(dict(TRADE, side="sell",
+                                                           execution_request_id="other-fill"))
+                        raced = True
+                    return response
+
+                session._request.side_effect = fill_after_recovery_read
+                self.run_visit(runner)
+                self.assertTrue(raced)
+                self.assertEqual(orders, [])
+                self.assertEqual(sum(t["qty"] if t["side"] == "buy" else -t["qty"]
+                                     for t in self.payload["trades"]), 0)
+                self.assertIsNone(executor.pending_intent())
+                self.assertEqual(store.quarantined(self.account.username), {request_id: intent})
+                self.assertEqual(runner.ledger.find_by_execution_request_id(request_id)["outcome_class"],
+                                 Outcome.AMBIGUOUS)
 
     def test_restricted_account_with_invalid_history_holds_without_blocking_peer(self):
         for trade in ({"sym": SYM, "side": "buy", "qty": "invalid", "price": 1}, TRADE):
