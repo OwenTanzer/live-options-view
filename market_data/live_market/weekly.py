@@ -1,9 +1,10 @@
-"""Weekly snapshots: hourly RTH option-chain archives.
+"""Weekly snapshots: 15-minute RTH option-chain archives.
 
 WHY this module: the weekly snapshot is the pipeline's archival record --
-one CSV per hourly regular-session slot, per weekly expiration, in the
+one CSV per 15-minute regular-session slot (WEEKLY_SNAPSHOT_SECS; hourly
+before this change), per weekly expiration, in the
 pipeline's 18-column schema, with a manifest entry per key. It is a
-separate rhythm from the minute snapshot (hourly, not every minute; it
+separate rhythm from the minute snapshot (every 15 minutes, not every minute; it
 archives observed contracts instead of the minute row set). Its test
 patch point (_weekly_session_bounds, stubbed by
 verify_weekly_collection) resolves through the package entry.
@@ -48,7 +49,7 @@ def _weekly_session_bounds(day: date) -> Optional[tuple[datetime, datetime]]:
 
 
 def _weekly_snapshot_slot(ts_et: datetime) -> Optional[datetime]:
-    """Return the hourly RTH slot containing ``ts_et``, or None outside RTH."""
+    """Return the WEEKLY_SNAPSHOT_SECS RTH slot containing ``ts_et``, or None outside RTH."""
     ts_et = ts_et.astimezone(ET)
     bounds = _entry._weekly_session_bounds(ts_et.date())
     if bounds is None:

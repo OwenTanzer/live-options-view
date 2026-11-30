@@ -1,6 +1,11 @@
 {
  "archive": null,
- "archive_source": "not run: waiting for a read-only export",
+ "archive_source": "not run: no archive export or access configured for this run",
+ "cadence": {
+  "after_cutover_seconds": 900,
+  "before_cutover_seconds": 3600,
+  "fifteen_min_from": null
+ },
  "plan": [
   {
    "archived_expiry": "2026-06-05",

@@ -116,3 +116,27 @@ def test_run_without_export(tmp_path):
     assert run.main(["--start", "2026-11-16", "--end", "2026-11-27", "--out", str(tmp_path)]) == 0
     rep = json.loads((tmp_path / "weekly_coverage.json").read_text())
     assert rep["archive"] is None and rep["plan_summary"]["entry_sessions"] == 9
+
+
+def test_cadence_hourly_history_and_fifteen_minute_data():
+    exp, day = date(2026, 12, 4), date(2026, 12, 1)
+    sym = "QQQ261204C00600000"
+    caps = ["0931", "0946", "1001"]
+    listing = [{"key": _key(exp, day, hhmm), "size": 1, "etag": "x", "last_modified": None}
+               for hhmm in caps]
+    bodies = {o["key"]: _csv([(day, exp, 600, "call", sym, 3, 5.0, 5.2, 600)]) for o in listing}
+
+    hourly = wc.inventory(listing, SESSIONS, bodies.get)["pairs"][0]
+    assert hourly["cadence_seconds"] == 3600 and hourly["slots_expected"] == 7
+    assert hourly["slots_observed"] == 1 and hourly["duplicate_slot_objects"] == 2
+    assert hourly["finer_than_cadence"]  # 15-minute captures read at the hourly cadence
+
+    fine = wc.inventory(listing, SESSIONS, bodies.get, cadence=wc.Cadence(day))["pairs"][0]
+    assert fine["cadence_seconds"] == 900 and fine["slots_expected"] == 26
+    assert fine["slots_observed"] == 3 and fine["duplicate_slot_objects"] == 0
+    assert not fine["finer_than_cadence"]
+    assert fine["slots_missing"][0] == "10:15"
+
+    # Early close (Nov 27, 13:00): 14 fifteen-minute slots, last at 12:45.
+    ec = wc.slot_grid(BY_DAY[date(2026, 11, 27)], wc.FIFTEEN_MIN)
+    assert len(ec) == 14 and ec[-1].strftime("%H:%M") == "12:45"

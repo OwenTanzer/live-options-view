@@ -200,7 +200,7 @@ def test_missing_weekly_chain_does_not_break_current_expiration():
         collector._load_calendar = original_calendar
 
 
-def test_hourly_regular_session_slots():
+def test_fifteen_minute_regular_session_slots():
     et = collector.ET
     day = date(2026, 8, 25)
 
@@ -209,9 +209,14 @@ def test_hourly_regular_session_slots():
 
     assert_equal(collector._weekly_snapshot_slot(at(9, 29)), None, "before open")
     assert_equal(collector._weekly_snapshot_slot(at(9, 30)), at(9, 30), "open slot")
-    assert_equal(collector._weekly_snapshot_slot(at(10, 29)), at(9, 30), "same hour")
-    assert_equal(collector._weekly_snapshot_slot(at(10, 30)), at(10, 30), "next hour")
-    assert_equal(collector._weekly_snapshot_slot(at(15, 59)), at(15, 30), "last slot")
+    assert_equal(collector._weekly_snapshot_slot(at(9, 44)), at(9, 30), "same slot")
+    assert_equal(collector._weekly_snapshot_slot(at(9, 45)), at(9, 45), "next slot")
+    assert_equal(collector._weekly_snapshot_slot(at(10, 29)), at(10, 15), "fourth slot")
+    assert_equal(collector._weekly_snapshot_slot(at(15, 59)), at(15, 45), "last slot")
+    slots = {collector._weekly_snapshot_slot(at(9, 30) + timedelta(minutes=m))
+             for m in range(390)}
+    assert_equal(len(slots), 26, "26 slots in a regular session")
+    assert_equal(collector.WEEKLY_SNAPSHOT_SECS, 15 * 60, "weekly cadence")
     assert_equal(collector._weekly_snapshot_slot(at(16, 0)), None, "at close")
     assert_equal(collector.SNAPSHOT_SECS, 60, "0DTE cadence unchanged")
 
@@ -278,11 +283,30 @@ def test_weekly_csv_manifest_and_restart_idempotency():
 
     second = collector.take_weekly_snapshot(
         s3, feed, strikes, expiration, trade_date,
-        collector.ET.localize(datetime(2026, 8, 25, 10, 45)),
+        collector.ET.localize(datetime(2026, 8, 25, 10, 44, 59)),
     )
     assert_equal(second, expected_key, "restart reuses same slot")
     weekly_csv_puts = [item for item in s3.put_calls if item.startswith("raw/weekly/")]
-    assert_equal(len(weekly_csv_puts), 1, "one CSV per hourly slot")
+    assert_equal(len(weekly_csv_puts), 1, "one CSV per 15-minute slot")
+    next_slot = collector.ET.localize(datetime(2026, 8, 25, 10, 45, 3))
+    for data in feed.state.values():
+        data.update(bid_ts=next_slot.isoformat(), ask_ts=next_slot.isoformat(),
+                    last_ts=next_slot.isoformat())
+    third = collector.take_weekly_snapshot(
+        s3, feed, strikes, expiration, trade_date, next_slot,
+    )
+    assert_equal(third, "raw/weekly/20260828/qqq_chain_20260825_104503000000.csv",
+                 "next 15-minute slot writes a new key in the same layout")
+    weekly_csv_puts = [item for item in s3.put_calls if item.startswith("raw/weekly/")]
+    assert_equal(len(weekly_csv_puts), 2, "one CSV per slot")
+    manifest = json.loads(s3.store["manifest.json"])
+    assert_equal(manifest["weekly_expirations"][expiration], [expected_key, third],
+                 "both slots indexed under the expiry, sorted")
+    restarted = collector.take_weekly_snapshot(
+        s3, feed, strikes, expiration, trade_date,
+        collector.ET.localize(datetime(2026, 8, 25, 10, 59, 30)),
+    )
+    assert_equal(restarted, third, "restart late in the slot reuses its key")
 
 
 def _snapshot_fixture():
@@ -351,12 +375,12 @@ def test_manifest_failure_reuses_written_csv():
 
 def test_early_close_holiday_and_timezone_boundaries():
     at = lambda day, h, m: collector.ET.localize(datetime(2026, 11, day, h, m))
-    assert_equal(collector._weekly_snapshot_slot(at(27, 12, 59)), at(27, 12, 30),
+    assert_equal(collector._weekly_snapshot_slot(at(27, 12, 59)), at(27, 12, 45),
                  "last shortened-session slot")
     for ts in (at(27, 13, 0), at(27, 13, 30), at(26, 10, 30), at(28, 10, 30)):
         assert_equal(collector._weekly_snapshot_slot(ts), None, "closed exchange")
     assert_equal(collector._weekly_snapshot_slot(at(27, 12, 59).astimezone(collector.timezone.utc)),
-                 at(27, 12, 30), "slot selection normalizes timezone")
+                 at(27, 12, 45), "slot selection normalizes timezone")
 
 
 def test_calendar_failure_leaves_weekly_slot_retryable():
@@ -380,7 +404,7 @@ def run():
         test_nearest_weekly_selection_matches_pipeline_behavior,
         test_chain_load_selects_current_and_actual_weekly_expiration,
         test_missing_weekly_chain_does_not_break_current_expiration,
-        test_hourly_regular_session_slots,
+        test_fifteen_minute_regular_session_slots,
         test_weekly_csv_manifest_and_restart_idempotency,
         test_missing_or_stale_data_remains_retryable_after_restart,
         test_manifest_failure_reuses_written_csv,

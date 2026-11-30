@@ -1,67 +1,74 @@
-# Weekly-expiry archive coverage for multi-session holds (preliminary)
+# Weekly-expiry archive: 15-minute collection and coverage for multi-session holds
 
-This is the first deliverable for the proposed multi-day OI skew bot. The bot is inactive and paper only. The question here is narrower than the bot itself: **which session and expiry pairs in the collector's nearest-weekly archive can price the same contract across sessions, and where usable quotes or timestamps go missing?**
+This supports the proposed multi-day OI skew bot (inactive, paper only). It has two parts:
 
-Everything here is offline and read-only. Nothing connects to R2, uses credentials, or changes the collector. The release-effect check (`tests/changed_paths.effects`) shows no producer watch scope and no promoting lane; only `web_ci` sees the test file.
+1. **Collector change** (`market_data/live_market/`). Weekly snapshots are written every **15 minutes** during regular trading sessions instead of hourly. Slots start at the session open and follow exchange early closes. The key layout, the 18-column CSV, manifest compatibility and the one-write-per-slot behavior across restarts are all unchanged.
+2. **Coverage reporting** (`research/weekly_coverage/`, offline). It reads archived hourly sessions at hourly slots and 15-minute sessions at 15-minute slots. It reports which session and expiry pairs can price the same contract across sessions, and where usable quotes or timestamps go missing.
 
-| File | What it does |
+Replay defaults, replay testing and Crassus wiring are out of scope until the collector is deployed. So are interface and visualization work.
+
+## The collector change
+
+| | Before | After |
+|---|---|---|
+| `WEEKLY_SNAPSHOT_SECS` | 3600 | 900 |
+| Slots per regular session | 7 (09:30 ... 15:30) | 26 (09:30 ... 15:45) |
+| Slots on a 13:00 early close | 4 (... 12:30) | 14 (... 12:45) |
+| Key | `raw/weekly/<EXPIRY>/qqq_chain_<TRADE>_<HHMMSSffffff>.csv` | unchanged |
+| CSV | 18-column pipeline schema (`PIPELINE_CHAIN_COLUMNS`) | unchanged |
+| Manifest | key appended to `weekly_expirations[<expiry>]` (compare-and-swap) | unchanged; about 4x as many keys |
+| Restart | the slot's existing key is reused (found by prefix listing; the key's HH:MM maps to its slot) | unchanged; now per 15-minute slot |
+
+The loop already polls every `SNAPSHOT_SECS` (60 s), and slot boundaries come from the same NYSE schedule, so only the slot length changes. A failed or stale observation still leaves the slot retryable within the slot.
+
+**Checks:** `tests/verify_weekly_collection.py` now asserts 26 regular-session slots, slot boundaries (09:44 → 09:30, 09:45 → 09:45, 15:59 → 15:45), the 12:45 last slot on an early close, a restart at 10:44:59 reusing the 10:30 key, a new key in the same layout at 10:45, both keys indexed under the expiry in order, and a restart at 10:59:30 reusing the 10:45 key. The other collector CI steps touching `live_market` pass unchanged: stage 2, SPY, restore paging, manifest concurrency, auth safety, multi-underlying, provisional collector, feed reauth, snapshot provenance, price lane and market overview.
+
+**Release effect:** the change is inside `main-collector`'s watch scope (`tests/changed_paths.effects`: `collector_ci`, `web_ci`; `main-collector` watch and runtime). **Merging restarts the collector**, so merge after the regular session closes. The deploy session will mix hourly and 15-minute keys; the coverage report flags that (below).
+
+**Load:** about 26 CSV writes and 26 manifest compare-and-swap updates per session, up from 7. `manifest.json` gains about 1.6 KB per session (about 400 KB a year, up from about 100 KB). The Historical tab reads the manifest, so its growth is worth watching, but no consumer reads `weekly_expirations` at a fixed cadence.
+
+## Coverage reporting at the right cadence
+
+The key layout records no cadence, so the cutover is an explicit input: `run.py --fifteen-min-from <first full 15-minute session>`. Sessions before it are read on the hourly grid, sessions from it on the 15-minute grid. Each (session, expiry) row reports `cadence_seconds`. `finer_than_cadence` marks a session read as hourly that has 15-minute captures, such as the deploy session or a cutover date set too late. They are never silently regridded.
+
+Per (session, expiry): expected vs observed slots, missing slots, duplicate objects per slot, first and last capture, minutes between the last capture and the close, and row quote states (`ok`, `missing_side`, `crossed`, `zero_bid`).
+
+Per entered contract (a usable ask at an entry slot on an eligible session): for each later hold session, the first and last capture with a usable bid for **the same OCC symbol**, the number of usable slots, or why it's missing. The reasons are no snapshot body; only unusable quotes; outside the strike window; or absent (stale or unquoted at capture).
+
+Defects: unparsed keys, keys outside a session or regular hours, expiries that don't follow the collector rule, missing bodies, manifest entries with no object and objects missing from the manifest. Upload lag is LastModified minus capture time.
+
+Input: `--export DIR` with `listing.jsonl` (`key, size, etag, last_modified`), `manifest.json` and the CSV bodies at their original keys. The script never connects to R2. **Not run yet:** Owen approved full access, and the run waits only on that access being set up for this account.
+
+## Findings for the PR notes
+
+### What the archive records (code audit)
+
+- **One weekly expiry per session.** It is chosen at collector start by `nearest_weekly_expiration`: the week's Friday, or the last trading day before it. On the expiry day it is the 0DTE chain.
+- **Omitted rows.** Contracts outside ±$33 of the rounded spot, or without a non-crossed two-sided quote fresher than 120 s at capture, are left out rather than blanked. A missing row can't be told apart from an unquoted contract.
+- **No quote timestamps.** Bid and ask times are not archived. The only times are the key's capture time and R2 LastModified. Freshness at capture is a code contract (120 s), not archived evidence.
+
+### Structural plan, 2026-06-01 to 12-31 (calendar only, no archive data)
+
+These are the provisional hold rules used for the count only: entry counts as session 1, at least 2 sessions left, 3-session maximum, exit by the session before expiry. They are not a replay decision.
+
+- 87 of 149 entry sessions are eligible. 56 get the full window (Monday, Tuesday); 31 are cut to 2 sessions (mostly Wednesday).
+- **Every Thursday and Friday entry is ineligible** with the archived contract.
+- Holiday weeks move the expiry to Thursday (06-18, 07-02, 12-24, 12-31) and remove Wednesday entries too. Thanksgiving keeps Friday 11-27, so Wednesday 11-25 is ineligible.
+
+### Which of these the collector PR brings in, and why
+
+| Finding | In this PR? | Dependency |
+|---|---|---|
+| 15-minute cadence | **Yes** | Needed for usable marks: at most 15 minutes from any slot start, and the last mark in the 15:45 slot instead of 15:30 |
+| Next-week expiry, Wednesday to Friday | No, proposed as a follow-up | The collector is usable without it, but multi-session holds then cover only Monday–Wednesday entries. It fits the existing layout (a second `<EXPIRY>` folder, same CSV, manifest under its own expiry) but adds about 134 feed subscriptions and a second chain parse. It's a separate decision for Owen |
+| Per-row bid/ask timestamps | No | Changes the CSV, which this PR must keep pipeline-compatible. A sidecar is the compatible route if wanted. Until then, freshness stays the 120 s contract |
+| A row for every contract, blank when stale | No | Also changes CSV semantics for the pipeline consumers. Until then, "absent" stays ambiguous and the report labels it so |
+
+## Files
+
+| File | Purpose |
 |---|---|
-| `coverage.py` | The structural holding plan (calendar plus the collector's expiry rule) and an archive inventory over an exported listing |
-| `run.py` | Writes `out/weekly_coverage.json`. Without `--export` it writes the structural plan only |
-| `out/weekly_coverage.json` | The structural plan for 2026-06-01 to 2026-12-31 (no archive data) |
-| `tests/test_weekly_coverage.py` | Parity with `nearest_weekly_expiration`, holiday weeks, and a synthetic export (duplicates, off-session keys, manifest gaps, zero bids, strike window) |
-
-The inventory adapts the extension-lab coverage method (index-expectation-lab `collector_coverage.py`) to `raw/weekly/`: a slot grid per session, duplicate captures, non-session keys, LastModified as the earliest provable availability, and fail-closed prices. That script reads only `intraday/` and only through R2 credentials, so it was not run against the weekly archive.
-
-## What the collector archives (code audit, `market_data/live_market/`, master a094345)
-
-- **Expiry.** It is chosen once per collector session, at start, by `nearest_weekly_expiration`: the week's Friday, or the last trading day before it in a holiday week. On the expiry day, the weekly is that day's 0DTE chain. Only one weekly expiry is archived per session.
-- **Cadence.** One object per hourly regular-session slot from the open (09:30, 10:30, ... 15:30; fewer on early closes). The first successful capture in a slot wins, and a restart re-indexes the existing object. Keys are `raw/weekly/<EXPIRY>/qqq_chain_<TRADE>_<HHMMSSffffff>.csv`, and the manifest indexes them under `weekly_expirations[<expiry>]`.
-- **Rows.** Contracts within ±$33 of the rounded spot (`STRIKE_WINDOW`) are written, and only those with a non-crossed two-sided quote fresher than 120 s at capture. Stale or unquoted contracts are **omitted, not blanked**, so an absent row can't be told apart from an unquoted contract.
-- **Timestamps.** Bid and ask times are **not archived** (the 18-column pipeline schema has no `bid_ts`/`ask_ts`). The only times are the capture time in the key and R2's LastModified. Quote freshness at capture is a code contract, not archived evidence. This is the weekly counterpart of the extension lab's D1 defect.
-
-## Structural result: where the nearest weekly falls short (no archive data needed)
-
-Rules (provisional, for Owen to approve): the entry session counts as session 1; `sessions_left` = sessions after entry up to and including expiry, and must be at least 2; the hold is at most 3 sessions; exit by the session before expiry, even when that shortens the 3-session maximum.
-
-2026-06-01 to 2026-12-31, 149 entry sessions:
-
-| Entry day | Result |
-|---|---|
-| Monday, Tuesday | Eligible, full 3-session hold (56), except in holiday-shortened weeks |
-| Wednesday | Eligible but cut to 2 sessions by the exit-before-expiry rule (26). Ineligible in holiday weeks (5) |
-| Thursday | Ineligible: only the expiry session remains (30) |
-| Friday | Ineligible: entry on the expiry day (27) |
-
-In total: 87 eligible (56 full window, 31 shortened) and 62 ineligible (31 `nearest_weekly_too_close`, 31 `expiry_day_entry`).
-
-Holiday-shortened weeks move the archived expiry to Thursday: 2026-06-18 (Juneteenth), 07-02, 12-24 (an early close) and 12-31. In those weeks Monday gets 3 sessions, Tuesday 2, and Wednesday none. Thanksgiving week keeps Friday 11-27 (an early close) as the expiry, but 11-26 is closed, so Tuesday 11-24 gets 2 sessions and Wednesday 11-25 none. No eligible hold includes an early-close session, because early closes here are always expiry days.
-
-**So about 42% of entry sessions, and every Thursday and Friday signal, cannot be held over several sessions with the archived contract.** The bot can either be restricted to Monday–Wednesday entries, or the collector can add archiving. See the proposals below.
-
-## Archive inventory (waiting on access)
-
-With a bounded read-only export, `run.py --export DIR` reports:
-
-- **Per (session, expiry):** expected vs observed hourly slots, missing slots, duplicate objects per slot, first and last capture, minutes between the last capture and the close, and row quote states (`ok`, `missing_side`, `crossed`, `zero_bid`).
-- **Per entered contract** (a usable ask at an entry slot, on an eligible session): for each later hold session, the first and last capture with a usable bid for **the same OCC symbol**, the count of usable slots, or why it's missing. The reasons are no snapshot body for the session; only unusable quotes; outside the strike window; or absent from the snapshots (stale or unquoted at capture; indistinguishable, see above).
-- **Defects:** unparsed keys, keys outside a session or outside regular hours, expiries that don't follow the collector rule, bodies not exported, manifest entries with no object, and objects missing from the manifest.
-- **Upload lag:** LastModified minus capture time (median, max, negatives).
-
-Export layout: `DIR/listing.jsonl` (one `{key, size, etag, last_modified}` per object under `raw/weekly/`), `DIR/manifest.json`, and the CSV bodies at their original keys. LastModified and the original keys must be preserved, because they are the only availability and capture times.
-
-## What hourly marks cannot resolve (for the cadence decision)
-
-- **Next open:** the first mark is the first capture in the 09:30 slot. Its distance from 09:30 is measured per session in the inventory, not assumed.
-- **Next close:** the last mark is the 15:30-slot capture on regular days (12:30 on early closes). The inventory reports how many minutes before the close it was.
-- **Stop or target crossings:** only observed at hourly marks. A replay records the first observed bid beyond a threshold and its capture time. It never infers an intra-hour crossing or a fill at the threshold price. Overnight gaps are logged at the first eligible observed bid of the next session, or as unpriced when the archive has none.
-
-Whether a faster cadence is worth asking for should be decided from the inventory's counts, not before it.
-
-## What the collector may need (proposals only; Owen's call)
-
-1. **A second weekly expiry, Wednesday through Friday** (the following week's Friday), so Thursday and Friday signals have a contract with at least 2 sessions left. Without it, multi-session entries are Monday–Wednesday only.
-2. **Bid and ask timestamps per row** (`BidTime`/`AskTime`) in a sidecar or an extended schema. The 18-column file is kept byte-compatible with qqq-data-pipeline, so a sidecar may be the safer route.
-3. **A row for every contract in the window, with blank quote fields when it's unquoted or stale**, so "absent" stops being ambiguous. This is a schema question for the pipeline consumers.
-
-Interface and visualization work is a separate track and isn't part of this PR.
+| `coverage.py` | Structural holding plan, the `Cadence` schedule and the archive inventory |
+| `run.py` | Writes `out/weekly_coverage.json` (`--fifteen-min-from`, `--export`) |
+| `out/weekly_coverage.json` | Structural plan for 2026-06-01 to 12-31 |
+| `tests/test_weekly_coverage.py` | Parity with `nearest_weekly_expiration`, holiday weeks, a synthetic export, cadence handling (7 tests) |

@@ -39,7 +39,8 @@ from typing import Callable, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
-SLOT_SECONDS = 60 * 60          # market_data/live_market/config.py WEEKLY_SNAPSHOT_SECS
+HOURLY = 60 * 60                # WEEKLY_SNAPSHOT_SECS before the 15-minute change
+FIFTEEN_MIN = 15 * 60           # market_data/live_market/config.py WEEKLY_SNAPSHOT_SECS now
 STRIKE_WINDOW = 33              # market_data/live_market/config.py STRIKE_WINDOW
 STALE_FEED_SECS = 120           # market_data/live_market/config.py STALE_FEED_SECS
 KEY_RE = re.compile(r"^raw/weekly/(\d{8})/qqq_chain_(\d{8})_(\d{6,12})\.csv$")
@@ -77,20 +78,38 @@ def nearest_weekly(day: date, valid_days: set[date]) -> date:
     raise ValueError(f"no trading day at or before the Friday of {day}")
 
 
-def slot_grid(s: Session) -> list[datetime]:
-    """Hourly regular-session slot starts, as `_weekly_snapshot_slot` floors them."""
+class Cadence:
+    """Slot length per session: hourly archive history, 15-minute from a cutover session.
+
+    The key layout carries no cadence, so the cutover is an explicit input: the
+    first session collected entirely at 15 minutes. The deploy session itself
+    (a restart mid-session) stays hourly here, and its extra 15-minute captures
+    show up as `finer_than_cadence` instead of being silently regridded.
+    """
+
+    def __init__(self, fifteen_min_from: Optional[date] = None):
+        self.fifteen_min_from = fifteen_min_from
+
+    def __call__(self, day: date) -> int:
+        if self.fifteen_min_from is not None and day >= self.fifteen_min_from:
+            return FIFTEEN_MIN
+        return HOURLY
+
+
+def slot_grid(s: Session, secs: int = HOURLY) -> list[datetime]:
+    """Regular-session slot starts at `secs`, as `_weekly_snapshot_slot` floors them."""
     out, t = [], s.open
     while t < s.close:
         out.append(t)
-        t += timedelta(seconds=SLOT_SECONDS)
+        t += timedelta(seconds=secs)
     return out
 
 
-def slot_of(ts: datetime, s: Session) -> Optional[datetime]:
+def slot_of(ts: datetime, s: Session, secs: int = HOURLY) -> Optional[datetime]:
     if not s.open <= ts < s.close:
         return None
-    k = int((ts - s.open).total_seconds() // SLOT_SECONDS)
-    return s.open + timedelta(seconds=k * SLOT_SECONDS)
+    k = int((ts - s.open).total_seconds() // secs)
+    return s.open + timedelta(seconds=k * secs)
 
 
 # -- structural layer ---------------------------------------------------------
@@ -200,13 +219,16 @@ def _strike(symbol: str) -> Optional[float]:
 def inventory(listing: Iterable[Mapping], sessions: list[Session],
               read_body: Callable[[str], Optional[bytes]],
               manifest: Optional[Mapping] = None,
-              min_sessions_left: int = 2, max_sessions: int = 3) -> dict:
+              min_sessions_left: int = 2, max_sessions: int = 3,
+              cadence: Optional[Callable[[date], int]] = None) -> dict:
     """Coverage + cross-session pricing over an exported archive listing.
 
     `listing` rows: {"key", "size", "etag", "last_modified"} (ISO time, the R2
     LastModified = earliest provable availability). `read_body(key)` returns the
-    exported CSV bytes or None when the body was not exported.
+    exported CSV bytes or None when the body was not exported. `cadence(day)`
+    gives each session's slot length (default: hourly for every session).
     """
+    cadence = cadence or Cadence()
     by_day = {s.day: s for s in sessions}
     valid = set(by_day)
     order = [s.day for s in sessions]
@@ -235,10 +257,12 @@ def inventory(listing: Iterable[Mapping], sessions: list[Session],
     body_missing = []
     for (d, exp), items in sorted(snaps.items()):
         s = by_day[d]
-        grid = slot_grid(s)
+        secs = cadence(d)
+        grid = slot_grid(s, secs)
         per_slot = defaultdict(list)
         for cap, key, lm in sorted(items):
-            per_slot[slot_of(cap, s)].append((cap, key, lm))
+            per_slot[slot_of(cap, s, secs)].append((cap, key, lm))
+        fine = {slot_of(cap, s, FIFTEEN_MIN) for cap, _, _ in items}
         slot_rows = {}
         row_states = Counter()
         for slot, caps in per_slot.items():
@@ -263,6 +287,10 @@ def inventory(listing: Iterable[Mapping], sessions: list[Session],
             "expiry": exp.isoformat(),
             "sessions_to_expiry": pos[exp] - pos[d] if exp in pos else None,
             "early_close": s.early_close,
+            "cadence_seconds": secs,
+            # More distinct 15-minute slots than the assumed cadence allows: a
+            # mid-session deploy, or a cutover date set too late.
+            "finer_than_cadence": secs > FIFTEEN_MIN and len(fine) > len(per_slot),
             "slots_expected": len(grid),
             "slots_observed": len(per_slot),
             "slots_missing": [g.strftime("%H:%M") for g in grid if g not in per_slot],

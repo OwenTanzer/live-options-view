@@ -4,7 +4,7 @@ WHY this module: everything here answers one question -- is it an
 eligible NYSE session right now, and if not, when is the next one? The
 collector must never authenticate with tastytrade outside a session, so
 wait_for_premarket() blocks (sleeping, never logging in) until
-eligibility holds, and the weekly loop runs on the same hourly rhythm
+eligibility holds, and the weekly loop runs on its own 15-minute rhythm
 without ever touching the tactical minute loop. Its test patch points
 (_exchange_session_dates, stubbed by test_auth_safety) resolve through
 the package entry.
@@ -49,7 +49,7 @@ def _exchange_session_dates(start: date, end: date) -> set[date]:
 
 def weekly_snapshot_loop(s3, feed: DXLinkFeed, strikes: list[dict],
                          exp_date: str, today: date) -> None:
-    """Collect one weekly snapshot per hourly regular-session slot."""
+    """Collect one weekly snapshot per 15-minute regular-session slot."""
     last_slot = None
     while not past_stop():
         now_et = datetime.now(ET)

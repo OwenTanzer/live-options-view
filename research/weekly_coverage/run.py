@@ -3,7 +3,10 @@
     python research/weekly_coverage/run.py --start 2026-09-21 --end 2026-12-31 \
         [--export DIR] --out research/weekly_coverage/out
 
-`--export DIR` is a bounded read-only export of the archive:
+`--fifteen-min-from DAY` is the first session collected entirely at 15-minute slots;
+earlier sessions are read at the archive's original hourly slots.
+
+`--export DIR` is a read-only copy of the archive:
   DIR/listing.jsonl   one {"key","size","etag","last_modified"} per object under raw/weekly/
   DIR/manifest.json   (optional) the bucket's manifest.json, for the weekly_expirations index
   DIR/<key>           the exported CSV bodies at their original keys
@@ -28,6 +31,8 @@ def main(argv=None) -> int:
     ap.add_argument("--export", type=Path)
     ap.add_argument("--min-sessions-left", type=int, default=2)
     ap.add_argument("--max-sessions", type=int, default=3)
+    ap.add_argument("--fifteen-min-from", type=date.fromisoformat,
+                    help="first session collected entirely at 15-minute slots (after the deploy)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args(argv)
 
@@ -42,6 +47,8 @@ def main(argv=None) -> int:
                   "exit_by_session_before_expiry": True},
         "range": [a.start.isoformat(), a.end.isoformat()],
         "sessions_in_range": len(in_range),
+        "cadence": {"before_cutover_seconds": wc.HOURLY, "after_cutover_seconds": wc.FIFTEEN_MIN,
+                    "fifteen_min_from": a.fifteen_min_from.isoformat() if a.fifteen_min_from else None},
         "plan_summary": wc.plan_summary(plan),
         "plan": plan,
     }
@@ -55,12 +62,13 @@ def main(argv=None) -> int:
             return p.read_bytes() if p.exists() else None
 
         report["archive"] = wc.inventory(listing, sessions, read_body, manifest,
-                                         a.min_sessions_left, a.max_sessions)
+                                         a.min_sessions_left, a.max_sessions,
+                                         wc.Cadence(a.fifteen_min_from))
         report["archive_source"] = {"export": str(a.export), "objects": len(listing),
                                     "manifest": manifest is not None}
     else:
         report["archive"] = None
-        report["archive_source"] = "not run: waiting for a read-only export"
+        report["archive_source"] = "not run: no archive export or access configured for this run"
 
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "weekly_coverage.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")

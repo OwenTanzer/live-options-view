@@ -50,7 +50,9 @@ COLLECT_SPY     = os.environ.get("COLLECT_SPY", "1") != "0"
 STRIKE_WINDOW   = 33
 SPY_MAX_STRIKES = 67
 SNAPSHOT_SECS   = 60
-WEEKLY_SNAPSHOT_SECS = 60 * 60
+# 15-minute regular-session slots from the open (hourly before this change;
+# archived keys keep their own cadence, see research/weekly_coverage).
+WEEKLY_SNAPSHOT_SECS = 15 * 60
 PRICES_SECS     = 10
 HEALTH_SECS     = 15
 PREMARKET_HOUR  = 6
