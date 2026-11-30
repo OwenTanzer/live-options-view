@@ -1,8 +1,8 @@
 """Option-chain loading: OCC/DXLink symbol helpers and the chain fetch.
 
 WHY this module: the chain is the collector's input contract -- OCC
-symbols in, per-expiration strike lists out, for the 0DTE and the nearest
-weekly expiration. It reads the calendar (tiers) for the weekly walk and
+symbols in, per-expiration strike lists out, for the 0DTE, the nearest
+weekly expiration and the multi-expiry weekly collection set. It reads the calendar (tiers) for the weekly walk and
 the auth header helper (oauth) for the fetch, and nothing else.
 Its test patch point (_load_calendar, stubbed by stage2 and
 verify_weekly_collection) resolves through the package entry.
@@ -195,7 +195,82 @@ def load_chain(access_token: str, today: date, ticker: str = TICKER,
 
 
 
+# -- multi-expiry weekly collection --------------------------------------------
+
+MAX_COLLECTION_SESSIONS_OUT = 5
+
+
+def sessions_out(today: date, expiration: date, valid_days: set[date]) -> int:
+    """Exchange trading sessions after `today` up to and including `expiration`.
+
+    Tomorrow's session is 1 (1 DTE); holidays and weekends do not count.
+    """
+    return sum(1 for day in valid_days if today < day <= expiration)
+
+
+def collection_expirations(today: date, listed: list[str], valid_days: set[date]) -> list[dict]:
+    """Expirations the weekly archive collects for `today`, each once, in date order.
+
+    * ``nearest_weekly``: the existing archive expiry (unchanged; the 0DTE chain
+      on its own expiry day).
+    * ``dte_1_5``: every listed expiry 1 through 5 exchange sessions out.
+    * ``next_weekly``: Wednesday through Friday, the following week's weekly
+      expiry, even when it falls beyond the 5-session window.
+
+    A listed date is required for every role: nothing is collected for an
+    expiry the provider chain does not list. An empty calendar keeps only the
+    nearest weekly, so a calendar failure cannot widen or invent collection.
+    """
+    listed_days = {date.fromisoformat(d) for d in listed}
+    roles: dict[date, list[str]] = {}
+
+    def add(expiry: date, role: str) -> None:
+        if expiry in listed_days:
+            roles.setdefault(expiry, []).append(role)
+
+    add(nearest_weekly_expiration(today, valid_days or None), "nearest_weekly")
+    if valid_days:
+        for expiry in sorted(listed_days):
+            if 1 <= sessions_out(today, expiry, valid_days) <= MAX_COLLECTION_SESSIONS_OUT:
+                add(expiry, "dte_1_5")
+        if today.weekday() in (2, 3, 4):
+            next_monday = today + timedelta(days=7 - today.weekday())
+            add(nearest_weekly_expiration(next_monday, valid_days), "next_weekly")
+    return [{"expiration": expiry.isoformat(), "roles": roles[expiry],
+             "sessions_out": sessions_out(today, expiry, valid_days) if valid_days else None}
+            for expiry in sorted(roles)]
+
+
+def load_collection_chains(access_token: str, today: date,
+                           valid_days: Optional[set[date]] = None) -> list[dict]:
+    """Fetch the QQQ chain once and return each collected expiry with its strikes."""
+    valid = _entry._load_calendar() if valid_days is None else valid_days
+    resp = requests.get(
+        f"{TASTY_BASE}/option-chains/{TICKER}/nested",
+        headers=_bearer_headers(access_token),
+        timeout=30,
+    )
+    resp.raise_for_status()
+    items = resp.json().get("data", {}).get("items", [])
+    if not items:
+        raise RuntimeError("empty option chain response")
+    by_date = {exp.get("expiration-date"): exp for exp in items[0].get("expirations", [])
+               if exp.get("expiration-date")}
+    collections = []
+    for entry in collection_expirations(today, list(by_date), valid):
+        strikes = _parse_expiration_strikes(by_date[entry["expiration"]], TICKER)
+        if strikes:
+            collections.append({**entry, "strikes": strikes})
+    log.info("weekly collection expirations: " + ", ".join(
+        f"{c['expiration']} ({'+'.join(c['roles'])}, {len(c['strikes'])} strikes)" for c in collections))
+    return collections
+
+
 __all__ = [
+    "MAX_COLLECTION_SESSIONS_OUT",
+    "sessions_out",
+    "collection_expirations",
+    "load_collection_chains",
     "_strike_str",
     "_dxlink_symbol",
     "_build_symbol",

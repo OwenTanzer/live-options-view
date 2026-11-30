@@ -41,7 +41,7 @@ from .config import (
 from .feed import DXLinkFeed
 from .oauth import OAuthTokenManager, TastyAuthError, tasty_auth
 from .tiers import classify_tier
-from .chain import load_chain
+from .chain import load_chain, load_collection_chains
 from .steo import eia_steo_loop
 from .health import health_loop, push_health
 from .market import take_snapshot
@@ -128,6 +128,18 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
     strikes, exp_date, weekly_strikes, weekly_exp_date = load_chain(
         auth["access_token"], today
     )
+    # Weekly archive expiries: the nearest weekly (as before), every listed
+    # 1-5 session expiry and, Wednesday-Friday, next week's weekly. A failure
+    # here falls back to the nearest weekly alone and never touches 0DTE.
+    weekly_collections = []
+    if weekly_strikes:
+        try:
+            weekly_collections = load_collection_chains(auth["access_token"], today)
+        except Exception as exc:
+            log.error(f"weekly collection set failed ({exc}) -- nearest weekly only this session")
+        if not any("nearest_weekly" in c["roles"] for c in weekly_collections):
+            weekly_collections = [{"expiration": weekly_exp_date, "roles": ["nearest_weekly"],
+                                   "sessions_out": None, "strikes": weekly_strikes}] + weekly_collections
 
     # Extra 0DTE chains (#121). Each is optional: a failure here disables
     # only that underlying for this session and never touches QQQ.
@@ -295,16 +307,17 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
     health_thread.start()
     log.info(f"health thread started (every {HEALTH_SECS}s)")
 
-    if weekly_strikes:
+    if weekly_collections:
         weekly_thread = threading.Thread(
             target=weekly_snapshot_loop,
-            args=(s3, feed, weekly_strikes, weekly_exp_date, today),
+            args=(s3, feed, weekly_collections, today),
             daemon=True,
         )
         weekly_thread.start()
         log.info(
-            f"weekly snapshot thread started (expiration {weekly_exp_date}, "
-            f"every {WEEKLY_SNAPSHOT_SECS // 60}m during 09:30-16:00 ET)"
+            "weekly snapshot thread started (expirations "
+            + ", ".join(c["expiration"] for c in weekly_collections)
+            + f", every {WEEKLY_SNAPSHOT_SECS // 60}m during the regular session)"
         )
 
     log.info(f"snapshot loop started (every {SNAPSHOT_SECS}s, stop {STOP_HOUR:02d}:{STOP_MIN:02d} ET)")

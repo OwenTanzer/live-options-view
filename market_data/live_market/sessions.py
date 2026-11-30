@@ -26,7 +26,12 @@ from .config import (
     past_stop,
 )
 from .feed import DXLinkFeed
-from .weekly import _weekly_snapshot_slot, take_weekly_snapshot
+from .weekly import (
+    _weekly_snapshot_slot,
+    take_weekly_snapshot,
+    weekly_underlying,
+    weekly_window_symbols,
+)
 
 # -- session lifecycle --------------------------------------------------------
 
@@ -47,17 +52,36 @@ def _exchange_session_dates(start: date, end: date) -> set[date]:
     except Exception as exc:
         raise ExchangeCalendarUnavailable(type(exc).__name__) from exc
 
-def weekly_snapshot_loop(s3, feed: DXLinkFeed, strikes: list[dict],
-                         exp_date: str, today: date) -> None:
-    """Collect one weekly snapshot per 15-minute regular-session slot."""
-    last_slot = None
+def weekly_snapshot_loop(s3, feed: DXLinkFeed, collections: list[dict],
+                         today: date) -> None:
+    """Collect one snapshot per collected expiry per 15-minute regular-session slot.
+
+    `collections` comes from `load_collection_chains`. The nearest weekly's
+    strikes are subscribed at startup as before; the other expiries subscribe
+    only their strike window around a fresh spot, added here (idempotent).
+    Each expiry keeps its own last written slot, so one expiry's missing quotes
+    never block or duplicate another's.
+    """
+    last_slot: dict[str, datetime] = {}
     while not past_stop():
         now_et = datetime.now(ET)
         try:
+            underlying = weekly_underlying(feed.get_state(), now_et)
+            if underlying is not None:
+                window = [sym for c in collections if "nearest_weekly" not in c["roles"]
+                          for sym in weekly_window_symbols(c["strikes"], underlying)]
+                if window:
+                    feed.add_option_subscriptions(window)
             slot = _weekly_snapshot_slot(now_et)
-            if slot is not None and slot != last_slot:
-                if take_weekly_snapshot(s3, feed, strikes, exp_date, today, now_et):
-                    last_slot = slot
+            for c in collections if slot is not None else ():
+                expiry = c["expiration"]
+                if last_slot.get(expiry) == slot:
+                    continue
+                try:
+                    if take_weekly_snapshot(s3, feed, c["strikes"], expiry, today, now_et):
+                        last_slot[expiry] = slot
+                except Exception as exc:
+                    log.error(f"weekly snapshot error (expiration {expiry}): {exc}")
         except Exception as exc:
             # Calendar/data/storage errors leave the slot retryable and never
             # affect the tactical minute loop.

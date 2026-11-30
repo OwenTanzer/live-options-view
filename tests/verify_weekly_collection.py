@@ -266,7 +266,10 @@ def test_weekly_csv_manifest_and_restart_idempotency():
     assert_equal(key, expected_key, "expiry-dated weekly key")
 
     rows = list(csv.DictReader(io.StringIO(s3.store[key].decode())))
-    assert_equal(list(rows[0]), collector.PIPELINE_CHAIN_COLUMNS, "pipeline CSV columns")
+    assert_equal(list(rows[0])[:18], collector.PIPELINE_CHAIN_COLUMNS, "pipeline CSV columns first, in order")
+    assert_equal(list(rows[0]), collector.WEEKLY_CHAIN_COLUMNS, "quote-time columns appended")
+    assert_equal(rows[0]["BidReceivedAt"], observed.isoformat(), "bid receipt time")
+    assert_equal(rows[0]["BidObservedAt"], "", "no provider time in fixture stays blank")
     assert_equal(len(rows), 2, "call and put rows")
     assert_equal(rows[0]["TradeDate"], "2026-08-25", "trade date")
     assert_equal(rows[0]["Expiration"], expiration, "actual expiration")
@@ -340,7 +343,7 @@ def test_missing_or_stale_data_remains_retryable_after_restart():
         assert_equal(float(rows[0]["OpenInterest"]), 0, "observed zero retained")
         assert_equal(rows[1]["OpenInterest"], "", "unknown OI stays blank")
         assert_equal(rows[0]["Volume"], "", "unknown volume stays blank")
-        assert_equal(len(rows[0]), 18, "schema preserved")
+        assert_equal(len(rows[0]), 22, "18 pipeline columns + 4 quote-time columns")
         second = collector.take_weekly_snapshot(s3, FakeFeed({}), strikes,
                                                "2026-08-28", observed.date(), observed)
         assert_equal(second, key, "restart reuses only a successful observation")
@@ -399,6 +402,209 @@ def test_calendar_failure_leaves_weekly_slot_retryable():
                                          "2026-08-28", observed.date(), observed)
 
 
+def _nyse_like(start, end):
+    # Thanksgiving 2026 (Thu Nov 26) closed; Christmas Fri Dec 25 closed.
+    return _weekday_calendar(start, end, holidays={date(2026, 11, 26), date(2026, 12, 25)})
+
+
+def test_collection_expirations_one_to_five_sessions_and_next_weekly():
+    days = _nyse_like(date(2026, 11, 16), date(2027, 1, 8))
+    listed = sorted(d.isoformat() for d in days)  # a daily listing on every session
+
+    def chosen(today):
+        return [(c["expiration"], c["roles"], c["sessions_out"])
+                for c in collector.collection_expirations(today, listed, days)]
+
+    assert_equal(chosen(date(2026, 11, 23)), [
+        ("2026-11-24", ["dte_1_5"], 1), ("2026-11-25", ["dte_1_5"], 2),
+        ("2026-11-27", ["nearest_weekly", "dte_1_5"], 3),
+        ("2026-11-30", ["dte_1_5"], 4), ("2026-12-01", ["dte_1_5"], 5),
+    ], "Monday: 1-5 sessions, holiday skipped, no next weekly before Wednesday")
+    assert_equal(chosen(date(2026, 11, 25))[-1], ("2026-12-04", ["next_weekly"], 6),
+                 "Wednesday adds next week's weekly beyond the window")
+    assert_equal(chosen(date(2026, 11, 27))[0], ("2026-11-27", ["nearest_weekly"], 0),
+                 "expiry day keeps the existing 0DTE weekly archive")
+    assert_equal(chosen(date(2026, 11, 27))[-1], ("2026-12-04", ["dte_1_5", "next_weekly"], 5),
+                 "Friday: next weekly inside the window is collected once")
+    assert_equal(chosen(date(2026, 12, 21))[2], ("2026-12-24", ["nearest_weekly", "dte_1_5"], 3),
+                 "holiday Friday moves the weekly to Thursday")
+    sparse = ["2026-11-27", "2026-12-04"]  # only Friday weeklies listed
+    assert_equal([c["expiration"] for c in collector.collection_expirations(date(2026, 11, 30), sparse, days)],
+                 ["2026-12-04"], "unlisted expiries are never collected")
+    assert_equal(collector.collection_expirations(date(2026, 11, 25), listed, set()),
+                 [{"expiration": "2026-11-27", "roles": ["nearest_weekly"], "sessions_out": None}],
+                 "no calendar: nearest weekly only")
+
+
+def test_load_collection_chains_fetches_once_and_parses_each_expiry():
+    original_get = collector.requests.get
+    calls = []
+    expirations = [_expiration(d, 700) for d in
+                   ("2026-11-24", "2026-11-25", "2026-11-27", "2026-11-30", "2026-12-01", "2026-12-04")]
+    def get_chain(*args, **kwargs):
+        calls.append(args)
+        return FakeResponse(expirations)
+    collector.requests.get = get_chain
+    try:
+        got = collector.load_collection_chains(
+            "session-token", date(2026, 11, 25), _nyse_like(date(2026, 11, 16), date(2027, 1, 8)))
+    finally:
+        collector.requests.get = original_get
+    assert_equal(len(calls), 1, "one chain request")
+    assert_equal([c["expiration"] for c in got],
+                 ["2026-11-27", "2026-11-30", "2026-12-01", "2026-12-04"], "listed expiries in the set")
+    assert_equal(got[0]["strikes"][0]["call_occ"], "QQQ261127C00700000", "strikes parsed per expiry")
+
+
+def test_every_window_contract_written_with_stale_sides_blank():
+    observed = collector.ET.localize(datetime(2026, 11, 30, 10, 31, 0))
+    fresh = observed.isoformat()
+    stale = (observed - timedelta(minutes=5)).isoformat()
+    provider = "2026-11-30T15:30:59.500000+00:00"
+    def strike(k):
+        return {"strike": float(k), "call_sym": f".C{k}", "put_sym": f".P{k}",
+                "call_occ": f"QQQ261204C00{k}000", "put_occ": f"QQQ261204P00{k}000"}
+    strikes = [strike(k) for k in (600, 601, 602, 700)]  # 700 is outside the window
+    state = {
+        "QQQ": {"bid": 600.9, "ask": 601.1, "bid_ts": fresh, "ask_ts": fresh, "last": 601.0, "last_ts": fresh},
+        ".C600": {"bid": 5.0, "ask": 5.2, "bid_ts": fresh, "ask_ts": fresh,
+                  "bid_observed_at": provider, "ask_observed_at": provider, "oi": 10},
+        ".P600": {"bid": 4.0, "ask": 4.2, "bid_ts": stale, "ask_ts": fresh, "oi": 11},
+        ".C601": {"bid": 4.5, "ask": 4.4, "bid_ts": fresh, "ask_ts": fresh},  # crossed
+        # .P601, .C602 and .P602 were never quoted
+    }
+    s3 = FakeS3({"dates": []})
+    key = collector.take_weekly_snapshot(s3, FakeFeed(state), strikes, "2026-12-04",
+                                         observed.date(), observed)
+    rows = list(csv.DictReader(io.StringIO(s3.store[key].decode())))
+    by_symbol = {row["OptionSymbol"]: row for row in rows}
+    assert_equal(len(rows), 6, "a row for every contract in the strike window")
+    assert_equal(set(by_symbol), {f"QQQ261204{t}00{k}000" for t in "CP" for k in (600, 601, 602)},
+                 "out-of-window strike excluded")
+    c600 = by_symbol["QQQ261204C00600000"]
+    assert_equal((c600["Bid"], c600["Ask"], c600["Mid"]), ("5.0", "5.2", "5.1"), "fresh two-sided row")
+    assert_equal((c600["BidReceivedAt"], c600["AskObservedAt"]), (fresh, provider), "per-side times")
+    p600 = by_symbol["QQQ261204P00600000"]
+    assert_equal((p600["Bid"], p600["BidReceivedAt"], p600["Ask"], p600["Mid"]),
+                 ("", "", "4.2", ""), "stale bid blank with its time; no mid")
+    assert_equal(float(p600["OpenInterest"]), 11, "row kept with its other fields")
+    c601 = by_symbol["QQQ261204C00601000"]
+    assert_equal((c601["Bid"], c601["Ask"], c601["AskReceivedAt"]), ("", "", ""), "crossed quote blank")
+    p602 = by_symbol["QQQ261204P00602000"]
+    assert_equal((p602["Bid"], p602["Ask"], p602["BidReceivedAt"]), ("", "", ""), "unquoted contract blank")
+
+    no_quotes = {k: v for k, v in state.items() if k == "QQQ"}
+    s3_empty = FakeS3({"dates": []})
+    assert_equal(collector.take_weekly_snapshot(s3_empty, FakeFeed(no_quotes), strikes, "2026-12-04",
+                                                observed.date(), observed), None,
+                 "no fresh two-sided quote: slot stays retryable")
+    assert_equal(s3_empty.put_calls, [], "nothing written without a usable quote")
+
+
+def test_loop_collects_each_expiry_once_per_slot():
+    import market_data.live_market.sessions as sessions
+    now = collector.ET.localize(datetime(2026, 11, 25, 10, 31, 0))
+    fresh = now.isoformat()
+    feed = FakeFeed({"QQQ": {"bid": 600.9, "ask": 601.1, "bid_ts": fresh, "ask_ts": fresh}})
+    subscribed = []
+    feed.add_option_subscriptions = lambda syms: subscribed.append(list(syms))
+    def strikes(exp, ks):
+        return [{"strike": float(k), "call_sym": f".{exp}C{k}", "put_sym": f".{exp}P{k}"} for k in ks]
+    collections = [
+        {"expiration": "2026-11-27", "roles": ["nearest_weekly", "dte_1_5"], "strikes": strikes("a", (600,))},
+        {"expiration": "2026-11-30", "roles": ["dte_1_5"], "strikes": strikes("b", (600, 641, 700))},
+        {"expiration": "2026-12-04", "roles": ["next_weekly"], "strikes": strikes("c", (561, 560))},
+    ]
+    written = []
+    def take(s3, feed_, strikes_, expiry, today, ts):
+        written.append(expiry)
+        if expiry == "2026-11-30" and written.count(expiry) == 1:
+            raise RuntimeError("storage hiccup")
+        return f"key-{expiry}"
+    class FixedNow:
+        @staticmethod
+        def now(tz=None):
+            return now
+    with patch.object(sessions, "past_stop", side_effect=[False, False, True]), \
+            patch.object(sessions, "take_weekly_snapshot", side_effect=take), \
+            patch.object(sessions, "datetime", FixedNow), \
+            patch.object(sessions.time, "sleep"):
+        sessions.weekly_snapshot_loop(None, feed, collections, now.date())
+    assert_equal(written, ["2026-11-27", "2026-11-30", "2026-12-04", "2026-11-30"],
+                 "each expiry once per slot; a failed expiry retries without blocking others")
+    assert_equal(subscribed[0], [".bC600", ".bP600", ".bC641", ".bP641", ".cC561", ".cP561"],
+                 "window subscriptions for non-nearest expiries only (+/-40 of spot)")
+
+
+def test_weekly_snapshot_commits_through_one_clock_publication_contract():
+    import uuid
+    from market_data.live_market import publications, weekly_one_clock as woc
+
+    class Missing(Exception):
+        response = {"Error": {"Code": "NoSuchKey"}}
+
+    class ConditionalStore:
+        def __init__(self):
+            self.data = {}
+
+        def get_object(self, *, Bucket, Key, **_):
+            if Key not in self.data:
+                raise Missing()
+            return {"Body": io.BytesIO(self.data[Key]), "ETag": publications.digest(self.data[Key])}
+
+        def put_object(self, *, Bucket, Key, Body, ContentType, IfNoneMatch=None, IfMatch=None):
+            if IfNoneMatch and Key in self.data or IfMatch and publications.digest(self.data.get(Key, b"")) != IfMatch:
+                raise RuntimeError("precondition")
+            self.data[Key] = Body
+
+    observed = collector.ET.localize(datetime(2026, 11, 30, 10, 46, 5))
+    fresh = observed.isoformat()
+    strikes = [{"strike": 600.0, "call_sym": ".C", "put_sym": ".P",
+                "call_occ": "QQQ261204C00600000", "put_occ": "QQQ261204P00600000"}]
+    state = {"QQQ": {"bid": 599.9, "ask": 600.1, "bid_ts": fresh, "ask_ts": fresh},
+             ".C": {"bid": 5.0, "ask": 5.2, "bid_ts": fresh, "ask_ts": fresh,
+                    "bid_observed_at": "2026-11-30T15:46:04.250000+00:00"}}
+    archive = FakeS3({"dates": []})
+    key = collector.take_weekly_snapshot(archive, FakeFeed(state), strikes, "2026-12-04",
+                                         observed.date(), observed)
+    body = archive.store[key]
+    records = woc.project_weekly_snapshot(key, observed, body, ["dte_1_5", "next_weekly"], 5)
+    assert_equal(records[0]["id"], key, "record identity is the archive key (names expiry, date, capture)")
+    assert_equal(records[0]["value"]["expiration"], "2026-12-04", "expiry identity in the value")
+    assert_equal(records[0]["value"]["sessionsOut"], 5, "sessions out")
+    assert_equal((records[0]["value"]["twoSided"], records[0]["value"]["blankBids"]), (1, 1), "coverage counts")
+    assert_equal(records[0]["value"]["newestQuoteReceivedAt"], fresh, "row quote times summarized")
+
+    store = ConditionalStore()
+    descriptor = woc.WEEKLY_DESCRIPTOR
+    log_ = publications.PublicationLog(store, "fixture", source=descriptor["id"], instrument="QQQ",
+                                       owner=descriptor["owner"], outputs=descriptor["outputs"],
+                                       session_basis=descriptor["session_basis"])
+    result = log_.publish(publication_id=str(uuid.uuid5(uuid.NAMESPACE_URL, key)), records=records,
+                          evidence=woc.weekly_evidence(body), created_at=observed.isoformat())
+    entry = json.loads(store.data[result["key"]])
+    assert_equal(result["key"], "publications/v1/collector-weekly-chain/QQQ/entries/000000000001.json",
+                 "first entry of the weekly stream")
+    assert_equal(entry["records"][0]["eventAt"], "2026-11-30T15:46:05.000Z", "eventAt = capture time, UTC ms")
+    assert_equal(entry["records"][0]["session"], "2026-11-30", "new-york session")
+    assert_equal(entry["evidence"][0]["schema"], "collector.weekly.csv.v2", "CSV evidence schema")
+    assert_equal(store.data[entry["evidence"][0]["key"]], body, "evidence is the exact archived CSV")
+    changed = [{**records[0], "value": {**records[0]["value"], "contracts": 99}}]
+    try:
+        log_.publish(publication_id=str(uuid.uuid5(uuid.NAMESPACE_URL, key + "/2")), records=changed,
+                     evidence=woc.weekly_evidence(body), created_at=observed.isoformat())
+    except publications.PublicationError:
+        pass
+    else:
+        raise AssertionError("same identity and revision with different content must fail")
+    try:
+        woc.project_weekly_snapshot(key.replace("20261204", "20261211"), observed, body, ["dte_1_5"], 5)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a key naming another expiry must be refused")
+
+
 def run():
     tests = [
         test_nearest_weekly_selection_matches_pipeline_behavior,
@@ -410,6 +616,11 @@ def run():
         test_manifest_failure_reuses_written_csv,
         test_early_close_holiday_and_timezone_boundaries,
         test_calendar_failure_leaves_weekly_slot_retryable,
+        test_collection_expirations_one_to_five_sessions_and_next_weekly,
+        test_load_collection_chains_fetches_once_and_parses_each_expiry,
+        test_every_window_contract_written_with_stale_sides_blank,
+        test_loop_collects_each_expiry_once_per_slot,
+        test_weekly_snapshot_commits_through_one_clock_publication_contract,
     ]
     for test in tests:
         test()

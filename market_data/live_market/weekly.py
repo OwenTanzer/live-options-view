@@ -23,13 +23,14 @@ import market_data.live_market as _entry  # entry indirection for _weekly_snapsh
 
 from .config import (
     ET,
-    PIPELINE_CHAIN_COLUMNS,
     R2_BUCKET,
     STALE_FEED_SECS,
     STRIKE_WINDOW,
     TICKER,
+    WEEKLY_CHAIN_COLUMNS,
     WEEKLY_R2_PREFIX,
     WEEKLY_SNAPSHOT_SECS,
+    WEEKLY_SUBSCRIBE_MARGIN,
     log,
 )
 from .feed import DXLinkFeed
@@ -113,16 +114,46 @@ def _weekly_fresh_value(value, observed_at, now: datetime) -> bool:
         return False
 
 
+def weekly_underlying(state: dict, ts_et: datetime) -> Optional[float]:
+    """Fresh QQQ spot for the weekly archive (quote midpoint, else last), or None."""
+    qqq = state.get(TICKER, {})
+    if (_weekly_fresh_value(qqq.get("bid"), qqq.get("bid_ts"), ts_et)
+            and _weekly_fresh_value(qqq.get("ask"), qqq.get("ask_ts"), ts_et)
+            and qqq["ask"] >= qqq["bid"]):
+        underlying, spot_ts = _resolve_underlying_spot(qqq, None, None)
+    else:
+        underlying, spot_ts = qqq.get("last"), qqq.get("last_ts")
+    if not underlying or not _weekly_fresh_value(underlying, spot_ts, ts_et):
+        return None
+    return underlying
+
+
+def _fresh_side(data: dict, side: str, now: datetime) -> Optional[float]:
+    value = data.get(side)
+    return value if _weekly_fresh_value(value, data.get(side + "_ts"), now) else None
+
+
+def weekly_window_symbols(strikes: list[dict], underlying: float,
+                          margin: float = WEEKLY_SUBSCRIBE_MARGIN) -> list[str]:
+    """Streamer symbols within the archive strike window (plus margin) of spot."""
+    atm = round(underlying)
+    return [row[key] for row in strikes if abs(row["strike"] - atm) <= STRIKE_WINDOW + margin
+            for key in ("call_sym", "put_sym")]
+
+
 def take_weekly_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
                          exp_date: str, today: date,
                          ts_et: Optional[datetime] = None) -> Optional[str]:
-    """Archive observed contracts, retaining the pipeline's 18-column schema.
+    """Archive every contract in the strike window, one row per contract.
 
-    Success requires a fresh underlying and at least one fresh, non-crossed
-    two-sided option quote. Unquoted/stale contracts are omitted, so partial
-    coverage is possible; unknown OI/volume remain blank, observed zero stays
-    zero. A slot without qualifying data remains retryable. Summary/Greeks
-    fields retain the feed's existing semantics, not new freshness guarantees.
+    Columns are the pipeline's 18 (unchanged, in order) plus per-side receipt
+    and provider quote times (WEEKLY_CHAIN_COLUMNS). A side is written only when
+    its quote is fresh (received within STALE_FEED_SECS); a stale, unavailable
+    or crossed side is blank with blank times, so a row with blank quotes is a
+    listed contract without a usable quote, never a missing contract. Mid needs
+    both sides. Success requires a fresh underlying and at least one fresh,
+    non-crossed two-sided quote; otherwise the slot remains retryable. OI,
+    volume, last and Greeks keep the feed's existing semantics.
     """
     ts_et = ts_et or datetime.now(ET)
     slot = _weekly_snapshot_slot(ts_et)
@@ -136,19 +167,14 @@ def take_weekly_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
         return existing_key
 
     state = feed.get_state()
-    qqq = state.get(TICKER, {})
-    if (_weekly_fresh_value(qqq.get("bid"), qqq.get("bid_ts"), ts_et)
-            and _weekly_fresh_value(qqq.get("ask"), qqq.get("ask_ts"), ts_et)
-            and qqq["ask"] >= qqq["bid"]):
-        underlying, spot_ts = _resolve_underlying_spot(qqq, None, None)
-    else:
-        underlying, spot_ts = qqq.get("last"), qqq.get("last_ts")
-    if not underlying or not _weekly_fresh_value(underlying, spot_ts, ts_et):
+    underlying = weekly_underlying(state, ts_et)
+    if underlying is None:
         log.warning("weekly snapshot awaiting fresh underlying data -- slot remains retryable")
         return None
     atm = round(underlying) if underlying else None
 
     rows = []
+    two_sided = 0
     dte = (date.fromisoformat(exp_date) - today).days
     for strike_row in strikes:
         strike = strike_row["strike"]
@@ -160,12 +186,12 @@ def take_weekly_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
         ):
             sym = strike_row[sym_key]
             data = state.get(sym, {})
-            bid = data.get("bid")
-            ask = data.get("ask")
-            if not (_weekly_fresh_value(bid, data.get("bid_ts"), ts_et)
-                    and _weekly_fresh_value(ask, data.get("ask_ts"), ts_et)
-                    and ask >= bid):
-                continue
+            bid = _fresh_side(data, "bid", ts_et)
+            ask = _fresh_side(data, "ask", ts_et)
+            if bid is not None and ask is not None and ask < bid:
+                bid = ask = None  # crossed: neither side is usable
+            if bid is not None and ask is not None:
+                two_sided += 1
             mid = round((bid + ask) / 2, 4) if bid is not None and ask is not None else None
             rows.append({
                 "TradeDate":       today.isoformat(),
@@ -186,9 +212,13 @@ def take_weekly_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
                 "Theta":           data.get("theta"),
                 "Vega":            data.get("vega"),
                 "UnderlyingPrice": underlying,
+                "BidReceivedAt":   data.get("bid_ts") if bid is not None else None,
+                "AskReceivedAt":   data.get("ask_ts") if ask is not None else None,
+                "BidObservedAt":   data.get("bid_observed_at") if bid is not None else None,
+                "AskObservedAt":   data.get("ask_observed_at") if ask is not None else None,
             })
 
-    if not rows:
+    if not two_sided:
         log.warning("weekly snapshot awaiting fresh option quotes -- slot remains retryable")
         return None
 
@@ -198,7 +228,7 @@ def take_weekly_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
         + ".csv"
     )
     csv_buf = io.StringIO()
-    pd.DataFrame(rows, columns=PIPELINE_CHAIN_COLUMNS).to_csv(csv_buf, index=False)
+    pd.DataFrame(rows, columns=WEEKLY_CHAIN_COLUMNS).to_csv(csv_buf, index=False)
     s3.put_object(
         Bucket=R2_BUCKET,
         Key=key,
@@ -209,7 +239,7 @@ def take_weekly_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
     bid_count = sum(1 for row in rows if row["Bid"] is not None)
     log.info(
         f"-> {key}  ({len(rows)} weekly rows, expiration={exp_date}, "
-        f"underlying={underlying}, bids={bid_count})"
+        f"underlying={underlying}, bids={bid_count}, two_sided={two_sided})"
     )
     return key
 
@@ -222,5 +252,7 @@ __all__ = [
     "_weekly_existing_snapshot",
     "_update_weekly_manifest",
     "_weekly_fresh_value",
+    "weekly_window_symbols",
+    "weekly_underlying",
     "take_weekly_snapshot",
 ]

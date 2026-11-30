@@ -102,6 +102,16 @@ PIPELINE_CHAIN_COLUMNS = [
     "OpenInterest", "Volume", "Bid", "Mid", "Ask", "Last", "IV", "Delta",
     "Gamma", "Theta", "Vega", "UnderlyingPrice",
 ]
+# The weekly archive appends per-row quote times after the pipeline's 18
+# columns (unchanged, in order). *ReceivedAt is the collector's receipt of the
+# side (the freshness basis); *ObservedAt is the provider's own quote time when
+# the feed supplies one. A stale or unavailable side is blank, with its times.
+WEEKLY_CHAIN_COLUMNS = PIPELINE_CHAIN_COLUMNS + [
+    "BidReceivedAt", "AskReceivedAt", "BidObservedAt", "AskObservedAt",
+]
+# Expiries other than the nearest weekly subscribe only a strike window around
+# spot (the archive window plus this margin), added once a fresh spot exists.
+WEEKLY_SUBSCRIBE_MARGIN = 7
 
 # EIA STEO crude calibration feed (see market_data/live_market/crude_calibration.py). Optional --
 # skipped entirely if EIA_API_KEY isn't set, same soft-dependency shape as
@@ -263,6 +273,8 @@ __all__ = [
     "EXTENDED_QUOTE_MAX_SPREAD_PCT",
     "ROLLING_REFERENCE_KEY",
     "PIPELINE_CHAIN_COLUMNS",
+    "WEEKLY_CHAIN_COLUMNS",
+    "WEEKLY_SUBSCRIBE_MARGIN",
     "EIA_API_KEY",
     "EIA_STEO_URL",
     "EIA_STEO_POLL_SECS",

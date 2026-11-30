@@ -152,6 +152,50 @@ def holding_plan(sessions: list[Session], min_sessions_left: int = 2,
     return rows
 
 
+def next_weekly(day: date, valid_days: set[date]) -> date:
+    """The following week's weekly expiry (collector role `next_weekly`)."""
+    return nearest_weekly(day + timedelta(days=7 - day.weekday()), valid_days)
+
+
+def expanded_plan(sessions: list[Session], max_sessions: int = 3,
+                  max_sessions_out: int = 5) -> list[dict]:
+    """Longest hold per entry session under the expanded collection set.
+
+    `weekly_roles_only` uses only expiries the collector collects whenever they
+    are listed on a weekly cycle: the nearest weekly and, Wednesday-Friday, next
+    week's weekly. `with_listed_dailies` also assumes an expiry is listed on
+    each of the next `max_sessions_out` sessions (true only if QQQ lists them;
+    the archive inventory, not this plan, shows what was actually collected).
+    """
+    valid = {s.day for s in sessions}
+    index = {s.day: i for i, s in enumerate(sessions)}
+    out = []
+    for i, s in enumerate(sessions):
+        if s.day + timedelta(days=14) > sessions[-1].day:
+            continue
+        weekly = [nearest_weekly(s.day, valid)]
+        if s.day.weekday() in (2, 3, 4):
+            weekly.append(next_weekly(s.day, valid))
+        left_weekly = max(index[e] - i for e in weekly)
+        left_daily = max(left_weekly, min(max_sessions_out, len(sessions) - 1 - i))
+        def hold(left):
+            return min(max_sessions, left) if left >= 2 else 0
+        out.append({"entry_session": s.day.isoformat(), "weekday": s.day.strftime("%a"),
+                    "weekly_roles_only": {"sessions_left": left_weekly, "hold": hold(left_weekly)},
+                    "with_listed_dailies": {"sessions_left": left_daily, "hold": hold(left_daily)}})
+    return out
+
+
+def expanded_summary(rows: list[dict], max_sessions: int = 3) -> dict:
+    def tally(kind):
+        return {"eligible": sum(r[kind]["hold"] > 0 for r in rows),
+                "full_window": sum(r[kind]["hold"] >= max_sessions for r in rows),
+                "ineligible_by_weekday": dict(sorted(Counter(r["weekday"] for r in rows
+                                                             if r[kind]["hold"] == 0).items()))}
+    return {"entry_sessions": len(rows), "weekly_roles_only": tally("weekly_roles_only"),
+            "with_listed_dailies": tally("with_listed_dailies")}
+
+
 def plan_summary(rows: list[dict]) -> dict:
     by_day = defaultdict(lambda: Counter())
     for r in rows:
@@ -200,8 +244,14 @@ def read_rows(body: bytes) -> list[dict]:
 
 
 def quote_state(row: Mapping) -> str:
-    """'ok' (two-sided, bid > 0, not crossed), or why the row cannot price an exit/entry."""
+    """'ok' (two-sided, bid > 0, not crossed), or why the row cannot price an exit/entry.
+
+    Since the expanded collector, a listed contract without a usable quote is a
+    row with blank Bid and Ask ('no_quote'); one usable side is 'missing_side'.
+    """
     bid, ask = _num(row.get("Bid")), _num(row.get("Ask"))
+    if bid is None and ask is None:
+        return "no_quote"
     if bid is None or ask is None:
         return "missing_side"
     if ask < bid:
@@ -214,6 +264,17 @@ def quote_state(row: Mapping) -> str:
 def _strike(symbol: str) -> Optional[float]:
     m = OCC_RE.match(symbol or "")
     return int(m.group(4)) / 1000 if m else None
+
+
+def expiry_collected(day: date, expiry: date, valid: set[date], expanded: bool) -> bool:
+    """Whether the collector version for `day` collects `expiry` (when listed)."""
+    if expiry == nearest_weekly(day, valid):
+        return True
+    if not expanded:
+        return False
+    if 1 <= sum(1 for d in valid if day < d <= expiry) <= 5:
+        return True
+    return day.weekday() in (2, 3, 4) and expiry == next_weekly(day, valid)
 
 
 def inventory(listing: Iterable[Mapping], sessions: list[Session],
@@ -248,7 +309,7 @@ def inventory(listing: Iterable[Mapping], sessions: list[Session],
         if s is None or slot_of(cap, s) is None:
             off_session.append(key)
             continue
-        if exp != nearest_weekly(d, valid):
+        if not expiry_collected(d, exp, valid, cadence(d) == FIFTEEN_MIN):
             wrong_expiry.append(key)
         snaps[(d, exp)].append((cap, key, o.get("last_modified")))
 
@@ -279,7 +340,8 @@ def inventory(listing: Iterable[Mapping], sessions: list[Session],
                 st = quote_state(r)
                 row_states[st] += 1
                 quotes[r.get("OptionSymbol", "")] = (st, _num(r.get("Bid")), _num(r.get("Ask")),
-                                                     _num(r.get("UnderlyingPrice")))
+                                                     _num(r.get("UnderlyingPrice")),
+                                                     r.get("BidReceivedAt") or None)
             slot_rows[slot] = (cap, quotes)
         marks[(d, exp)] = slot_rows
         pairs.append({
@@ -353,7 +415,9 @@ def _absence_reason(slot_rows: Mapping, symbol: str) -> str:
     unders = [q[3] for _, quotes in slot_rows.values() for q in quotes.values() if q[3]]
     if strike is not None and unders and all(abs(strike - round(u)) > STRIKE_WINDOW for u in unders):
         return "outside_strike_window"
-    return "absent_from_snapshots"  # stale/unquoted at capture, or not in the chain
+    # Hourly archive: stale/unquoted contracts were omitted, so this is ambiguous.
+    # Expanded collector: every window contract has a row, so this means unlisted.
+    return "absent_from_snapshots"
 
 
 def _cross_session(marks, sessions, pos, valid, min_left, max_sessions) -> list[dict]:
@@ -381,6 +445,8 @@ def _cross_session(marks, sessions, pos, valid, min_left, max_sessions) -> list[
                         "session": nd.isoformat(),
                         "first_bid_capture": first[0].strftime("%H:%M:%S") if first else None,
                         "last_bid_capture": close[0].strftime("%H:%M:%S") if close else None,
+                        # Per-row bid receipt time (expanded collector only; else None).
+                        "first_bid_received_at": first[1][4] if first else None,
                         "usable_slots": sum(1 for _, qs in rows_nd.values()
                                             if sym in qs and qs[sym][0] == "ok"),
                         "slots_with_body": len(rows_nd),

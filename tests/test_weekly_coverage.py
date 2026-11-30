@@ -140,3 +140,28 @@ def test_cadence_hourly_history_and_fifteen_minute_data():
     # Early close (Nov 27, 13:00): 14 fifteen-minute slots, last at 12:45.
     ec = wc.slot_grid(BY_DAY[date(2026, 11, 27)], wc.FIFTEEN_MIN)
     assert len(ec) == 14 and ec[-1].strftime("%H:%M") == "12:45"
+
+
+def test_expanded_collection_plan_and_expiry_rule():
+    rows = {r["entry_session"]: r for r in wc.expanded_plan(SESSIONS)}
+    thu = rows["2026-11-19"]  # the archived nearest weekly alone left Thursday ineligible
+    assert thu["weekly_roles_only"] == {"sessions_left": 5, "hold": 3}  # Nov 27: 20,23,24,25,27 (26 closed)
+    wed_tg = rows["2026-11-25"]  # Wednesday before Thanksgiving
+    assert wed_tg["weekly_roles_only"]["sessions_left"] == 6 and wed_tg["weekly_roles_only"]["hold"] == 3
+    assert wed_tg["with_listed_dailies"]["hold"] == 3
+    summary = wc.expanded_summary(list(rows.values()))
+    assert summary["weekly_roles_only"]["eligible"] == summary["entry_sessions"]
+
+    valid = set(BY_DAY)
+    wed = date(2026, 11, 25)
+    assert wc.expiry_collected(wed, date(2026, 11, 27), valid, expanded=False)
+    assert not wc.expiry_collected(wed, date(2026, 12, 4), valid, expanded=False)
+    assert wc.expiry_collected(wed, date(2026, 12, 4), valid, expanded=True)  # next weekly, 6 out
+    assert wc.expiry_collected(wed, date(2026, 12, 3), valid, expanded=True)  # 5 sessions out
+    assert not wc.expiry_collected(date(2026, 11, 23), date(2026, 12, 4), valid, expanded=True)  # Monday
+
+
+def test_blank_rows_are_no_quote_not_absent():
+    assert wc.quote_state({"Bid": "", "Ask": ""}) == "no_quote"
+    assert wc.quote_state({"Bid": "", "Ask": "1.0"}) == "missing_side"
+    assert wc.quote_state({"Bid": "1.0", "Ask": "1.1"}) == "ok"

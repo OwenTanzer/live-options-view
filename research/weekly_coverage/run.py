@@ -32,7 +32,7 @@ def main(argv=None) -> int:
     ap.add_argument("--min-sessions-left", type=int, default=2)
     ap.add_argument("--max-sessions", type=int, default=3)
     ap.add_argument("--fifteen-min-from", type=date.fromisoformat,
-                    help="first session collected entirely at 15-minute slots (after the deploy)")
+                    help="first session collected entirely by the expanded 15-minute collector (after the deploy)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args(argv)
 
@@ -41,6 +41,8 @@ def main(argv=None) -> int:
     in_range = [s for s in sessions if a.start <= s.day <= a.end]
     plan = [r for r in wc.holding_plan(sessions, a.min_sessions_left, a.max_sessions)
             if a.start.isoformat() <= r["entry_session"] <= a.end.isoformat()]
+    expanded = [r for r in wc.expanded_plan(sessions, a.max_sessions)
+                if a.start.isoformat() <= r["entry_session"] <= a.end.isoformat()]
     report = {
         "rules": {"min_sessions_left": a.min_sessions_left, "max_sessions": a.max_sessions,
                   "entry_session_counts_as_session_1": True,
@@ -51,6 +53,8 @@ def main(argv=None) -> int:
                     "fifteen_min_from": a.fifteen_min_from.isoformat() if a.fifteen_min_from else None},
         "plan_summary": wc.plan_summary(plan),
         "plan": plan,
+        "expanded_plan_summary": wc.expanded_summary(expanded, a.max_sessions),
+        "expanded_plan": expanded,
     }
     if a.export:
         listing = [json.loads(line) for line in (a.export / "listing.jsonl").read_text().splitlines() if line]
@@ -73,6 +77,7 @@ def main(argv=None) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "weekly_coverage.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
     s = report["plan_summary"]
+    print("expanded:", json.dumps(report["expanded_plan_summary"]))
     print(f"entry sessions {s['entry_sessions']}: eligible {s['eligible']} "
           f"(full window {s['full_window']}, shortened {s['shortened_by_expiry']}), "
           f"ineligible {dict(s['ineligible'])}; holiday-week expiries {s['holiday_week_expiries']}")
