@@ -1,0 +1,10 @@
+{
+ "cycle": 23,
+ "ran_at_utc": "2026-11-29T23:04:39Z",
+ "variant_id": "AG-c1c4-liquid-board",
+ "script": "test_c1c4_liquid_board.py",
+ "exit": 0,
+ "stdout": "FINAL C1C4 (all-coin board): n=10174 dir 54.77% MAE 0.0823 vs zero 0.0828 (+0.6%)\nFINAL C1C4 (liquid board): n=9915 dir 54.44% MAE 0.083 vs zero 0.0834 (+0.5%)\nFINAL2 C1C4 (all-coin board): n=17776 dir 51.88% MAE 0.1011 vs zero 0.1012 (+0.1%)\nFINAL2 C1C4 (liquid board): n=17152 dir 51.17% MAE 0.1019 vs zero 0.102 (+0.1%)\nwrote /home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_c1c4_liquid_board_20261128.json\n",
+ "result_file": "test_c1c4_liquid_board_20261128.json",
+ "note": null
+}

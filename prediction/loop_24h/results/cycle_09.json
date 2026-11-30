@@ -1,0 +1,10 @@
+{
+ "cycle": 9,
+ "ran_at_utc": "2026-11-29T09:04:47Z",
+ "variant_id": null,
+ "script": null,
+ "exit": null,
+ "stdout": "",
+ "result_file": null,
+ "note": "queue exhausted \u2014 no new variant to test this cycle; the calling agent should log this honestly and may append a new variant to the queue for the next cycle."
+}

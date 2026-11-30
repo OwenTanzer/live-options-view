@@ -1,0 +1,147 @@
+{
+ "generated_at_utc": "2026-11-28T23:55:56.941976+00:00",
+ "results": [
+  {
+   "check": "tail_vs_full",
+   "pass": true,
+   "max_abs_diff": 0.0,
+   "full_s": 78.4,
+   "tail_s": 14.1,
+   "worst_features": [
+    [
+     "r1",
+     0.0
+    ],
+    [
+     "r3",
+     0.0
+    ],
+    [
+     "r6",
+     0.0
+    ],
+    [
+     "r12",
+     0.0
+    ],
+    [
+     "r24",
+     0.0
+    ]
+   ]
+  },
+  {
+   "check": "hour_forecast",
+   "pass": true,
+   "step1_max_abs_diff": 0.0,
+   "sum60_signols_max_abs_diff": 0.0,
+   "sum60_ols_max_abs_diff": 0.0,
+   "rank_order_identical": true,
+   "top_pick": "HYPE",
+   "selective_F7": [
+    "LINK"
+   ],
+   "runtime_s": 19.8
+  },
+  {
+   "check": "heldout_final2",
+   "pass": true,
+   "denom": 622605,
+   "ref_denom": 622593,
+   "full": {
+    "n": 494779,
+    "direction_pct": 52.37,
+    "direction_cond_pct": 55.25,
+    "mae_pp": 0.1296,
+    "zero_mae_pp": 0.0931,
+    "beats_zero_mae": false,
+    "corr": 0.1083,
+    "pred_pos_pct": 46.7,
+    "act_pos_pct": 46.9,
+    "mean_pred_pp": -0.0108,
+    "mean_actual_pp": -0.0009,
+    "se_dir_pp": 0.07,
+    "coverage_pct": 79.47
+   },
+   "base": {
+    "n": 20664,
+    "direction_pct": 61.57,
+    "direction_cond_pct": 64.65,
+    "mae_pp": 0.2095,
+    "zero_mae_pp": 0.1,
+    "beats_zero_mae": false,
+    "corr": 0.2484,
+    "pred_pos_pct": 45.8,
+    "act_pos_pct": 46.6,
+    "mean_pred_pp": -0.0207,
+    "mean_actual_pp": -0.0018,
+    "se_dir_pp": 0.34,
+    "coverage_pct": 3.32
+   },
+   "f7": {
+    "n": 7945,
+    "direction_pct": 63.8,
+    "direction_cond_pct": 66.43,
+    "mae_pp": 0.2,
+    "zero_mae_pp": 0.0853,
+    "beats_zero_mae": false,
+    "corr": 0.2974,
+    "pred_pos_pct": 45.8,
+    "act_pos_pct": 46.5,
+    "mean_pred_pp": -0.0195,
+    "mean_actual_pp": -0.0016,
+    "se_dir_pp": 0.54,
+    "coverage_pct": 1.28
+   },
+   "f7_calibrated_mae_pp": 0.0802,
+   "f7_zero_mae_pp": 0.0853,
+   "q90_used": 0.18170618414878847
+  },
+  {
+   "check": "batch_equivalence",
+   "pass": true,
+   "batch_runtime_s": 18.8,
+   "bar1800_step1_max_abs_diff": 0.0,
+   "bar1800_sum60_signols_max_abs_diff": 0.0,
+   "bar1800_sum60_ols_max_abs_diff": 0.0,
+   "rank_order_identical": true,
+   "all_bars_step1_vs_direct_max_abs_diff": 4.892771244048924e-05,
+   "bar1803_single_vs_batch_sum60_signols": 0.0,
+   "bar1803_single_vs_batch_sum60_ols": 0.0
+  },
+  {
+   "check": "step1_call_filter",
+   "pass": true,
+   "emitted_calls": [
+    "ADA",
+    "AVAX",
+    "BTC",
+    "DOGE",
+    "ETH",
+    "HBAR",
+    "HYPE",
+    "LINK",
+    "LTC",
+    "NEAR",
+    "ONDO",
+    "SOL",
+    "TAO",
+    "XLM",
+    "XRP",
+    "ZEC"
+   ],
+   "dropped_coins": [
+    "AAVE",
+    "ASTER",
+    "BCH",
+    "BNB",
+    "CRO",
+    "PEPE",
+    "SHIB",
+    "VVV",
+    "WLFI"
+   ],
+   "mismatched_flags": []
+  }
+ ]
+}
