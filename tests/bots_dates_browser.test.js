@@ -54,17 +54,23 @@ const fixtures = [
       const panel = new Function(...Object.keys(scope), source + ';return {renderBots,set data(v){botsData=v}};')(...Object.values(scope));
       const bots = fixtures.map(([alias, ts], i) => Object.freeze({alias, username:'fixture-' + i,
         balance_cash:10000,starting_balance:10000,trade_count:3,last_trade_ts:ts,
-        positions:Object.freeze([]),account_closed:alias==='Older year'}));
+        positions:Object.freeze([]),account_closed:alias==='Older year',
+        account_summary:{status:alias==='Older year'?'closed':'active',settlement_status:'clear',
+          valuation_status:'verified',verified_at:'2026-11-06T18:00:00Z',runner_valid_until:'2026-11-06T18:05:00Z',
+          valid_until:'2026-11-06T18:01:00Z',equity:10000,return_pct:0}}));
       const data = {bots,as_of:'2026-11-06T18:00:00Z'};
       const before = JSON.stringify(data);
       panel.data = data; panel.renderBots(); panel.renderBots();
       if (JSON.stringify(data) !== before) throw Error('Fixture history mutated');
     }, {source,fixtures});
     assert.equal(await page.locator('.bot-card').count(), fixtures.length);
-    assert.deepEqual(await page.locator('.bot-last-trade').allTextContents(), fixtures.map(f => 'Last trade: ' + f[2]));
+    for (const [alias, , date] of fixtures) {
+      const card = page.locator('.bot-card').filter({has:page.getByText(alias, {exact:true})});
+      assert.equal(await card.locator('.bot-last-trade').textContent(), 'Last trade: ' + date);
+    }
     assert.equal(await page.locator('.bot-card img').count(), 0);
     assert.equal(await page.locator('.bot-equity').allTextContents().then(v => v.every(x => x==='$10000.00')), true);
-    assert.ok(await page.getByText('Closed — trading stopped; history retained').isVisible());
+    assert.ok(await page.getByText('Closed · final return').isVisible());
     for (const width of [1280,390,320]) {
       await page.setViewportSize({width,height:900});
       const layout = await page.locator('.bot-last-trade').evaluateAll(labels => labels.map(label => {

@@ -113,7 +113,7 @@ export function isPublicBrowserDataKey(key) {
   if (key.includes('..') || /%2e/i.test(key) || key.includes('\\') || key.includes('\0')) return false;
   return BROWSER_DATA_KEYS.has(key) || isPublicArchiveKey(key) || isPublicNewsViewKey(key);
 }
-const MAX_LIVE_QUOTE_SYMBOLS = 100;
+export const MAX_LIVE_QUOTE_SYMBOLS = 100;
 // routes: the upstream origins (tests inject a configured News origin; the Worker uses the defaults).
 export async function handleBrowserData(request, url,
   routes = { market: R2_ORIGIN, news: NEWS_R2_ORIGIN }) {
@@ -205,7 +205,7 @@ export async function handleLiveQuotes(url, env) {
     return jsonResponse({ error: 'Live quote service unavailable' }, 503);
   }
 }
-export function fetchLiveQuotes(symbols, env) {
+export function fetchLiveQuotes(symbols, env, signal) {
   const provisional = env.PROVISIONAL_QUOTE_ORIGIN && symbols.length > 0 &&
     symbols.every(symbol => /^(SLV|DRAM)\d{6}[CP]\d{8}$/.test(symbol));
   const origin = provisional ? env.PROVISIONAL_QUOTE_ORIGIN : env.LIVE_QUOTE_ORIGIN;
@@ -223,6 +223,7 @@ export function fetchLiveQuotes(symbols, env) {
   // unknown query params (it reads only `symbols`).
   upstreamUrl.searchParams.set('_', `${Date.now()}-${Math.random().toString(36).slice(2)}`);
   return fetch(upstreamUrl, {
+    signal,
     headers: { 'X-Live-Quote-Key': key, 'Cache-Control': 'no-cache' },
     cf: { cacheTtl: 0, cacheEverything: false },
   });

@@ -61,82 +61,51 @@ const scope = {
 };
 
 const names = Object.keys(scope);
-const factory = new Function(...names, `${source}\nreturn { renderBots, botEquity, renderStrategyRollup, setBotsPolling, botMark,
+const factory = new Function(...names, `${source}\nreturn { renderBots, scoreBot, renderStrategyRollup, setBotsPolling, botMark,
   get botsData(){return botsData}, set botsData(v){botsData=v},
   get botsError(){return botsError}, set botsError(v){botsError=v} };`);
 const panel = factory(...names.map(n => scope[n]));
 
 const pos = (sym, qty, avg) =>
   ({ sym, strike: 694, type: 'call', exp: '2026-07-27', qty, avg_price: avg });
-const bot = (alias, username, cash, positions = [], extra = {}) =>
-  ({ alias, username, balance_cash: cash, starting_balance: 10000,
-     trade_count: positions.length, first_trade_ts: null, last_trade_ts: null,
-     positions, created_at: null, ...extra });
+// Only the API snapshot supplies totals. Test fixtures designate X as the
+// verified $4 mark; browser quotes can disagree without changing rankings.
+const bot = (alias, username, cash, positions = [], extra = {}) => {
+  const verified = positions.every(p => p.sym === 'X');
+  const equity = verified ? cash + positions.reduce((v, p) => v + 400 * p.qty, 0) : null;
+  return {alias, username, balance_cash: cash, starting_balance: 10000,
+    trade_count: positions.length, first_trade_ts: null, last_trade_ts: null,
+    positions, created_at: null, account_summary: {
+      status: extra.account_closed ? 'closed' : 'active', settlement_status: 'clear',
+      runner_valid_until: new Date(Date.now() + 300_000).toISOString(),
+      valuation_status: verified ? 'verified' : 'pending', equity,
+      return_pct: verified ? (equity - 10000) / 100 : null,
+      verified_at: verified ? new Date().toISOString() : null,
+      valid_until: verified ? new Date(Date.now() + 60_000).toISOString() : null,
+    }, ...extra};
+};
 
-// ── botEquity ─────────────────────────────────────────────────────────────────
 {
-  quotes.clear();
-  quotes.set('X', fresh(4.0));
-
-  // Flat account: equity is just cash.
-  assert.deepEqual(panel.botEquity(bot('A', 'a', 10000)),
-    { complete: true, unmarked: 0, openValue: 0, equity: 10000 });
-
-  // Long 2 @ mark 4.00 -> 2 * 4.00 * 100 = 800 on top of cash.
-  const long = panel.botEquity(bot('B', 'b', 9000, [pos('X', 2, 3.0)]));
-  assert.equal(long.equity, 9800);
-  assert.equal(long.unmarked, 0);
-
-  // Short positions reduce equity by the cost to buy them back.
-  const short = panel.botEquity(bot('C', 'c', 11000, [pos('X', -3, 5.0)]));
-  assert.equal(short.equity, 11000 - 1200);
-
-  // An unquoted contract makes the whole account incomplete. Returning the sum
-  // of the marked legs would omit an unmarked short's liability entirely.
-  const partial = panel.botEquity(bot('D', 'd', 9000, [pos('X', 1, 3.0), pos('NOQUOTE', 5, 1.0)]));
-  assert.equal(partial.unmarked, 1, 'a contract with no quote is reported unmarked');
-  assert.equal(partial.complete, false, 'any unmarked leg makes the account incomplete');
-  assert.equal(partial.equity, null, 'no equity is reported when it cannot be fully computed');
-  assert.equal(partial.openValue, null);
-}
-
-// ── a stale mark is not a mark ────────────────────────────────────────────────
-// LiveQuoteService keeps the last quote it received until the symbol leaves
-// the interest set, so an upstream outage leaves a frozen price in place. Left
-// unchecked that keeps accounts "complete" and keeps ranking them on prices
-// from minutes ago.
-{
-  quotes.clear();
-  quotes.set('FRESH', fresh(4.0));
-  quotes.set('STALE', agedBy(4.0, 5 * 60_000));    // 5 minutes old
-  quotes.set('EDGE',  agedBy(4.0, 30_000));        // within the 60s bound
-  quotes.set('SKEWED', { mid: 4.0, observedAt: new Date(Date.now() + 120_000).toISOString() });
-  quotes.set('NOTS',  { mid: 4.0 });               // no timestamp at all
-
-  assert.equal(panel.botEquity(bot('A', 'a', 9000, [pos('FRESH', 1, 1.0)])).complete, true);
-  assert.equal(panel.botEquity(bot('B', 'b', 9000, [pos('EDGE', 1, 1.0)])).complete, true,
-    'a mark inside the freshness bound still counts');
-  assert.equal(panel.botEquity(bot('C', 'c', 9000, [pos('STALE', 1, 1.0)])).complete, false,
-    'a frozen mark is treated as no mark at all');
-  assert.equal(panel.botEquity(bot('D', 'd', 9000, [pos('SKEWED', 1, 1.0)])).complete, false,
-    'a wildly future timestamp is not evidence of freshness');
-  assert.equal(panel.botEquity(bot('E', 'e', 9000, [pos('NOTS', 1, 1.0)])).complete, false,
-    'a quote with no observedAt cannot be shown to be fresh');
-
-  // Partial refresh: one leg updates, the other stays frozen. The account is
-  // incomplete even though it holds a perfectly current quote.
-  const mixed = panel.botEquity(bot('F', 'f', 9000, [pos('FRESH', 1, 1.0), pos('STALE', 1, 1.0)]));
-  assert.equal(mixed.complete, false, 'a partial refresh leaves the account unranked');
-  assert.equal(mixed.unmarked, 1);
-  assert.equal(mixed.equity, null);
-
+  quotes.set('X', fresh(5));
+  const record = bot('A', 'a', 9000, [pos('X', 2, 3)]);
+  assert.equal(panel.scoreBot(record, Date.now(), true).equity, 9800);
+  assert.equal(panel.scoreBot(record, Date.now() + 65_000, true).complete, false);
+  assert.equal(panel.scoreBot(record, Date.now(), false).complete, false);
+  assert.equal(panel.scoreBot({...record, account_summary: null}, Date.now(), true).complete, false);
+  const oldHeartbeat = {...record, account_summary:{...record.account_summary,
+    runner_valid_until:new Date(Date.now() - 1).toISOString()}};
+  assert.equal(panel.scoreBot(oldHeartbeat, Date.now(), true).status, 'unknown');
+  assert.equal(panel.scoreBot(oldHeartbeat, Date.now(), true).complete, false);
+  quotes.set('X', agedBy(5, 300_000));
+  assert.equal(panel.botMark('X'), null, 'position detail must withhold a stale indicative quote');
+  assert.equal(panel.scoreBot(record, Date.now(), true).equity, 9800);
   // A full outage: everything freezes, so nothing is ranked and no leader is
   // crowned off prices that stopped moving.
   quotes.clear();
   quotes.set('A1', agedBy(9.0, 10 * 60_000));
   quotes.set('A2', agedBy(1.0, 10 * 60_000));
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [
       { ...bot('Frozen1', 'f1', 10000, [pos('A1', 5, 1.0)]), strategy_id: 's' },
       { ...bot('Frozen2', 'f2', 10000, [pos('A2', 5, 1.0)]), strategy_id: 's' },
@@ -158,7 +127,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   quotes.set('X', fresh(1.0));
 
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [
       // Huge cash, but short 50 contracts nobody can mark. Naively summing the
       // marked legs would show $50,000 and win outright.
@@ -177,7 +146,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   assert.match(equityField, /pending/, 'equity is withheld, not estimated');
   assert.equal(/\$[\d,]+\.\d\d/.test(equityField), false,
     'no equity figure is rendered for an account that could not be fully marked');
-  assert.match(illusory, /awaiting marks/, 'PnL is withheld too');
+  assert.match(illusory, /valuation pending verification/, 'PnL is withheld too');
 
   // With only one rankable account there is no contest, so nobody is crowned.
   assert.equal((out.match(/bot-card leader/g) || []).length, 0,
@@ -192,7 +161,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
 {
   quotes.clear();
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [
       bot('Alpha', 'alpha', 9000),    // alphabetically first, worst equity
       bot('Zulu', 'zulu', 12000),     // alphabetically last, best equity
@@ -212,7 +181,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   quotes.set('X', fresh(4.0));
 
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [
       bot('Winner', 'crassus_win', 12000, [pos('X', 1, 1.0)]),
       bot('Loser', 'crassus_lose', 8000),
@@ -248,7 +217,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   // Two strategies: smoke down 1000 across two accounts, sentiment up 2000
   // across one. The rollup must aggregate by strategy, not by account.
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [
       withStrat('A', 'a', 9500, 'smoke_atm_roundtrip'),
       withStrat('B', 'b', 9500, 'smoke_atm_roundtrip'),
@@ -271,7 +240,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   // Future Crassus strategies are data, not front-end releases. Any valid
   // strategy id returned by the roster receives both a card and a rollup tile.
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [withStrat('Future', 'future', 10000, 'future_pr_strategy'),
       withStrat('A', 'a', 10000, 'smoke_atm_roundtrip')],
   };
@@ -282,7 +251,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   // A single strategy across the whole book makes the rollup a restatement of
   // the cards, so it is suppressed rather than shown as one meaningless tile.
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [withStrat('A', 'a', 9500, 'smoke_atm_roundtrip')],
   };
   panel.renderBots();
@@ -291,7 +260,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   // An incomplete account is excluded from its strategy's aggregate and
   // reported as pending, rather than folded in on a partial number.
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [
       withStrat('A', 'a', 9500, 'smoke_atm_roundtrip', [pos('NOQUOTE', 1, 1.0)]),
       withStrat('C', 'c', 12000, 'reddit_sentiment_qqq'),
@@ -314,7 +283,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   quotes.clear();
   quotes.set('X', fresh(4.0));
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [
       // smoke: two accounts up big, one unmarked -> huge subtotal, but partial.
       withStrat('S1', 's1', 20000, 'smoke_atm_roundtrip'),
@@ -337,7 +306,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
 
   // A bot with no recorded strategy is grouped, not dropped.
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [
       withStrat('A', 'a', 9500, 'smoke_atm_roundtrip'),
       { ...bot('Z', 'z', 10000), strategy_id: null },
@@ -352,7 +321,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
 {
   quotes.clear();
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [bot('<img src=x onerror=alert(1)>', 'crassus_evil', 10000)],
   };
   panel.renderBots();
@@ -366,7 +335,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   quotes.clear();
   // Populate a two-strategy rollup first, then liquidate every bot.
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [
       { ...bot('A', 'a', 9500), strategy_id: 'smoke_atm_roundtrip' },
       { ...bot('C', 'c', 12000), strategy_id: 'reddit_sentiment_qqq' },
@@ -375,7 +344,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   panel.renderBots();
   assert.notEqual(els['bots-by-strategy'].innerHTML, '', 'rollup is populated before liquidation');
 
-  panel.botsData = { as_of: '2026-07-27T15:00:00Z', bots: [] };
+  panel.botsData = { as_of: new Date().toISOString(), bots: [] };
   panel.renderBots();
   assert.equal(els['bots-grid'].innerHTML, '');
   assert.equal(els['bots-by-strategy'].innerHTML, '',
@@ -393,7 +362,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   quotes.set('X', fresh(4.0));
   panel.botsError = null;
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [bot('A', 'a', 12000, [pos('X', 1, 1.0)])],
   };
   panel.renderBots();
@@ -412,7 +381,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
     'no fresh-looking timestamp is shown while the roster is unavailable');
 
   // An empty roster rendered during an outage still reports the outage.
-  panel.botsData = { as_of: '2026-07-27T15:00:00Z', bots: [] };
+  panel.botsData = { as_of: new Date().toISOString(), bots: [] };
   panel.renderBots();
   assert.match(els['bots-status'].textContent, /roster unavailable/,
     'the error outranks the empty-roster message');
@@ -420,7 +389,7 @@ const bot = (alias, username, cash, positions = [], extra = {}) =>
   // Recovery clears it.
   panel.botsError = null;
   panel.botsData = {
-    as_of: '2026-07-27T15:00:00Z',
+    as_of: new Date().toISOString(),
     bots: [bot('A', 'a', 12000, [pos('X', 1, 1.0)])],
   };
   panel.renderBots();
@@ -463,13 +432,11 @@ console.log('PASS automated tab equity, leader, escaping, and empty states');
     assert.ok(output.includes(`Last trade: ${expected}</span>`), name + ': date/zone/state');
     assert.equal(output.includes('<img'), false, name + ': no injected markup');
     assert.equal(output.includes('Invalid Date'), false, name + ': no raw parse error');
-    assert.match(output, /Closed — trading stopped; history retained/);
+    assert.match(output, /Closed · final return/);
     assert.match(output, /Cash \$12000\.00 · 3 trades/);
     assert.match(output, /class="bot-equity">\$12000\.00/);
     assert.deepEqual(record, snapshot, name + ': input history must not change');
-    assert.deepEqual(panel.botEquity(record), {
-      complete: true, unmarked: 0, openValue: 0, equity: 12000,
-    });
+    assert.equal(panel.scoreBot(record, Date.now(), false).equity, 12000, 'final settled equity is durable');
   }
   // Changing only trade dates cannot change ranking, equity, PnL or rollups.
   const records = [bot('Lower', 'low', 11000, [], {strategy_id:'A'}),
@@ -486,3 +453,59 @@ console.log('PASS automated tab equity, leader, escaping, and empty states');
   assert.deepEqual(panel.botsData, snapshot);
 }
 console.log('PASS full last-trade dates, fixed New York zone, DST, missing/invalid, escaping and unchanged history');
+
+// A backgrounded panel misses the closure. Its first full refresh on reconnect
+// moves Cheshire to history without inventing settlement or ranking stale cash.
+(async () => {
+  const listeners = new Map();
+  const listen = (event, cb) => listeners.set(event, cb);
+  const floor = [];
+  const cheshire = bot('Cheshire', 'cheshire', 64, [pos('X', 4, 2.65)]);
+  const other = bot('Other', 'other', 11000);
+  let roster = {as_of: new Date().toISOString(), bots: [cheshire, other]};
+  let calls = 0;
+  let timer;
+  const local = {...scope, document: {...scope.document, addEventListener: listen},
+    window: {addEventListener: listen},
+    setInterval: fn => { timer = fn; return 1; },
+    renderBotFloor: rows => floor.splice(0, floor.length, ...rows),
+    fetch: async () => { calls++; return {ok:true, json:async () => structuredClone(roster)}; },
+  };
+  const api = new Function(...Object.keys(local), source + '\nreturn {setBotsPolling};')(...Object.values(local));
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  api.setBotsPolling(true);
+  await flush();
+  assert.ok(floor.some(s => s.bot.username === 'cheshire'));
+  const closed = {...cheshire, account_closed:true, account_summary:{status:'closed',
+    settlement_status:'pending', valuation_status:'pending', equity:null, return_pct:null,
+    verified_at:null, valid_until:null}};
+  roster = {as_of: new Date().toISOString(), bots:[closed, other]};
+  await listeners.get('online')();
+  assert.equal(calls, 2);
+  assert.ok(!floor.some(s => s.bot.username === 'cheshire'));
+  const history = els['bots-grid'].innerHTML.split('Account history')[1];
+  assert.match(history, /Cheshire/);
+  assert.match(history, /Closed · final return pending verification/);
+  assert.match(history, /Settlement pending/);
+  assert.match(history, /Cash \$64.00/);
+  assert.match(history, /Last verified valuation: \$1664.00/, 'prior observation stays dated and separate from final return');
+  assert.match(history, /\+4<\/td>/);
+  assert.equal(history.includes('leader'), false);
+  const final = bot('Cheshire', 'cheshire', 64, [], {account_closed:true});
+  roster = {as_of: new Date().toISOString(), bots:[final, other]};
+  await timer();
+  assert.match(els['bots-grid'].innerHTML.split('Account history')[1], /−99\.36%/);
+  roster = {as_of:new Date().toISOString(), bots:[{...closed, account_summary:undefined}]};
+  await timer();
+  assert.match(els['bots-grid'].innerHTML, /Account history.*Closed · final return pending verification/s);
+  assert.equal(floor.length, 0);
+  const retired = {...cheshire, account_summary:{...cheshire.account_summary, status:'retired'}};
+  roster = {as_of: new Date(Date.now()-120_000).toISOString(), bots:[retired, other]};
+  await timer();
+  assert.match(els['bots-status'].textContent, /roster stale/);
+  assert.ok(floor.every(r => !r.complete));
+  assert.match(els['bots-grid'].innerHTML, /Retired · exits only/);
+  assert.equal(els['bots-grid'].innerHTML.includes('bot-card leader'), false);
+  api.setBotsPolling(false);
+  console.log('PASS full-snapshot reconnect, closure, settlement, retirement and stale-rank recovery');
+})().catch(error => { console.error(error); process.exitCode = 1; });

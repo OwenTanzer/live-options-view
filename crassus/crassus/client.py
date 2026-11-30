@@ -346,6 +346,7 @@ class AccountSession:
         self.liquidated = False
         self.registration_allowed = True
         self.recovery_reduce_only = False
+        self.server_retired_at: str | None = None
         self._mutation_lock = threading.Lock()
         # Bounded provisioning state. `_now` is monotonic and injectable so the
         # backoff is testable without sleeping.
@@ -367,7 +368,7 @@ class AccountSession:
         except requests.RequestException as exc:
             raise TransportError(f"{method} {path} failed: {exc}") from exc
 
-        if resp.status_code == 410:
+        if resp.status_code == 410 and path not in ("/api/bots/retirement", "/api/bots/runner-status"):
             self.liquidated = True
             raise AccountLiquidated(
                 f"Account {self.account.alias} was liquidated (margin call) -- "
@@ -398,6 +399,33 @@ class AccountSession:
                 f"the Worker's BOT_REGISTRATION_KEY secret before starting the runner."
             )
         return {"X-Bot-Registration-Key": self.bot_registration_key}
+
+    def mirror_retirement(self, receipt: dict) -> None:
+        """An idempotent public-status copy. The original receipt remains on disk."""
+        response = self._request(
+            "POST", "/api/bots/retirement", headers=self._bot_headers(),
+            json={"username": self.account.username, "receipt": receipt}, allow_redirects=False,
+        )
+        if response.status_code != 200:
+            raise TransportError(f"Retirement mirror returned HTTP {response.status_code}")
+        acknowledgement = response.json()
+        if (not isinstance(acknowledgement, dict)
+                or acknowledgement.get("username") != self.account.username
+                or acknowledgement.get("retired_at") != receipt["retired_at"]):
+            raise TransportError("Retirement mirror acknowledgement did not match receipt")
+
+    def publish_runner_status(self, payload: dict) -> None:
+        response = self._request(
+            "POST", "/api/bots/runner-status", headers=self._bot_headers(),
+            json=payload, allow_redirects=False,
+        )
+        if response.status_code != 200:
+            raise TransportError(f"Runner status returned HTTP {response.status_code}")
+        acknowledgement = response.json()
+        if not isinstance(acknowledgement, dict) or any(
+            acknowledgement.get(key) != payload[key] for key in ("run_id", "cycle_sequence", "observed_at")
+        ):
+            raise TransportError("Runner status acknowledgement did not match cycle")
 
     def register(self) -> requests.Response:
         return self._request(
@@ -639,6 +667,12 @@ class AccountSession:
         if resp.status_code >= 400:
             raise TransportError(f"GET /api/me -> {resp.status_code} {resp.text[:200]}")
         payload = resp.json()
+        if (payload.get("username") == self.account.username and payload.get("is_bot") is True
+                and isinstance(payload.get("retired_at"), str) and payload["retired_at"]):
+            # Latch before recover_pending can replay a previously saved entry.
+            self.server_retired_at = payload["retired_at"]
+            self.recovery_reduce_only = True
+            self.registration_allowed = False
         return AccountState(
             username=payload.get("username", self.account.username),
             balance_cash=float(payload.get("balance_cash", 0.0)),

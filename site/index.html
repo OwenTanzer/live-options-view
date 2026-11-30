@@ -1234,6 +1234,7 @@
   #bots-title { font-weight: 600; color: var(--bright); }
   #bots-status { color: var(--dim); font-size: 0.76rem; }
   #bots-hint { color: var(--dim); font-size: 0.74rem; margin-bottom: 0.9rem; }
+  .bots-group { grid-column: 1 / -1; }
   #bots-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -2018,9 +2019,7 @@
   <div id="bot-floor" class="hidden"></div>
   <div id="bots-cards">
   <div id="bots-hint">
-    Crassus / Golden Goose paper-trading bots. Equity = cash + open positions marked at
-    the live mid. Positions are marked against the same quotes the Live tab polls, so a
-    bot's mark here matches what you'd see clicking the same contract.
+    Crassus / Golden Goose paper accounts. Rankings use verified account returns. Position rows show the latest available quote.
   </div>
   <div id="bots-by-strategy"></div>
   <div id="bots-grid"></div>
@@ -2377,8 +2376,8 @@ let timerHandle = null;
 // so the page's script order is unchanged. The banner stays here as
 // the section's marker.
 </script>
-<script src="js/bots-panel.js?v=29ec7cc8cc237f15"></script>
-<script src="js/bot-floor.js?v=5499bc245c9b3033"></script>
+<script src="js/bots-panel.js?v=b392d5f062dd7fb3"></script>
+<script src="js/bot-floor.js?v=8229595edc779baf"></script>
 <script>
 
 // ── historical panel ─────────────────────────────────────────────────────────

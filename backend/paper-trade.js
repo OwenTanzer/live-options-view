@@ -327,6 +327,7 @@ export async function handlePaperTrade(request, env) {
       if (held?.pos && JSON.stringify(held.contract) !== JSON.stringify(trade.contract)) return { error: 'metadata_changed' };
     }
     if (record.account_closed) return { error: 'account_closed' };
+    if (record.loss_retirement && !trade.reduce_only) return { error: 'retired_requires_reduce_only' };
     if (trade.reduce_only) {
       // A late fill can change the position after the runner has read it.
       // Check inside the versioned account mutation, including on a CAS retry.
@@ -368,7 +369,7 @@ export async function handlePaperTrade(request, env) {
     };
   });
 
-  if (['quote_expired', 'metadata_changed', 'position_budget', 'reduce_only_would_increase_exposure'].includes(kvOutcome.error)) {
+  if (['quote_expired', 'metadata_changed', 'position_budget', 'retired_requires_reduce_only', 'reduce_only_would_increase_exposure'].includes(kvOutcome.error)) {
     const rejection = { ...common, error: kvOutcome.error, status: 'rejected', http_status: 409 };
     try {
       const finalized = await finalizeExecutionRequest(executionStore, key, rejection, reserved.etag);
