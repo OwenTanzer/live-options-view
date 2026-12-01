@@ -25,6 +25,31 @@ flipping it. The check runs inside the versioned account mutation, so it is
 reevaluated on a write conflict. The flag forms part of the idempotent request
 identity and is preserved in the execution receipt.
 
+### Paper bot status and reconciliation
+
+Each successful `GET /api/bots` rebuilds the public roster from the existing
+accounts. Both the Automated panel and the floor use each row's
+`account_summary`. Account closure takes precedence over retirement. A mirrored
+loss-retirement receipt permanently restricts the account to guarded reductions.
+An active classification requires a recent runner confirmation. When that
+confirmation expires or a valuation lacks complete evidence, the board withholds
+the current rank. A closed account can have an unresolved position. Its final
+return becomes available once its ledger is flat and its cash and original
+starting balance are verifiable.
+
+The existing settlement sweep also checks closed paper bots. It preserves their
+closure and applies the existing expiry policy to outstanding positions. A
+missing required settlement mark or an unfunded obligation on a closed account
+stays pending. Reading the roster never settles a book.
+
+Apply the additive D1 migration `0017_bot_runner_status.sql` before releasing
+the API. The runner and staged site can then use the new contract. On the first full
+refresh, compare the displayed closure, retirement and settlement state with the
+account records. Check that the runner confirmation advances on subsequent
+cycles. To check catch-up, disconnect a disposable preview client during a
+closure, then reconnect and verify the account appears in history. After a
+fixture settlement, the next refresh should show the final return.
+
 ### One Clock observer storage and account service
 
 [`one-clock-observer.js`](one-clock-observer.js) supplies trusted ingestion and

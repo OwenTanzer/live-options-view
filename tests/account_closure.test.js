@@ -148,6 +148,67 @@ const assert = require('node:assert/strict');
     assert.equal((await call('/api/paper-trade', staleExit, guarded)).status, 409, 'rejection is durable');
     assert.equal((await storage.users.get(long.username)).trades.length, 4, 'stale exit never opens a short');
 
+    const operator = { 'X-Bot-Registration-Key': 'fixture-operator' };
+    const uname = 'fixture_status';
+    const statusCookie = await seed(uname);
+    const statusRecord = await storage.users.get(uname);
+    statusRecord.starting_balance = 10000;
+    statusRecord.balance_cash = 99;
+    await storage.users.put(uname, statusRecord);
+    await updateBotIndex(env, [uname]);
+    const summary = async () => (await (await call('/api/bots')).json()).bots.find(b => b.username === uname).account_summary;
+    assert.equal((await summary()).status, 'unknown', 'a new roster read cannot invent an active runner check');
+    const observed = new Date(Date.now() - 1000).toISOString();
+    const heartbeat = { run_id: 'worker-1', cycle_sequence: 2, observed_at: observed,
+      accounts: [{ username: uname, status: 'checked' }] };
+    const beat = (body, headers = operator) => call('/api/bots/runner-status', body, '', headers);
+    assert.equal((await beat(heartbeat, {})).status, 403);
+    assert.equal((await beat(heartbeat)).status, 200);
+    const version = async () => (await env.DB.prepare('SELECT version FROM bot_runner_status WHERE id = 1').first()).version;
+    const savedVersion = await version();
+    assert.equal((await beat(heartbeat)).status, 200);
+    assert.equal(await version(), savedVersion, 'duplicate delivery is a no-op');
+    assert.equal((await summary()).status, 'active');
+    assert.equal((await beat({ ...heartbeat, observed_at: new Date(Date.now() - 6000).toISOString(),
+      cycle_sequence: 1 })).status, 409);
+    const restricted = { ...heartbeat, cycle_sequence: 3, observed_at: new Date().toISOString(),
+      accounts: [{ username: uname, status: 'restricted' }] };
+    assert.equal((await beat(restricted)).status, 200);
+    assert.equal((await summary()).status, 'unknown');
+
+    const now = new Date();
+    const { accountSummary } = await import('../backend/bot-account-summary.js');
+    assert.equal(accountSummary(statusRecord, [], new Map(), now, now, {
+      at: +now - 12 * 60000, status: 'checked' }).status, 'unknown', 'silent runner expires');
+    const longShare = { sym: 'AAPL', instrument_type: 'share', side: 'buy', qty: 1, price: 10 };
+    const position = [{ ...longShare, multiplier: 1 }];
+    const valueRecord = { ...statusRecord, trades: [longShare] };
+    const stamp = now.toISOString();
+    const quote = { server_ts: stamp, row: { symbol: 'AAPL', bid: 10, ask: 12,
+      bid_ts: stamp, ask_ts: stamp, quote_ts: stamp } };
+    const quotesFor = mark => new Map([['AAPL', mark]]);
+    assert.equal(accountSummary(valueRecord, position, quotesFor(quote), now).equity, 110);
+    assert.equal(accountSummary(valueRecord, position, quotesFor({ ...quote, server_ts: new Date(+now - 61000).toISOString() }), now).valuation_status, 'stale');
+    assert.equal(accountSummary(valueRecord, position, new Map(), now).equity, null);
+    assert.equal(accountSummary({ ...statusRecord, trades: null }, [], new Map(), now).equity, null);
+    const receipt = { username: uname, origin: 'https://fixture.invalid', retired_at: stamp,
+      reason: 'account_return_below_minus_99_percent', valuation: {
+        below_threshold: true, account_fetched_at: stamp, starting_balance: '10000',
+        net_equity: '99.999999999999999999999999', marks: {} } };
+    const mirror = (r, headers = operator) => call('/api/bots/retirement', { username: uname, receipt: r }, '', headers);
+    assert.equal((await mirror(receipt, {})).status, 403);
+    assert.equal((await mirror({ ...receipt, origin: 'https://other.invalid' })).status, 400);
+    assert.equal((await mirror({ ...receipt, valuation: { ...receipt.valuation, net_equity: '100' } })).status, 400);
+    assert.equal((await mirror(receipt)).status, 200);
+    const mirrored = await storage.users.get(uname);
+    assert.deepEqual(await (await mirror(receipt)).json(), { username: uname, retired_at: stamp });
+    assert.deepEqual(await storage.users.get(uname), mirrored, 'receipt replay is a no-op');
+    assert.equal((await summary()).status, 'retired');
+    assert.equal((await (await call('/api/me', undefined, statusCookie)).json()).retired_at, stamp);
+    const blocked = await call('/api/paper-trade', intent('62345678-1234-4234-8234-123456789abc'), statusCookie);
+    assert.equal((await blocked.json()).error, 'retired_requires_reduce_only');
+    assert.equal((await storage.users.get(uname)).trades.length, 0);
+
     for (const username of ['crassus_freuding_phelps', 'crassus_trumpwhisp_phelps', 'crassus_newton_phelps']) {
       assert.equal((await call('/api/register', { username, password })).status, 400);
       assert.equal((await call('/api/register', { username, password }, '',

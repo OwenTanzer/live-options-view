@@ -194,6 +194,7 @@ export async function handleMe(request, env) {
       is_bot: session.record.is_bot === true,
       trade_history_complete: trades.length === session.record.trades.length,
       paper_reduce_only: true,
+      retired_at: session.record.is_bot ? session.record.loss_retirement?.retired_at ?? null : null,
       trades,
       account_closed: session.record.account_closed === true,
       closed_at: session.record.closed_at ?? null, closure_reason: session.record.closure_reason ?? null },

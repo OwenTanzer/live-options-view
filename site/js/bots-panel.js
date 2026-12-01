@@ -1,27 +1,19 @@
-// Reads /api/bots, a public read-only roster of the Crassus paper-trading
-// accounts. Positions come back netted but unmarked; they're marked here
-// against the shared liveQuotes service so a bot's mark is by construction the
-// same number the Live tab shows for that contract.
+// Account state and valuations come from the same complete /api/bots snapshot.
+// Browser quotes are only indicative marks on individual position rows.
 const BOTS_POLL_MS = 30_000;
-// A mark older than this no longer counts as a mark. LiveQuoteService keeps
-// whatever it last received until the symbol leaves the interest set, so
-// without an age check a quote frozen by an upstream outage would keep every
-// account looking "complete" and keep ranking them on prices from minutes ago
-// -- exactly the confidently-wrong total the completeness state exists to
-// prevent. The quote poller runs on a 5s cycle while this tab is open, so 60s
-// is a dozen missed cycles: an outage, not jitter. Matches the spirit of the
-// 30s staleness bound TickerStateStore already applies to the price strip.
 const BOT_MARK_MAX_AGE_MS = 60_000;
 let botsTimer = null;
 let botsData  = null;
 let botsInFlight = false;
+let botsRefreshQueued = false;
 let botsError = null;
+let lastSeenBotValuations = new Map();
 
 function setBotsPolling(on) {
   if (on) {
     if (botsTimer) return;
-    fetchBots();
-    botsTimer = setInterval(fetchBots, BOTS_POLL_MS);
+    botsTimer = setInterval(refreshVisibleBots, BOTS_POLL_MS);
+    refreshVisibleBots();
   } else {
     if (botsTimer) clearInterval(botsTimer);
     botsTimer = null;
@@ -30,40 +22,59 @@ function setBotsPolling(on) {
   }
 }
 
+// Reconcile from the full roster when a suspended or disconnected tab returns.
+function refreshVisibleBots() {
+  if (!botsTimer || document.hidden) return;
+  renderBots(); // age out old valuations even while the next request is in flight
+  if (botsInFlight) {
+    botsRefreshQueued = true;
+    return;
+  }
+  return fetchBots();
+}
+
+if (typeof window !== 'undefined' && window.addEventListener) {
+  for (const event of ['online', 'focus', 'pageshow']) window.addEventListener(event, refreshVisibleBots);
+  document.addEventListener('visibilitychange', refreshVisibleBots);
+}
+
 async function fetchBots() {
   if (botsInFlight) return;
   botsInFlight = true;
   try {
-    const res = await fetch('/api/bots', { cache: 'no-store' });
+    const res = await fetch('/api/bots', { cache: 'no-store', signal: AbortSignal.timeout(BOTS_POLL_MS) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    botsData = await res.json();
+    const roster = await res.json();
+    if (!Array.isArray(roster.bots) || !Number.isFinite(Date.parse(roster.as_of))) {
+      throw new Error('Invalid roster');
+    }
+    const seen = new Map();
+    for (const bot of roster.bots) {
+      const summary = bot.account_summary;
+      const previous = lastSeenBotValuations.get(bot.username);
+      const verifiedAt = Date.parse(summary?.verified_at);
+      if (Number.isFinite(verifiedAt) && Number.isFinite(summary?.equity)
+          && (!previous || verifiedAt >= Date.parse(previous.at))) {
+        seen.set(bot.username, { at: summary.verified_at, equity: summary.equity });
+      } else if (previous) {
+        seen.set(bot.username, previous);
+      }
+    }
+    lastSeenBotValuations = seen;
+    botsData = roster;
     botsError = null;
-    renderBots();
   } catch (err) {
-    // Held in state rather than written straight to the status line: a quote
-    // tick fires renderBots() every few seconds, which would otherwise paint
-    // a fresh-looking "updated 12:34:56" over the warning while still showing
-    // the last successful roster. The balances on screen are real but no
-    // longer current, so the failure has to survive until a fetch succeeds.
     botsError = err.message;
-    renderBots();
   } finally {
     botsInFlight = false;
+    if (botsTimer) renderBots();
+    if (botsRefreshQueued) {
+      botsRefreshQueued = false;
+      refreshVisibleBots();
+    }
   }
 }
 
-// Equity = cash + mark value of open positions, but only when every position
-// has a mark.
-//
-// Skipping an unmarked leg and returning the remaining sum is worse than
-// returning nothing: an unmarked *short* has its liability omitted, which
-// inflates equity and could crown that account leader on the strength of a
-// number nobody computed. So an account with any unmarked position reports
-// complete:false and equity:null, and is excluded from leader selection and
-// from strategy aggregation rather than ranked on a partial figure.
-// A quote counts only while it is fresh. An absent quote and a frozen one are
-// the same thing for ranking purposes: in both cases nobody knows what the leg
-// is worth right now.
 function botMark(sym) {
   const q = liveQuotes.get(sym);
   if (!q || q.mid == null) return null;
@@ -74,21 +85,24 @@ function botMark(sym) {
   return q.mid;
 }
 
-function botEquity(bot) {
-  let openValue = 0;
-  let unmarked = 0;
-  for (const p of bot.positions) {
-    const mark = botMark(p.sym);
-    if (mark == null) { unmarked++; continue; }
-    openValue += mark * p.qty * (p.multiplier ?? 100);
-  }
-  const complete = unmarked === 0;
-  return {
-    complete,
-    unmarked,
-    openValue: complete ? openValue : null,
-    equity: complete ? bot.balance_cash + openValue : null,
-  };
+function botsRosterFresh(now) {
+  const age = now - Date.parse(botsData?.as_of);
+  return !botsError && age >= -30_000 && age <= 2 * BOTS_POLL_MS;
+}
+
+function scoreBot(bot, now, rosterFresh) {
+  const summary = bot.account_summary;
+  let status = bot.account_closed === true ? 'closed' : summary?.status || 'unknown';
+  if (status === 'active' && (!rosterFresh || !(now <= Date.parse(summary.runner_valid_until)))) status = 'unknown';
+  const final = status === 'closed' && summary?.settlement_status === 'clear' && bot.positions.length === 0;
+  const validUntil = Date.parse(summary?.valid_until);
+  const verifiedAt = Date.parse(summary?.verified_at);
+  const complete = (status === 'active' || status === 'retired' || final)
+    && summary?.settlement_status === 'clear' && summary.valuation_status === 'verified' && Number.isFinite(summary.equity)
+    && Number.isFinite(summary.return_pct) && Number.isFinite(verifiedAt)
+    && verifiedAt <= now + 30_000 && (final || (rosterFresh && now <= validUntil));
+  return { bot, status, complete, final, equity: complete ? summary.equity : null,
+    returnPct: complete ? summary.return_pct : null };
 }
 
 // Aggregate PnL per strategy. With more than one strategy in play (#22 added
@@ -163,7 +177,10 @@ function renderStrategyRollup(scored) {
 // A roster fetch failure outranks anything the cards have to say: whatever is
 // on screen came from an earlier successful poll and is no longer current.
 function botsStatusLine(suffix) {
-  return botsError ? `roster unavailable — ${botsError} · showing last known` : suffix;
+  const last = botsData?.as_of ? formatBotLastTrade(botsData.as_of) : 'unavailable';
+  if (botsError) return `roster unavailable — ${botsError} · showing last known · last verified ${last}`;
+  if (botsData && !botsRosterFresh(Date.now())) return `roster stale · last verified ${last}`;
+  return suffix;
 }
 
 // Display only: retain the original trade timestamp and financial history.
@@ -191,7 +208,8 @@ function renderBots() {
   const grid = document.getElementById('bots-grid');
   const bots = botsData.bots || [];
 
-  liveQuotes.setBotPositions(bots.flatMap(b => b.positions.map(p => p.sym)));
+  liveQuotes.setBotPositions(bots.filter(b => !b.account_closed && b.account_summary?.status !== 'closed')
+    .flatMap(b => b.positions.map(p => p.sym)));
 
   if (!bots.length) {
     grid.innerHTML = '';
@@ -204,34 +222,48 @@ function renderBots() {
     return;
   }
 
-  // Rank by equity descending, with accounts that have no complete equity
-  // parked after them -- they are unranked, not last-placed.
-  const scored = bots.map(b => ({ bot: b, ...botEquity(b) }))
-    .sort((a, b) => {
-      if (a.complete !== b.complete) return a.complete ? -1 : 1;
-      if (!a.complete) return a.bot.alias.localeCompare(b.bot.alias);
-      return b.equity - a.equity;
-    });
-  const rankable = scored.filter(s => s.complete);
-  const best = rankable.length ? rankable[0].equity : null;
-  renderStrategyRollup(scored);
+  const now = Date.now();
+  const rosterFresh = botsRosterFresh(now);
+  const scored = bots.map(b => scoreBot(b, now, rosterFresh));
+  const active = scored.filter(s => s.status === 'active').sort((a, b) => {
+    if (a.complete !== b.complete) return a.complete ? -1 : 1;
+    if (a.complete) return b.returnPct - a.returnPct;
+    return a.bot.alias.localeCompare(b.bot.alias);
+  });
+  const retired = scored.filter(s => s.status === 'retired');
+  const closed = scored.filter(s => s.status === 'closed');
+  const unknown = scored.filter(s => !['active', 'retired', 'closed'].includes(s.status));
+  const rankable = active.filter(s => s.complete);
+  const best = rankable[0]?.returnPct;
+  renderStrategyRollup(active);
 
-  grid.innerHTML = scored.map(({ bot, equity, complete, unmarked }) => {
+  function card({ bot, status, equity, returnPct, complete, final }) {
+    const summary = bot.account_summary;
     const pnl = complete ? equity - bot.starting_balance : null;
-    const pct = complete && bot.starting_balance ? (pnl / bot.starting_balance) * 100 : 0;
+    const pct = returnPct;
     const dir = !complete ? 'flat' : pnl > 0 ? 'up' : pnl < 0 ? 'down' : 'flat';
-    // Only a complete account can lead, and only when something else could
-    // have beaten it.
-    const isLeader = complete && rankable.length > 1 && equity === best;
+    const isLeader = status === 'active' && complete && rankable.length > 1 && pct === best;
+    let label = '';
+    if (status === 'closed') label = final && complete ? 'Closed · final return' : 'Closed · final return pending verification';
+    if (status === 'retired') label = bot.positions.length ? 'Retired · exits only' : 'Retired · flat';
+    if (!['active', 'retired', 'closed'].includes(status)) {
+      label = 'Runner status unverified';
+      if (summary?.runner_verified_at) label += ' · last confirmed ' + escapeHtml(formatBotLastTrade(summary.runner_verified_at));
+    }
 
+    const staleValue = !complete && summary?.verified_at
+      && (summary.valuation_status === 'stale' || summary.valuation_status === 'verified');
+    const previous = lastSeenBotValuations.get(bot.username);
+    const observed = summary?.verified_at || previous?.at;
+    const lastEquity = Number.isFinite(summary?.equity) ? summary.equity : previous?.equity;
     const posRows = bot.positions.map(p => {
-      const mark = botMark(p.sym);
+      const mark = status === 'closed' ? null : botMark(p.sym);
       const mult = p.multiplier ?? 100;
       const ppnl = mark != null && p.avg_price != null
         ? (mark - p.avg_price) * p.qty * mult : null;
       const label = p.instrument_type === 'share'
         ? escapeHtml(p.sym)
-        : `${occRoot(p.sym || p.symbol) || p.underlying || 'QQQ'} ${p.strike} ${p.type === 'call' ? 'C' : 'P'}`;
+        : escapeHtml(`${occRoot(p.sym || p.symbol) || p.underlying || 'QQQ'} ${p.exp || ''} ${p.strike} ${p.type === 'call' ? 'C' : 'P'}`);
       return `<tr>
         <td>${label}</td>
         <td>${p.qty > 0 ? '+' : ''}${p.qty}</td>
@@ -241,7 +273,7 @@ function renderBots() {
       </tr>`;
     }).join('');
 
-    const state = bot.strategy_state && typeof bot.strategy_state === 'object'
+    const state = status === 'active' && bot.strategy_state && typeof bot.strategy_state === 'object'
       ? bot.strategy_state : null;
     const stateText = state
       ? `<div class="bot-strategy-state">${[
@@ -258,26 +290,34 @@ function renderBots() {
     return `<div class="bot-card${isLeader ? ' leader' : ''}">
       <h4><span>${escapeHtml(bot.alias)}</span><span class="bot-user">${escapeHtml(bot.username)}</span></h4>
       <div class="bot-strategy">${bot.strategy_id ? escapeHtml(bot.strategy_id) : 'no strategy recorded'}</div>
-      ${bot.account_closed ? '<div class="bot-strategy">Closed — trading stopped; history retained</div>' : ''}
+      ${label ? `<div class="bot-strategy">${label}</div>` : ''}
+      ${summary?.settlement_status === 'pending' ? '<div class="bot-unmarked">Settlement pending</div>' : ''}
       ${stateText}
       <div class="bot-equity">${complete ? `$${equity.toFixed(2)}` : '<span class="bot-unmarked">pending</span>'}</div>
       <div class="bot-pnl ${dir}">${complete
         ? `${fmtMoney(pnl)} (${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%)`
-        : '<span class="bot-unmarked">awaiting marks</span>'}</div>
+        : (staleValue ? '<span class="bot-unmarked">last verified value only · unranked</span>'
+          : '<span class="bot-unmarked">valuation pending verification</span>')}</div>
       <div class="bot-meta">
         Cash ${bot.balance_cash < 0 ? '−$' + Math.abs(bot.balance_cash).toFixed(2) : '$' + bot.balance_cash.toFixed(2)} · ${bot.trade_count} trade${bot.trade_count === 1 ? '' : 's'}
         <br><span class="bot-last-trade">Last trade: ${escapeHtml(formatBotLastTrade(bot.last_trade_ts))}</span>
-        ${unmarked ? `<br><span class="bot-unmarked">${unmarked} position${unmarked === 1 ? '' : 's'} without a mark — equity and PnL withheld, and this account is unranked</span>` : ''}
+        <br>Last verified valuation: ${observed
+          ? `${!complete && Number.isFinite(lastEquity) ? '$' + lastEquity.toFixed(2) + ' · ' : ''}${escapeHtml(formatBotLastTrade(observed))}`
+          : 'Unavailable'}
       </div>
       ${bot.positions.length
         ? `<table><tr><th>Contract</th><th>Pos</th><th>Avg</th><th>Mark</th><th>PnL</th></tr>${posRows}</table>`
         : '<div class="bot-nopos">flat — no open positions</div>'}
     </div>`;
-  }).join('');
+  }
+  const group = (title, rows) => rows.length
+    ? `<h3 class="bots-group">${title}</h3>${rows.map(card).join('')}` : '';
+  grid.innerHTML = active.map(card).join('') + group('Retired accounts', retired)
+    + group('Account history', closed) + group('Status unavailable', unknown);
 
   // Floor / session-lane views (js/bot-floor.js) draw from the same scored
   // roster; they are no-ops while the card view is selected.
-  if (typeof renderBotFloor === 'function') renderBotFloor(scored, botsData, botMark);
+  if (typeof renderBotFloor === 'function') renderBotFloor([...active, ...retired.filter(s => s.bot.positions.length)], botsData, botMark);
 
   const asOf = botsData.as_of ? new Date(botsData.as_of).toLocaleTimeString() : '—';
   document.getElementById('bots-status').textContent =
