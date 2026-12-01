@@ -43,7 +43,23 @@ HOURLY = 60 * 60                # WEEKLY_SNAPSHOT_SECS before the 15-minute chan
 FIFTEEN_MIN = 15 * 60           # market_data/live_market/config.py WEEKLY_SNAPSHOT_SECS now
 STRIKE_WINDOW = 33              # market_data/live_market/config.py STRIKE_WINDOW
 STALE_FEED_SECS = 120           # market_data/live_market/config.py STALE_FEED_SECS
+WINDOW_FRACTION = 0.055         # market_data/live_market/config.py WEEKLY_WINDOW_FRACTION (non-QQQ)
 KEY_RE = re.compile(r"^raw/weekly/(\d{8})/qqq_chain_(\d{8})_(\d{6,12})\.csv$")
+
+
+def key_re(underlying: str = "QQQ") -> re.Pattern:
+    """QQQ: raw/weekly/<EXP>/qqq_chain_...; others: raw/weekly-<sym>/<EXP>/<sym>_chain_..."""
+    if underlying == "QQQ":
+        return KEY_RE
+    sym = re.escape(underlying.lower())
+    return re.compile(rf"^raw/weekly-{sym}/(\d{{8}})/{sym}_chain_(\d{{8}})_(\d{{6,12}})\.csv$")
+
+
+def outside_window(strike: float, spot: float, underlying: str = "QQQ") -> bool:
+    """The collector's strike window: QQQ +/-$33 of rounded spot, others +/-5.5% of spot."""
+    if underlying == "QQQ":
+        return abs(strike - round(spot)) > STRIKE_WINDOW
+    return abs(strike - spot) > WINDOW_FRACTION * spot
 OCC_RE = re.compile(r"^([A-Z]+)(\d{6})([CP])(\d{8})$")
 
 
@@ -213,9 +229,9 @@ def plan_summary(rows: list[dict]) -> dict:
 
 # -- archive layer ------------------------------------------------------------
 
-def parse_key(key: str) -> Optional[tuple[date, date, datetime]]:
+def parse_key(key: str, underlying: str = "QQQ") -> Optional[tuple[date, date, datetime]]:
     """(expiry, trade_date, capture time ET) from an archive key, or None."""
-    m = KEY_RE.match(key)
+    m = key_re(underlying).match(key)
     if not m:
         return None
     exp, trade, hms = m.groups()
@@ -281,7 +297,8 @@ def inventory(listing: Iterable[Mapping], sessions: list[Session],
               read_body: Callable[[str], Optional[bytes]],
               manifest: Optional[Mapping] = None,
               min_sessions_left: int = 2, max_sessions: int = 3,
-              cadence: Optional[Callable[[date], int]] = None) -> dict:
+              cadence: Optional[Callable[[date], int]] = None,
+              underlying: str = "QQQ") -> dict:
     """Coverage + cross-session pricing over an exported archive listing.
 
     `listing` rows: {"key", "size", "etag", "last_modified"} (ISO time, the R2
@@ -299,7 +316,7 @@ def inventory(listing: Iterable[Mapping], sessions: list[Session],
     snaps = defaultdict(list)   # (trade_day, expiry) -> [(capture, key, last_modified)]
     for o in listing:
         key = o["key"]
-        p = parse_key(key)
+        p = parse_key(key, underlying)
         if p is None:
             if key.endswith(".csv"):
                 unparsed.append(key)
@@ -364,7 +381,7 @@ def inventory(listing: Iterable[Mapping], sessions: list[Session],
             "row_quote_states": dict(row_states),
         })
 
-    holds = _cross_session(marks, sessions, pos, valid, min_sessions_left, max_sessions)
+    holds = _cross_session(marks, sessions, pos, valid, min_sessions_left, max_sessions, underlying)
 
     indexed_missing, listed_unindexed = [], []
     if manifest is not None:
@@ -405,7 +422,7 @@ def _first_ok(slot_rows: Mapping, symbol: str, reverse: bool = False):
     return None
 
 
-def _absence_reason(slot_rows: Mapping, symbol: str) -> str:
+def _absence_reason(slot_rows: Mapping, symbol: str, underlying: str = "QQQ") -> str:
     if not slot_rows:
         return "no_snapshot_body_for_session"
     seen = [quotes[symbol][0] for _, quotes in slot_rows.values() if symbol in quotes]
@@ -413,14 +430,15 @@ def _absence_reason(slot_rows: Mapping, symbol: str) -> str:
         return "only_unusable_quotes:" + ",".join(sorted(set(seen)))
     strike = _strike(symbol)
     unders = [q[3] for _, quotes in slot_rows.values() for q in quotes.values() if q[3]]
-    if strike is not None and unders and all(abs(strike - round(u)) > STRIKE_WINDOW for u in unders):
+    if strike is not None and unders and all(outside_window(strike, u, underlying) for u in unders):
         return "outside_strike_window"
     # Hourly archive: stale/unquoted contracts were omitted, so this is ambiguous.
     # Expanded collector: every window contract has a row, so this means unlisted.
     return "absent_from_snapshots"
 
 
-def _cross_session(marks, sessions, pos, valid, min_left, max_sessions) -> list[dict]:
+def _cross_session(marks, sessions, pos, valid, min_left, max_sessions,
+                   underlying: str = "QQQ") -> list[dict]:
     """For every contract with a usable ask at an entry slot, check the later marks it needs."""
     out = []
     for (d, exp), slot_rows in sorted(marks.items()):
@@ -450,7 +468,7 @@ def _cross_session(marks, sessions, pos, valid, min_left, max_sessions) -> list[
                         "usable_slots": sum(1 for _, qs in rows_nd.values()
                                             if sym in qs and qs[sym][0] == "ok"),
                         "slots_with_body": len(rows_nd),
-                        "missing_reason": None if first else _absence_reason(rows_nd, sym),
+                        "missing_reason": None if first else _absence_reason(rows_nd, sym, underlying),
                     })
                 out.append({
                     "entry_session": d.isoformat(), "entry_capture": cap.strftime("%H:%M:%S"),

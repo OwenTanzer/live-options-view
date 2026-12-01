@@ -165,3 +165,34 @@ def test_blank_rows_are_no_quote_not_absent():
     assert wc.quote_state({"Bid": "", "Ask": ""}) == "no_quote"
     assert wc.quote_state({"Bid": "", "Ask": "1.0"}) == "missing_side"
     assert wc.quote_state({"Bid": "1.0", "Ask": "1.1"}) == "ok"
+
+
+def test_other_underlying_inventory_keys_window_and_cadence():
+    exp, mon, tue = date(2026, 12, 4), date(2026, 11, 30), date(2026, 12, 1)
+    near, far = "SPY261204C00680000", "SPY261204C00700000"
+    bodies, listing = {}, []
+
+    def put(day, hhmm, rows, spot):
+        k = f"raw/weekly-spy/{exp:%Y%m%d}/spy_chain_{day:%Y%m%d}_{hhmm}00123456.csv"
+        bodies[k] = _csv([(day, exp, 680, "call", sym, 4, bid, ask, spot) for sym, bid, ask in rows])
+        listing.append({"key": k, "size": 1, "etag": "x", "last_modified": None})
+
+    put(mon, "0930", [(near, 5.0, 5.2), (far, 1.0, 1.1)], 680)
+    put(tue, "0930", [(near, 6.0, 6.2)], 660)  # 700 is 6.1% above 660: outside +/-5.5%
+    listing.append({"key": f"raw/weekly/{exp:%Y%m%d}/qqq_chain_{mon:%Y%m%d}_093000123456.csv",
+                    "size": 1, "etag": "x", "last_modified": None})
+    inv = wc.inventory(listing, SESSIONS, bodies.get, cadence=wc.Cadence(mon), underlying="SPY")
+    pair = {p["trade_session"]: p for p in inv["pairs"]}["2026-11-30"]
+    assert pair["cadence_seconds"] == 900 and pair["slots_observed"] == 1
+    holds = {(h["entry_session"], h["symbol"]): h for h in inv["holds"]}
+    assert holds[("2026-11-30", near)]["later_sessions"][0]["first_bid_capture"] == "09:30:00"
+    assert holds[("2026-11-30", far)]["later_sessions"][0]["missing_reason"] == "outside_strike_window"
+    assert wc.parse_key(listing[-1]["key"], "SPY") is None  # QQQ keys are not SPY's
+
+
+def test_window_constants_match_collector():
+    config = pytest.importorskip("market_data.live_market.config")
+    assert (wc.STRIKE_WINDOW, wc.WINDOW_FRACTION, wc.FIFTEEN_MIN) == (
+        config.STRIKE_WINDOW, config.WEEKLY_WINDOW_FRACTION, config.WEEKLY_SNAPSHOT_SECS)
+    assert not wc.outside_window(717, 680, "SPY") and wc.outside_window(718, 680, "SPY")
+    assert not wc.outside_window(633, 600.4) and wc.outside_window(634, 600.4)

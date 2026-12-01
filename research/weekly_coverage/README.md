@@ -52,7 +52,7 @@ The new streams map onto the existing immutable publication contract (docs/ONE_C
 
 ## Coverage reporting (`research/weekly_coverage/`, offline)
 
-The coverage tool still reads QQQ's `raw/weekly/` archive only. The other underlyings have no history yet; extending it to `raw/weekly-<sym>/` and `manifests/weekly/<SYM>.json` is a small follow-up once they have data.
+- **Underlyings:** `run.py --underlying SPY` (any weekly-archive underlying) reads `raw/weekly-<sym>/` keys, checks them against that underlying's `manifests/weekly/<SYM>.json` (exported as `manifest.json`) and uses its ±5.5% window for `outside_strike_window`. Those archives start with the 15-minute collector, so every session is read at 15 minutes. QQQ output is unchanged (re-run on the Nov 30 export: identical report).
 
 - **Cadence:** `run.py --fifteen-min-from <first full session of this collector>`. Earlier sessions are read hourly with the nearest-weekly expiry rule; later sessions are read at 15 minutes with the expanded rule. `finer_than_cadence` flags a session read as hourly that has 15-minute captures (the deploy day) instead of regridding it.
 - **Rows:** the new `no_quote` state is a listed contract with blank quotes. `missing_side` is one usable side. In expanded sessions a contract absent from the rows means it was outside the window or unlisted, not stale.
@@ -73,5 +73,5 @@ The coverage tool still reads QQQ's `raw/weekly/` archive only. The other underl
 
 - `python tests/verify_weekly_collection.py`: 18 PASS (9 new: the expiry set incl. holidays and dedupe, one chain request for all expiries, full rows with blank stale/crossed/unquoted sides and per-side times, the multi-expiry loop with per-expiry retry and window subscriptions, the One Clock commit; and for other underlyings: own prefix, manifest, spot and ±5.5% window with QQQ unchanged and `manifest.json` untouched, the per-underlying chain request, the loop keyed by underlying and expiry on each one's own spot, and One Clock refusing a mismatched underlying).
 - `node tests/capture_write_boundary.test.js`: the Worker still refuses the new `raw/weekly-<sym>/` and `manifests/weekly/` keys.
-- `python -m pytest -q tests/test_weekly_coverage.py`: 9 passed. `tests/test_changed_paths.py`: passed.
+- `python -m pytest -q tests/test_weekly_coverage.py`: 11 passed (2 new: a SPY inventory with its own keys, cadence and window; the tool's window and cadence constants equal the collector's). `tests/test_changed_paths.py`: passed.
 - Every collector CI step passes locally except `test_one_clock_publisher`'s two errors (Windows locking the SQLite temp file during cleanup). That fails the same way on unmodified master a094345, so it is environment-only.

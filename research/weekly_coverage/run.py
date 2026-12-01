@@ -6,8 +6,13 @@
 `--fifteen-min-from DAY` is the first session collected entirely at 15-minute slots;
 earlier sessions are read at the archive's original hourly slots.
 
+`--underlying SYM` (default QQQ) reads another weekly-archive underlying:
+raw/weekly-<sym>/ keys and its manifests/weekly/<SYM>.json index (pass that file
+as DIR/manifest.json). Those archives began with the 15-minute collector, so
+every session is read at 15 minutes unless --fifteen-min-from says otherwise.
+
 `--export DIR` is a read-only copy of the archive:
-  DIR/listing.jsonl   one {"key","size","etag","last_modified"} per object under raw/weekly/
+  DIR/listing.jsonl   one {"key","size","etag","last_modified"} per object under the archive prefix
   DIR/manifest.json   (optional) the bucket's manifest.json, for the weekly_expirations index
   DIR/<key>           the exported CSV bodies at their original keys
 This script never connects to R2 and needs no credentials.
@@ -33,8 +38,12 @@ def main(argv=None) -> int:
     ap.add_argument("--max-sessions", type=int, default=3)
     ap.add_argument("--fifteen-min-from", type=date.fromisoformat,
                     help="first session collected entirely by the expanded 15-minute collector (after the deploy)")
+    ap.add_argument("--underlying", default="QQQ", type=str.upper,
+                    help="weekly-archive underlying (QQQ reads raw/weekly/, others raw/weekly-<sym>/)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args(argv)
+    if a.underlying != "QQQ" and a.fifteen_min_from is None:
+        a.fifteen_min_from = a.start  # no hourly history outside QQQ
 
     # Pad the calendar so the last week's expiry and any hold can be resolved.
     sessions = wc.nyse_sessions(a.start, a.end + timedelta(days=21))
@@ -44,6 +53,7 @@ def main(argv=None) -> int:
     expanded = [r for r in wc.expanded_plan(sessions, a.max_sessions)
                 if a.start.isoformat() <= r["entry_session"] <= a.end.isoformat()]
     report = {
+        "underlying": a.underlying,
         "rules": {"min_sessions_left": a.min_sessions_left, "max_sessions": a.max_sessions,
                   "entry_session_counts_as_session_1": True,
                   "exit_by_session_before_expiry": True},
@@ -67,7 +77,7 @@ def main(argv=None) -> int:
 
         report["archive"] = wc.inventory(listing, sessions, read_body, manifest,
                                          a.min_sessions_left, a.max_sessions,
-                                         wc.Cadence(a.fifteen_min_from))
+                                         wc.Cadence(a.fifteen_min_from), a.underlying)
         report["archive_source"] = {"export": str(a.export), "objects": len(listing),
                                     "manifest": manifest is not None}
     else:
