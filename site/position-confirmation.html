@@ -2,18 +2,31 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>Confirm my open positions</title>
 <style>
-:root{color-scheme:light dark;font:16px/1.5 system-ui}body{max-width:56rem;margin:2rem auto;padding:0 1rem}button,input{font:inherit;padding:.4rem}fieldset{display:flex;flex-wrap:wrap;gap:.7rem;margin:1rem 0}label{display:grid}input{max-width:14rem}button{cursor:pointer;margin:.25rem}h2{font-size:1.15rem}output{display:block}p{max-width:68ch}
-</style></head><body>
-<a href="/trade-journal.html">Private trade journal</a> · <a href="/">Options View</a>
-<h1>Confirm my open positions</h1>
-<p>This saves a private confirmation for two minutes. A journal revision requires another review. Discord delivery is off.</p>
-<p id="status" role="status">Loading…</p><button id="reload">Reload for review</button>
-<section id="editor" hidden>
-<h2>Journal suggestions</h2><p>Check the recorded time and compare with your current positions. The journal can omit recent fills and overnight holdings. Add only positions you still hold.</p>
-<div id="suggestions"></div>
-<h2>My complete manual position list</h2><div id="rows"></div>
-<button id="add">Add a position</button>
-<p>Use a ticker or exact OCC option symbol and a signed quantity (negative for short). Prices are USD. Leave unverified fields blank.</p>
-<label><span><input type="checkbox" id="attest"> <span id="attestText"></span></span></label>
-<button id="save" disabled>Save private confirmation</button>
-</section><script type="module" src="/js/position-confirmation.js"></script></body></html>
+:root{font:16px/1.45 system-ui,sans-serif;color-scheme:light dark;--bg:#f6f7f5;--card:#fff;--ink:#182621;--muted:#52625a;--line:#cbd4cd;--accent:#215844;--on:#fff;--soft:#e5efe8}
+@media(prefers-color-scheme:dark){:root{--bg:#171e1b;--card:#212b26;--ink:#eff6f0;--muted:#b7c6bb;--line:#526158;--accent:#b5dfc5;--on:#193026;--soft:#304638}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink)}
+main{width:min(100% - 32px,46rem);margin:clamp(20px,6vh,64px) auto}
+a{color:var(--accent)}header{margin:20px 0}h1{font-size:clamp(1.65rem,4vw,2.3rem);letter-spacing:-.035em;margin:8px 0}h2{font-size:1.13rem;margin:0}
+.badge{display:inline-block;border-radius:5px;background:var(--soft);color:var(--ink);font-size:.83rem;padding:4px 9px}
+.card{border:1px solid var(--line);border-radius:10px;background:var(--card)}
+section,footer{padding:clamp(16px,3vw,24px)}section+section,footer{border-top:1px solid var(--line)}
+.heading,.suggestion,footer,.rowhead{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.suggestion{margin-top:14px}.suggestion strong,small{display:block}small,#status{font-size:.86rem;color:var(--muted)}
+button,input{font:inherit;color:inherit}button{cursor:pointer;border:1px solid var(--line);border-radius:6px;background:var(--card);min-height:40px;padding:7px 12px}
+button:hover{border-color:var(--accent)}button:disabled{opacity:.6;cursor:default}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+#save{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:650}
+fieldset{min-width:0;border:0;padding:0;margin:18px 0 0}fieldset+fieldset{border-top:1px solid var(--line);padding-top:16px}
+.rowhead{margin-bottom:8px}.remove{font-size:.85rem}.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+label{font-size:.83rem;color:var(--muted)}input{display:block;width:100%;border:1px solid var(--line);border-radius:5px;padding:8px;margin-top:3px;background:var(--card);color:var(--ink)}
+summary{cursor:pointer;color:var(--accent);padding:10px 0}footer p{margin:0}#suggestions>small{margin-top:8px}
+[hidden]{display:none!important}@media(max-width:560px){.fields{grid-template-columns:1fr 1fr}.symbol{grid-column:1/-1}.suggestion{align-items:flex-start}.suggestion button{font-size:.9rem}footer{align-items:stretch;flex-direction:column}}
+</style></head><body><main>
+<a href="/trade-journal.html">← Private trade journal</a>
+<header><h1>My manual positions</h1><span class="badge" id="mode">Private confirmation</span></header>
+<div class="card">
+<div id="editor" hidden>
+<section><h2>Journal suggestions</h2><div id="suggestions"></div></section>
+<section><div class="heading"><h2>My position list</h2><button id="add">Add position</button></div><div id="rows"></div></section>
+</div>
+<footer><p id="status" role="status">Loading…</p><button id="reload" hidden>Reload positions and suggestions</button><button id="save" hidden>Confirm no open positions</button></footer>
+</div></main><script type="module" src="/js/position-confirmation.js"></script></body></html>
