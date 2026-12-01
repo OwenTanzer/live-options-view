@@ -77,4 +77,29 @@ test('owner reviews journal candidates and explicitly confirms a time-limited pr
   assert.equal(view.report,null);
   assert.equal((await call(make(view,[],'confirm-account-flat'))).status,200);
   assert.deepEqual((await get()).report.positions,[]);
+  const rehearsalReq=body=>new Request(url+'?mode=rehearsal',request(body));
+  assert.equal((await worker.fetch(new Request(url+'?mode=rehearsal'),env)).status,401);
+  const rehearsal=await (await worker.fetch(rehearsalReq(),env)).json();
+  assert.equal(rehearsal.report,null);
+  assert.equal(rehearsal.revision,0);
+  const synthetic=rehearsal.candidates[0].row;
+  assert.equal((await worker.fetch(rehearsalReq(make(rehearsal,[synthetic],'confirm-all-open')),env)).status,200);
+  assert.deepEqual((await get()).report.positions,[]);
+  assert.equal((await (await worker.fetch(rehearsalReq(),env)).json()).report.source,'synthetic-rehearsal');
+  const originalPrepare=db.prepare.bind(db);
+  db.prepare=sql=>{
+    const stmt=originalPrepare(sql);
+    if(sql.includes('ROW_NUMBER() OVER')) {
+      const bind=stmt.bind.bind(stmt);
+      stmt.bind=(...args)=>{
+        const q=bind(...args), all=q.all.bind(q);
+        q.all=async()=>{const result=await all();await insert('one',4,3);return result;};
+        return q;
+      };
+    }
+    return stmt;
+  };
+  assert.equal((await call()).status,409);
+  db.prepare=originalPrepare;
+  assert.equal((await get()).report,null);
 });

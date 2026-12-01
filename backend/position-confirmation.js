@@ -55,13 +55,23 @@ export async function handlePositionConfirmation(request, env, now=Date.now()) {
   if (!viewer || viewer.record.is_bot) return jsonResponse({error:'Sign in to Options View.'},401);
   const journal=await authorizeJournalViewer(request,env);
   if (journal.session?.member!=='Owen') return jsonResponse({error:'Sign in to the private journal with Owen’s passkey.'},403);
-  const db=env.DB;
+  const params=new URL(request.url).searchParams;
+  const rehearsal=params.get('mode')==='rehearsal';
+  if (params.size && !(params.size===1 && rehearsal)) return jsonResponse({error:'Invalid mode.'},400);
+  const slot=rehearsal ? 2 : 1;
+  const revision=rehearsal ? '0' : revisionSql;
+  const db=env.DB.withSession?.('first-primary') ?? env.DB;
+  const metadata=db.prepare('SELECT '+revision+' AS revision, c.* FROM (SELECT 1) LEFT JOIN owen_position_confirmation c ON c.singleton=?').bind(slot);
   if (request.method==='GET') {
-    const current=await db.prepare('SELECT '+revisionSql+' AS revision, c.* FROM (SELECT 1) LEFT JOIN owen_position_confirmation c ON c.singleton=1').first();
+    const before=await metadata.first();
+    const suggestions=rehearsal ? [{row:{symbol:'XYZ301220P00045000',qty:2,cost:1.25},
+      recorded_at:'2030-12-20 · synthetic example'}] : candidates(await journalSnapshots(db,{cutoff:now}));
+    const current=await metadata.first();
+    if (before.revision!==current.revision || before.version!==current.version)
+      return jsonResponse({error:'The journal or confirmation changed. Reload and review again.'},409);
     const confirmed=current.version && current.journal_revision===current.revision && now>=current.confirmed_at && now-current.confirmed_at<ttl;
-    const report=confirmed ? {source:'owen-confirmed',as_of:new Date(current.confirmed_at).toISOString(),positions:JSON.parse(current.positions)} : null;
-    const rows=await journalSnapshots(db,{cutoff:now});
-    return jsonResponse({revision:current.revision,version:current.version??0,candidates:candidates(rows),report,
+    const report=confirmed ? {source:rehearsal?'synthetic-rehearsal':'owen-confirmed',as_of:new Date(current.confirmed_at).toISOString(),positions:JSON.parse(current.positions)} : null;
+    return jsonResponse({revision:current.revision,version:current.version??0,candidates:suggestions,report,
       expiresAt:confirmed ? current.confirmed_at+ttl : null},200);
   }
   if (request.headers.get('Origin')!==owner) return jsonResponse({error:'Invalid origin.'},403);
@@ -75,10 +85,10 @@ export async function handlePositionConfirmation(request, env, now=Date.now()) {
     return jsonResponse({error:'Review the complete list, quantities, prices and UTC timestamps.'},400);
   }
   const write=await db.prepare(`INSERT INTO owen_position_confirmation(singleton,version,journal_revision,confirmed_at,positions)
-    SELECT 1,?, ?, ?, ? WHERE ${revisionSql}=? AND COALESCE((SELECT version FROM owen_position_confirmation WHERE singleton=1),0)=?
+    SELECT ?,?, ?, ?, ? WHERE ${revision}=? AND COALESCE((SELECT version FROM owen_position_confirmation WHERE singleton=?),0)=?
     ON CONFLICT(singleton) DO UPDATE SET version=excluded.version,journal_revision=excluded.journal_revision,
     confirmed_at=excluded.confirmed_at,positions=excluded.positions`)
-    .bind(body.version+1,body.revision,now,JSON.stringify(body.positions),body.revision,body.version).run();
+    .bind(slot,body.version+1,body.revision,now,JSON.stringify(body.positions),body.revision,slot,body.version).run();
   if (!write.meta.changes) return jsonResponse({error:'The journal or confirmation changed. Reload and review again.'},409);
   return jsonResponse({saved:true},200);
 }

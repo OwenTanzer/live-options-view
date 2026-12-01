@@ -1,5 +1,10 @@
 const $ = id => document.getElementById(id);
-const endpoint='/api/trade-journal/confirmation';
+const rehearsal=new URLSearchParams(location.search).get('mode')==='rehearsal';
+const endpoint='/api/trade-journal/confirmation'+(rehearsal?'?mode=rehearsal':'');
+if(rehearsal) {
+  document.querySelector('h1').textContent='Rehearse a private confirmation';
+  document.querySelector('h1 + p').textContent='Synthetic test only. Use fictional positions. Your real journal and manual confirmation are separate. Discord delivery is off.';
+}
 let review, generation=0, expiration, refreshTimer;
 const fields=[
   ['symbol','Ticker or OCC symbol'],['qty','Signed quantity'],['cost','Entry price'],
