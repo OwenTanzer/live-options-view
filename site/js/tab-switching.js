@@ -18,6 +18,9 @@ let newsLoaded = false;
 let cryptoLoaded = false;
 // The Stocks panel (js/nasdaq-panel.js) mounts once, on first open, like News.
 let nasdaqLoaded = false;
+// The Weekly panel (js/weekly-panel.js) mounts once, on first open, and only
+// refreshes its archive index while its tab is on screen.
+let weeklyLoaded = false;
 
 // tab id -> [panel element id, tab button id]
 const TABS = {
@@ -28,6 +31,7 @@ const TABS = {
   news:    ['news-panel',    'tab-news'],
   crypto:  ['crypto-panel',  'tab-crypto'],
   nasdaq: ['nasdaq-panel',  'tab-nasdaq'],
+  weekly: ['weekly-panel',  'tab-weekly'],
 };
 
 function showTab(tab) {
@@ -52,6 +56,12 @@ function showTab(tab) {
   if (tab === 'nasdaq' && !nasdaqLoaded) {
     nasdaqLoaded = true;
     if (typeof loadNasdaqPanel === 'function') loadNasdaqPanel();
+  }
+  if (tab === 'weekly' && !weeklyLoaded) {
+    weeklyLoaded = true;
+    if (typeof loadWeeklyPanel === 'function') loadWeeklyPanel();
+  } else if (weeklyLoaded && typeof weeklyPanelVisible === 'function') {
+    weeklyPanelVisible(tab === 'weekly');
   }
   // The bot roster is only polled while its tab is on screen -- no point
   // holding an extra request cycle open behind a hidden panel.

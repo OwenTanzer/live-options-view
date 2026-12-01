@@ -35,8 +35,8 @@ function makeEl() {
 const els = {};
 els['crypto-panel'] = makeEl();
 els['tab-crypto'] = makeEl();
-for (const id of ['live-panel', 'history-panel', 'bots-panel', 'squeeze-panel', 'news-panel', 'nasdaq-panel',
-                  'tab-live', 'tab-history', 'tab-bots', 'tab-squeeze', 'tab-news', 'tab-nasdaq']) {
+for (const id of ['live-panel', 'history-panel', 'bots-panel', 'squeeze-panel', 'news-panel', 'nasdaq-panel', 'weekly-panel',
+                  'tab-live', 'tab-history', 'tab-bots', 'tab-squeeze', 'tab-news', 'tab-nasdaq', 'tab-weekly']) {
   els[id] = makeEl();
 }
 // The live tab starts visible / active in the shipped markup.
@@ -46,6 +46,8 @@ let newsLoads = 0;
 let cryptoLoads = 0;
 let nasdaqLoads = 0;
 let pollingCalls = [];
+let weeklyLoads = 0;
+let weeklyVisible = [];
 const sandbox = {
   console,
   document: { getElementById: id => els[id] },
@@ -53,6 +55,8 @@ const sandbox = {
   loadNewsPanel: () => { newsLoads++; },
   loadCryptoPanel: () => { cryptoLoads++; },
   loadNasdaqPanel: () => { nasdaqLoads++; },
+  loadWeeklyPanel: () => { weeklyLoads++; },
+  weeklyPanelVisible: on => { weeklyVisible.push(on); },
   setBotsPolling: on => { pollingCalls.push(on); },
 };
 const context = vm.createContext(sandbox);
@@ -60,12 +64,12 @@ vm.runInContext(moduleSource, context, { filename: 'site/js/tab-switching.js' })
 const get = name => vm.runInContext(name, context);
 
 assert.equal(typeof get('showTab'), 'function', 'module must define showTab');
-assert.deepEqual(Object.keys(get('TABS')).sort(), ['bots', 'crypto', 'history', 'live', 'nasdaq', 'news', 'squeeze'], 'TABS must include Crypto');
+assert.deepEqual(Object.keys(get('TABS')).sort(), ['bots', 'crypto', 'history', 'live', 'nasdaq', 'news', 'squeeze', 'weekly'], 'TABS must include Crypto and Weekly');
 
 const visible = id => !els[id]._classes.has('hidden');
 const active = id => els[id]._classes.has('active');
-const onlyVisible = id => ['live-panel', 'history-panel', 'bots-panel', 'squeeze-panel', 'news-panel', 'nasdaq-panel'].every(p => visible(p) === (p === id));
-const onlyActive = id => ['tab-live', 'tab-history', 'tab-bots', 'tab-squeeze', 'tab-news', 'tab-nasdaq'].every(b => active(b) === (b === id));
+const onlyVisible = id => ['live-panel', 'history-panel', 'bots-panel', 'squeeze-panel', 'news-panel', 'nasdaq-panel', 'weekly-panel'].every(p => visible(p) === (p === id));
+const onlyActive = id => ['tab-live', 'tab-history', 'tab-bots', 'tab-squeeze', 'tab-news', 'tab-nasdaq', 'tab-weekly'].every(b => active(b) === (b === id));
 
 // Live: the default tab. No manifest fetch, bots polling off.
 vm.runInContext("showTab('live')", context);
@@ -138,4 +142,15 @@ assert.ok(!visible('crypto-panel'));
 vm.runInContext("showTab('crypto')", context);
 assert.equal(cryptoLoads, 1);
 console.log('tab switching: hash pinned, extraction verified, live/history/bots/squeeze/news/crypto/unknown passed');
-console.log('tab switching: hash pinned, extraction verified, live/history/bots/squeeze/news/nasdaq/unknown passed');
+// Weekly: mounts once on first open; afterwards only its refresh follows visibility.
+assert.equal(weeklyLoads, 0, 'no Weekly request before the tab is opened');
+assert.deepEqual(weeklyVisible, [], 'Weekly visibility is untouched before it mounts');
+vm.runInContext("showTab('weekly')", context);
+assert.ok(visible('weekly-panel') && active('tab-weekly'), 'weekly tab shows the weekly panel');
+assert.ok(!visible('live-panel'), 'weekly tab hides the live panel');
+assert.equal(weeklyLoads, 1, 'first Weekly visit mounts the panel');
+vm.runInContext("showTab('live')", context);
+vm.runInContext("showTab('weekly')", context);
+assert.equal(weeklyLoads, 1, 'reopening Weekly must not mount it again');
+assert.deepEqual(weeklyVisible, [false, true], 'Weekly refresh pauses while hidden and resumes when shown');
+console.log('tab switching: hash pinned, extraction verified, live/history/bots/squeeze/news/nasdaq/weekly/unknown passed');

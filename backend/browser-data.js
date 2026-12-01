@@ -48,6 +48,26 @@ export function isPublicArchiveKey(key) {
   const parsed = new Date(`${date}T00:00:00Z`);
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
 }
+// Weekly-archive chains read by the Weekly tab (site/js/weekly-panel.js; the
+// collector side is PR #464): each underlying's own index and its immutable
+// snapshot CSVs, by exact shape, for the listed underlyings only. QQQ keeps
+// its original layout (raw/weekly/<EXP>/qqq_chain_..., indexed in manifest.json,
+// which is already public); every other underlying is
+// raw/weekly-<sym>/<EXP>/<sym>_chain_<TRADE>_<HHMMSSffffff>.csv indexed in
+// manifests/weekly/<SYM>.json. Real calendar dates and clock times only.
+// site/shared/weekly-chain.js and frontend/preview-policy.mjs mirror it.
+export const WEEKLY_UNDERLYINGS = ['QQQ', 'IBIT', 'SPY', 'SLV', 'DRAM', 'USO', 'NVDA', 'GOOGL',
+  'IWM', 'AAPL', 'MSFT', 'AMZN', 'META', 'TSLA', 'GLD'];
+export function isPublicWeeklyKey(key) {
+  const index = /^manifests\/weekly\/([A-Z]{1,5})\.json$/.exec(key);
+  if (index) return index[1] !== 'QQQ' && WEEKLY_UNDERLYINGS.includes(index[1]);
+  const m = /^raw\/weekly(?:-([a-z]{1,5}))?\/([0-9]{4})([0-9]{2})([0-9]{2})\/([a-z]{1,5})_chain_([0-9]{4})([0-9]{2})([0-9]{2})_([0-9]{2})([0-9]{2})([0-9]{2})[0-9]{6}\.csv$/.exec(key);
+  if (!m) return false;
+  const folder = m[1] === undefined ? 'qqq' : m[1];
+  if ((m[1] === 'qqq') || m[5] !== folder || !WEEKLY_UNDERLYINGS.includes(folder.toUpperCase())) return false;
+  return realDate(m[2], m[3], m[4]) && realDate(m[6], m[7], m[8]) &&
+    Number(m[9]) <= 23 && Number(m[10]) <= 59 && Number(m[11]) <= 59;
+}
 // MediaFlow news view pages read by the News panel (accepted MediaFlow M4b-M6,
 // 8639c6d; G3 generations; G6 fresh namespaces): exactly the fixed index
 // news/v2/views/index.json, or one immutable incarnation
@@ -111,7 +131,8 @@ export function isPublicNewsViewKey(key) {
 // backslash and NUL are refused for every key shape, before the allowlist.
 export function isPublicBrowserDataKey(key) {
   if (key.includes('..') || /%2e/i.test(key) || key.includes('\\') || key.includes('\0')) return false;
-  return BROWSER_DATA_KEYS.has(key) || isPublicArchiveKey(key) || isPublicNewsViewKey(key);
+  return BROWSER_DATA_KEYS.has(key) || isPublicArchiveKey(key) || isPublicWeeklyKey(key) ||
+    isPublicNewsViewKey(key);
 }
 const MAX_LIVE_QUOTE_SYMBOLS = 100;
 // routes: the upstream origins (tests inject a configured News origin; the Worker uses the defaults).

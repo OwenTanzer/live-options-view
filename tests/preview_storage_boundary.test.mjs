@@ -201,7 +201,9 @@ test('PUBLIC_DATA is read-only and the generic R2 proxy is denied', async () => 
     for (const path of ['/browser-data/system/bot-membership-v1.json',
       '/browser-data/paper-trades/requests/x.json',
       '/browser-data/intraday/20261111/snapshot_123535793801.csv',
-      '/browser-data/raw/weekly/20261113/qqq_chain_20261111_093000000000.csv']) {
+      // Weekly-tab keys are exact shapes: a lookalike outside them stays unreadable.
+      '/browser-data/raw/weekly-qqq/20261113/qqq_chain_20261111_093000000000.csv',
+      '/browser-data/manifests/weekly/QQQ.json']) {
       assert.equal((await p.fetch(request(path))).status, 404, `${path} must not be preview-readable`);
     }
 

@@ -858,7 +858,67 @@
   .analysis-link:focus-visible { outline: 2px solid #58a6ff; outline-offset: 2px; }
   .tab-btn.active { color: var(--bright); border-color: #58a6ff; }
   #live-panel.hidden, #history-panel.hidden, #bots-panel.hidden, #squeeze-panel.hidden,
-  #crypto-panel.hidden, #nasdaq-panel.hidden, #news-panel.hidden { display: none; }
+  #crypto-panel.hidden, #nasdaq-panel.hidden, #news-panel.hidden, #weekly-panel.hidden { display: none; }
+
+  /* ── weekly panel (weekly-archive chains, js/weekly-panel.js) ──────────── */
+  #weekly-panel { padding: 0.5rem 0; }
+  #weekly-head { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.4rem; }
+  #weekly-head h2 { margin: 0 0.5rem 0 0; font-size: 1.05rem; color: var(--bright); }
+  #weekly-head select { max-width: 100%; }
+  #weekly-head select, #weekly-panel button { font: inherit; font-size: 0.85rem; color: var(--bright); background: var(--panel);
+    border: 1px solid var(--border); border-radius: 6px; padding: 0.2rem 0.45rem; }
+  #weekly-views { display: inline-flex; gap: 0.25rem; }
+  #weekly-views [aria-selected="true"], #weekly-panel [aria-pressed="true"] { border-color: #58a6ff; color: #58a6ff; }
+  #weekly-status { font-size: 0.75rem; color: var(--dim); }
+  #weekly-claim { margin: 0 0 0.5rem; font-size: 0.78rem; color: var(--dim); }
+  #weekly-tape { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.5rem; }
+  .weekly-day { display: flex; flex-direction: column; gap: 0.2rem; }
+  .weekly-day > span { font-size: 0.75rem; color: var(--dim); }
+  .weekly-ticks { display: flex; flex-wrap: wrap; gap: 3px; max-width: 26rem; }
+  #weekly-panel .weekly-tick { width: 14px; height: 20px; padding: 0; border-radius: 3px; background: #1f6feb33; }
+  #weekly-panel .weekly-tick[aria-pressed="true"] { background: #58a6ff; }
+  #weekly-stamp { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; font-size: 0.78rem; color: var(--dim); margin-bottom: 0.4rem; }
+  #weekly-stamp b { color: var(--fg); }
+  #weekly-stamp a { color: #58a6ff; }
+  .weekly-chip { font-size: 0.75rem; padding: 0.05rem 0.45rem; border: 1px solid #5a4300; border-radius: 10px; color: #d49a00; }
+  #weekly-body { display: flex; gap: 0.75rem; align-items: flex-start; }
+  #weekly-view { flex: 1 1 auto; min-width: 0; }
+  .weekly-rack, .weekly-board, .weekly-ledger { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  .weekly-rack { max-width: 44rem; }
+  .weekly-board { width: auto; }
+  .weekly-rack td, .weekly-board td, .weekly-board th, .weekly-ledger td, .weekly-ledger th { padding: 0.2rem 0.45rem; font-size: 0.8rem; white-space: nowrap; }
+  .weekly-rack td.call-cell { text-align: right; } .weekly-rack td.put-cell { text-align: left; }
+  .weekly-rack td.strike-cell, .weekly-board th.strike-cell { text-align: center; color: var(--bright); background: var(--bg); }
+  .weekly-rack td.strike-cell.atm { color: #d49a00; font-weight: 700; }
+  .weekly-rack .quote { display: block; font-size: 0.75rem; }
+  .weekly-noquote { font-style: italic; opacity: 0.85; }
+  .weekly-cell { cursor: pointer; }
+  .weekly-cell:focus-visible { outline: 2px solid #58a6ff; outline-offset: -2px; }
+  .weekly-absent { color: var(--dim); text-align: center; }
+  .weekly-board th { font-size: 0.75rem; color: var(--dim); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  .weekly-board th span { font-weight: 400; }
+  .weekly-board td.weekly-num { text-align: center; }
+  .weekly-ledger th { position: sticky; top: 0; background: var(--panel); color: var(--dim); font-size: 0.75rem; text-align: left; }
+  .weekly-scroll { overflow: auto; max-height: 34rem; position: relative; }
+  .weekly-rack-scroll { max-width: 44rem; }
+  #weekly-detail p { overflow-wrap: anywhere; }
+  .weekly-rack th { position: sticky; top: 0; z-index: 1; background: var(--panel); font-size: 0.75rem; color: var(--dim); }
+  /* The global footer describes the 60-second live chain; it would contradict the archive on this tab. */
+  body:has(#weekly-panel:not(.hidden)) #footer { display: none; }
+  .weekly-side, .weekly-ledger-head { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-bottom: 0.4rem; font-size: 0.8rem; }
+  .weekly-chart { width: 100%; max-width: 48rem; height: auto; display: block; margin-bottom: 0.4rem; }
+  .weekly-chart text { fill: var(--dim); font-size: 11px; }
+  .weekly-chart .weekly-daysep { stroke: var(--border); }
+  .weekly-chart .weekly-band { stroke: #58a6ff; stroke-width: 5; stroke-linecap: round; }
+  .weekly-chart .weekly-gap { fill: #d49a00; }
+  .weekly-note, .weekly-empty { font-size: 0.78rem; color: var(--dim); }
+  #weekly-detail { flex: 0 0 19rem; max-height: 40rem; overflow: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem; }
+  #weekly-detail h3 { margin: 0 0 0.3rem; font-size: 0.9rem; color: var(--bright); overflow-wrap: anywhere; }
+  #weekly-detail dl { display: grid; grid-template-columns: auto 1fr; gap: 0.1rem 0.6rem; font-size: 0.78rem; margin: 0.4rem 0; }
+  #weekly-detail dt { color: var(--dim); } #weekly-detail dd { margin: 0; overflow-wrap: anywhere; }
+  .weekly-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+  #weekly-view { max-width: 100%; }
+  @media (max-width: 760px) { #weekly-body { flex-direction: column; align-items: stretch; } #weekly-view { width: 100%; } #weekly-detail { flex-basis: auto; width: 100%; } }
 
   /* ── news panel (MediaFlow M4b) ──────────────────────────────────────── */
   /* Scoped to #news-panel; tests/news_panel/harness.html copies this block. */
@@ -1635,6 +1695,7 @@
   <button id="tab-news" class="tab-btn">News</button>
   <button id="tab-crypto" class="tab-btn">Crypto</button>
   <button id="tab-nasdaq" class="tab-btn">Stocks</button>
+  <button id="tab-weekly" class="tab-btn">Weekly</button>
   <a class="analysis-link" href="https://trainer.moopertonic.net/">Options Trainer</a>
   <a class="analysis-link" href="/strategy-archive.html">Strategy Archive</a>
   <a class="analysis-link" href="/order-flow.html">Order flow</a>
@@ -2028,6 +2089,27 @@
 
 </div> <!-- /bots-panel -->
 
+<div id="weekly-panel" class="hidden" aria-labelledby="weekly-heading">
+  <div id="weekly-head">
+    <h2 id="weekly-heading">Weekly chains</h2>
+    <select id="weekly-underlying" aria-label="Weekly chain underlying"></select>
+    <select id="weekly-expiry" aria-label="Expiry"></select>
+    <span id="weekly-views" role="tablist" aria-label="Weekly view">
+      <button type="button" role="tab" id="weekly-view-rack" aria-controls="weekly-view" title="One capture's chain, like the 0DTE view">Rack</button>
+      <button type="button" role="tab" id="weekly-view-countdown" aria-controls="weekly-view" title="Open interest per session up to expiry">Countdown</button>
+      <button type="button" role="tab" id="weekly-view-ledger" aria-controls="weekly-view" title="One contract's quotes at every capture">Ledger</button>
+    </span>
+    <span id="weekly-status" role="status"></span>
+  </div>
+  <p id="weekly-claim">Archived snapshots of each listed expiry 1–5 sessions out, captured every 15 minutes of the regular session (hourly before the 15-minute collector). Not live quotes: every reading shows when it was captured.</p>
+  <div id="weekly-tape" role="group" aria-label="Captures for this expiry"></div>
+  <div id="weekly-stamp"></div>
+  <div id="weekly-body">
+    <div id="weekly-view" role="tabpanel" aria-labelledby="weekly-heading"></div>
+    <aside id="weekly-detail" hidden aria-label="Contract details"></aside>
+  </div>
+</div>
+
 <div id="squeeze-panel" class="hidden">
 
   <div id="squeeze-header">
@@ -2188,6 +2270,7 @@
 <script src="shared/instruments.js?v=860821b9e03c4a08"></script>
 <script src="shared/quote-panel.js?v=3806793be069e8a7"></script>
 <script src="shared/chain.js?v=14619b6a01ae4033"></script>
+<script src="shared/weekly-chain.js?v=bb675d046ebb5c2c"></script>
 <script src="shared/oi-skew.js?v=eaf1d6a0da079f08"></script>
 <script src="shared/truth-layer.js?v=d520608fbd4ffaa2"></script>
 <script>// ── stale-page protection ──────────────────────────────────────────────────────
@@ -2369,7 +2452,7 @@ let timerHandle = null;
 // so the page's script order is unchanged. The banner stays here as
 // the section's marker.
 </script>
-<script src="js/tab-switching.js?v=d8717588b1115f19"></script>
+<script src="js/tab-switching.js?v=a216ad65f846db9d"></script>
 <script>
 
 // ── automated (bot) panel ────────────────────────────────────────────────────
@@ -2387,6 +2470,7 @@ let timerHandle = null;
 // the section's marker.
 </script>
 <script src="js/historical-panel.js?v=970238b59d914cf3"></script>
+<script src="js/weekly-panel.js?v=3299933da4c9b431"></script>
 <script>
 
 // ── sidebar widgets: Top 5 OI, Intraday, Daily context, Similar Sessions ──────
