@@ -14,6 +14,11 @@ const POSITIVE_KEYS = [
   'macro/eia_steo.json', 'manifest.json',
   'raw/qqq_chain_20261027.csv', 'raw/opex/qqq_chain_20240229.csv',
   'prices/qqq_intraday_20261027.csv',
+  // Weekly tab: per-underlying weekly indexes and snapshot CSVs, exact shapes only.
+  'raw/weekly/20261204/qqq_chain_20261130_093107344670.csv',
+  'raw/weekly-spy/20261204/spy_chain_20261130_093107344670.csv',
+  'raw/weekly-googl/20261204/googl_chain_20261130_153014970997.csv',
+  'manifests/weekly/SPY.json', 'manifests/weekly/GLD.json',
   'squeeze-scanner/v1/scheduled/latest.json',
   'squeeze-scanner/v1/scheduled/latest-attempt.json',
   'squeeze-scanner/v1/scheduled/latest-schedule.json',
@@ -29,6 +34,18 @@ const NEGATIVE_KEYS = [
   '', 'system/bot-membership-v1.json', 'paper-trades/requests/x.json',
   'intraday/other.json', 'raw/qqq_chain_20260229.csv', 'raw/qqq_chain_20261301.csv',
   'raw/qqq_chain_20260431.csv', 'manifest.json.png', 'manifest.json/',
+  // Weekly: QQQ's index stays manifest.json; no other underlying, folder/file
+  // mismatch, impossible date or time, short suffix, prefix or lowercase index.
+  'manifests/weekly/QQQ.json', 'manifests/weekly/XYZ.json', 'manifests/weekly/spy.json',
+  'manifests/weekly/', 'raw/weekly/', 'raw/weekly-spy/20261204/',
+  'raw/weekly-qqq/20261204/qqq_chain_20261130_093107344670.csv',
+  'raw/weekly-spy/20261204/iwm_chain_20261130_093107344670.csv',
+  'raw/weekly/20261204/spy_chain_20261130_093107344670.csv',
+  'raw/weekly-xyz/20261204/xyz_chain_20261130_093107344670.csv',
+  'raw/weekly-spy/20260230/spy_chain_20261130_093107344670.csv',
+  'raw/weekly-spy/20261204/spy_chain_20261130_253107344670.csv',
+  'raw/weekly-spy/20261204/spy_chain_20261130_09310734467.csv',
+  'raw/weekly-spy/20261204/spy_chain_20261130_093107344670.csv.bak',
   // news/v1/views/today.json: the prospective grant was removed 2026-11-11
   // (no accepted MediaFlow source); it must stay 404. The traversal keys
   // pin the hoisted %2e/.. guard in both allowlists. Note: a literal `..`

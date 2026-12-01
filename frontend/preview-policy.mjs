@@ -48,6 +48,23 @@ export function publicReadAllowed(url) {
   // removed 2026-11-11 stays removed; only the exact News view keys below.)
   if (key.includes('..') || /%2e/i.test(key) || key.includes('\\') || key.includes('\0')) return false;
   if (PUBLIC_KEYS.has(key)) return true;
+  // Weekly-archive chains (Weekly tab), mirroring isPublicWeeklyKey in
+  // backend/browser-data.js: per-underlying indexes and snapshot CSVs by exact shape.
+  const WEEKLY = ['QQQ', 'IBIT', 'SPY', 'SLV', 'DRAM', 'USO', 'NVDA', 'GOOGL', 'IWM', 'AAPL', 'MSFT', 'AMZN', 'META', 'TSLA', 'GLD'];
+  const wi = /^manifests\/weekly\/([A-Z]{1,5})\.json$/.exec(key);
+  if (wi) return wi[1] !== 'QQQ' && WEEKLY.includes(wi[1]);
+  const w = /^raw\/weekly(?:-([a-z]{1,5}))?\/(\d{4})(\d{2})(\d{2})\/([a-z]{1,5})_chain_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\d{6}\.csv$/.exec(key);
+  if (w) {
+    const folder = w[1] === undefined ? 'qqq' : w[1];
+    if (w[1] === 'qqq' || w[5] !== folder || !WEEKLY.includes(folder.toUpperCase())) return false;
+    const real = (y, mo, d) => {
+      const day = `${y}-${mo}-${d}`;
+      const at = new Date(`${day}T00:00:00Z`);
+      return Number.isFinite(+at) && at.toISOString().slice(0, 10) === day;
+    };
+    return real(w[2], w[3], w[4]) && real(w[6], w[7], w[8]) &&
+      Number(w[9]) <= 23 && Number(w[10]) <= 59 && Number(w[11]) <= 59;
+  }
   // MediaFlow News views (G3; G6 fresh namespaces): exactly the index
   // news/v2/views/index.json, or one immutable incarnation
   // p/<YYYYMMDDTHHMMSSZ-16hex>.<n> (a real UTC instant; n = 1..9999, no leading
