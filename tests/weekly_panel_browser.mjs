@@ -102,6 +102,63 @@ async function run(viewport) {
     assert.equal(await page.locator('#weekly-expiry').isDisabled(), true);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(overflow <= 0, `no horizontal page scroll at ${viewport.width}px (overflow ${overflow}px)`);
+    // Simulate archive transitions in the running panel, including response bodies
+    // that finish after a different ticker has already rendered.
+    await page.evaluate(async ({sk, archive}) => {
+      const original = window.fetch;
+      const check = (ok, message) => { if (!ok) throw new Error(message); };
+      const index = {underlying: 'SPY', weekly_expirations: {'2026-12-04': [sk]}};
+      const empty = () => new Response(null, {status: 404});
+      try {
+        for (const [view, selector] of Object.entries({rack: '.weekly-rack', countdown: '.weekly-board', ledger: '.weekly-ledger'})) {
+          weeklyState.view = view;
+          window.fetch = async () => empty();
+          await weeklySelectSymbol('SPY');
+          check(!weeklyState.expiry, 'initial empty expiry');
+          window.fetch = async url => url.includes('.csv') ? new Response(archive) : Response.json(index);
+          await weeklyRefresh();
+          check(document.querySelector(selector), 'first arrival in ' + view);
+        }
+        const historical = '2026-11-27';
+        const oldKey = sk.replace('20261204', '20261127').replace('20261130', '20261125');
+        index.weekly_expirations[historical] = [oldKey];
+        weeklyState.view = 'rack';
+        window.fetch = async url => url.includes('.csv') ? new Response(archive) : Response.json(index);
+        await weeklyRefresh();
+        weeklyState.expiry = historical;
+        await weeklyRefresh();
+        check(weeklyState.expiry === historical, 'preserve historical expiry');
+        const checked = weeklyState.checkedAt;
+        window.fetch = async () => new Response(null, {status: 503});
+        await weeklyRefresh();
+        check(weeklyState.checkedAt === checked && /503.*last successful/.test(document.querySelector('#weekly-status').textContent), 'retained index diagnostics');
+
+        for (const stage of ['json', 'text']) {
+          let release, started;
+          const waiting = new Promise(resolve => { started = resolve; });
+          const delayed = () => new Promise(resolve => { release = resolve; started(); });
+          weeklyState.cache.clear();
+          window.fetch = async url => url.includes('IWM') ? empty()
+            : url.includes('.csv') ? {ok: true, headers: new Headers(), text: delayed}
+            : {ok: true, json: stage === 'json' ? delayed : async () => index};
+          const prior = weeklySelectSymbol('SPY');
+          await waiting;
+          await weeklySelectSymbol('IWM');
+          release(stage === 'json' ? index : archive);
+          await prior;
+          check(!weeklyState.expiry && document.querySelector('#weekly-view').textContent.includes('No IWM'), 'late ' + stage);
+        }
+        for (const failed of [() => new Response(null, {status: 503}), () => new Response('bad csv')]) {
+          weeklyState.cache.clear();
+          window.fetch = async url => url.includes('.csv') ? failed() : Response.json(index);
+          await weeklySelectSymbol('SPY');
+          check(!weeklyState.cache.has(sk), 'failed snapshot cached');
+          window.fetch = async url => url.includes('.csv') ? new Response(archive) : Response.json(index);
+          await weeklyRefresh();
+          check(document.querySelector('.weekly-rack') && weeklyState.cache.has(sk), 'snapshot retry');
+        }
+      } finally { window.fetch = original; }
+    }, {sk, archive: objects.get('/' + sk)});
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 }

@@ -18,7 +18,7 @@ const WEEKLY_REFRESH_MS = 120000;
 const WEEKLY_VIEWS = { rack: 'Rack', countdown: 'Countdown', ledger: 'Ledger' };
 const weeklyState = {
   symbol: 'QQQ', view: 'rack', index: null, indexError: null, expiry: null, snap: null,
-  contract: null, side: 'call', cache: new Map(), checkedAt: null, timer: null, visible: false, loading: 0,
+  contract: null, side: 'call', cache: new Map(), checkedAt: null, timer: null, visible: false, loading: 0, indexRequest: 0,
 };
 
 function weeklyEsc(value) {
@@ -41,28 +41,28 @@ function weeklyDay(iso) {
 function weeklyPrice(v) { return v == null ? '—' : v.toFixed(2); }
 
 async function weeklyFetchIndex() {
-  const path = weeklyIndexPath(weeklyState.symbol);
   const symbol = weeklyState.symbol;
+  const request = ++weeklyState.indexRequest;
   try {
-    const resp = await fetch(`${BROWSER_DATA}/${path}?_=${Date.now()}`);
-    if (symbol !== weeklyState.symbol) return;
-    if (resp.status === 404) { weeklyState.index = { expiries: [], rejected: 0 }; weeklyState.indexError = null; return; }
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const index = weeklyIndex(await resp.json(), symbol);
+    const resp = await fetch(`${BROWSER_DATA}/${weeklyIndexPath(symbol)}?_=${Date.now()}`);
+    if (!resp.ok && resp.status !== 404) throw new Error(`HTTP ${resp.status}`);
+    const index = resp.status === 404 ? { expiries: [], rejected: 0 } : weeklyIndex(await resp.json(), symbol);
+    if (request !== weeklyState.indexRequest) return false;
+    if (index.error) throw new Error(index.error);
     weeklyState.index = index;
-    weeklyState.indexError = index.error;
-  } catch (e) {
-    if (symbol !== weeklyState.symbol) return;
-    weeklyState.indexError = `index could not be loaded (${e.message})`;
-  } finally {
+    weeklyState.indexError = null;
     weeklyState.checkedAt = new Date();
+  } catch (e) {
+    if (request !== weeklyState.indexRequest) return false;
+    weeklyState.indexError = `index could not be loaded (${e.message})`;
   }
+  return true;
 }
 
 // One immutable snapshot, cached by key; records the archive's Last-Modified.
-async function weeklyLoadSnapshot(meta) {
+async function weeklyLoadSnapshot(meta, symbol) {
   if (weeklyState.cache.has(meta.key)) return weeklyState.cache.get(meta.key);
-  const entry = { ...meta, symbol: weeklyState.symbol, rows: null, error: null, lastModified: null };
+  const entry = { ...meta, symbol, rows: null, error: null, lastModified: null };
   try {
     const resp = await fetch(`${BROWSER_DATA}/${meta.key}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -70,21 +70,22 @@ async function weeklyLoadSnapshot(meta) {
     const shaped = normalizeWeeklySnapshot(parseCsv(await resp.text()), meta, entry.symbol);
     if (shaped.error) throw new Error(shaped.error);
     Object.assign(entry, { rows: shaped.rows, format: shaped.format, spot: shaped.spot });
+    weeklyState.cache.set(meta.key, entry);
   } catch (e) {
     entry.error = e.message;
   }
-  weeklyState.cache.set(meta.key, entry);
   return entry;
 }
 
 async function weeklyLoadAll(metas, onProgress) {
+  const symbol = weeklyState.symbol;
   let done = 0;
   const queue = [...metas];
   const out = new Map();
   const worker = async () => {
     while (queue.length) {
       const meta = queue.shift();
-      out.set(meta.key, await weeklyLoadSnapshot(meta));
+      out.set(meta.key, await weeklyLoadSnapshot(meta, symbol));
       onProgress?.(++done, metas.length);
     }
   };
@@ -313,12 +314,15 @@ function weeklyDownloadLedger(ledger) {
 }
 
 async function weeklyRender() {
+  const token = ++weeklyState.loading;
   weeklyRenderControls();
   const view = weeklyEl('weekly-view');
-  if (weeklyState.indexError && !weeklyState.index?.expiries.length) {
+  const lastCheck = weeklyState.checkedAt?.toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit' });
+  const failure = weeklyState.indexError && (lastCheck ? `${weeklyState.indexError} · last successful check ${lastCheck} ET` : weeklyState.indexError);
+  if (failure && !weeklyState.index?.expiries.length) {
     weeklyRenderTape(); weeklyRenderStamp(null);
     view.innerHTML = `<p class="weekly-empty">${weeklyEsc(weeklyState.symbol)} weekly snapshots are unavailable: ${weeklyEsc(weeklyState.indexError)}.</p>`;
-    weeklySetStatus('unavailable', 'stale');
+    weeklySetStatus(failure, 'stale');
     return;
   }
   const entry = weeklyExpiry();
@@ -332,37 +336,48 @@ async function weeklyRender() {
   if (weeklyState.snap == null || weeklyState.snap >= entry.snapshots.length) weeklyState.snap = entry.snapshots.length - 1;
   weeklyRenderTape();
   const rejected = weeklyState.index.rejected ? ` · ${weeklyState.index.rejected} index entr${weeklyState.index.rejected === 1 ? 'y' : 'ies'} ignored (wrong underlying or expiry)` : '';
-  weeklySetStatus(`index checked ${weeklyState.checkedAt?.toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit' }) ?? '—'} ET${rejected}`, 'retained');
+  weeklySetStatus(failure || `index checked ${lastCheck} ET${rejected}`, failure ? 'stale' : 'retained');
   if (weeklyState.view === 'countdown') { weeklyRenderStamp(null); weeklyEl('weekly-detail').hidden = true; await weeklyRenderCountdown(entry); return; }
   if (weeklyState.view === 'ledger') { weeklyRenderStamp(null); weeklyEl('weekly-detail').hidden = true; await weeklyRenderLedger(entry); return; }
-  const token = ++weeklyState.loading;
-  const snapshot = await weeklyLoadSnapshot(entry.snapshots[weeklyState.snap]);
+  const snapshot = await weeklyLoadSnapshot(entry.snapshots[weeklyState.snap], weeklyState.symbol);
   if (token !== weeklyState.loading) return;
   weeklyRenderStamp(snapshot);
   weeklyRenderRack(snapshot);
 }
 
 async function weeklySelectSymbol(symbol) {
+  ++weeklyState.loading;
   weeklyState.symbol = WEEKLY_UNDERLYINGS.includes(symbol) ? symbol : 'QQQ';
   weeklySaved('symbol', weeklyState.symbol);
-  Object.assign(weeklyState, { index: null, indexError: null, expiry: null, snap: null, contract: null });
+  Object.assign(weeklyState, { index: null, indexError: null, checkedAt: null, expiry: null, snap: null, contract: null });
+  weeklyRenderControls();
+  weeklyRenderTape();
+  weeklyRenderStamp(null);
+  weeklySetStatus('loading');
   weeklyEl('weekly-detail').hidden = true;
   weeklyEl('weekly-view').innerHTML = '<p class="weekly-empty">Loading…</p>';
-  await weeklyFetchIndex();
+  if (!await weeklyFetchIndex()) return;
+  weeklyChooseExpiry();
+  await weeklyRender();
+}
+
+function weeklyChooseExpiry() {
+  if (weeklyExpiry()) return;
+  weeklyState.snap = null;
   const open = weeklyOpenExpiries(weeklyState.index || { expiries: [] }, weeklyToday());
   weeklyState.expiry = open[0]?.expiry ?? null;
-  await weeklyRender();
 }
 
 async function weeklyRefresh() {
   if (!weeklyState.visible) return;
-  const entry = weeklyExpiry();
-  const atLatest = entry && weeklyState.snap === entry.snapshots.length - 1;
-  await weeklyFetchIndex();
+  const previous = weeklyState.index;
+  if (!await weeklyFetchIndex()) return;
+  const before = previous?.expiries.find(e => e.expiry === weeklyState.expiry);
+  const follow = before && weeklyState.snap === before.snapshots.length - 1;
+  weeklyChooseExpiry();
   const next = weeklyExpiry();
-  // Follow new captures only if the reader was on the newest one; otherwise keep their place.
-  if (next && atLatest) weeklyState.snap = next.snapshots.length - 1;
-  if (weeklyState.view === 'rack') await weeklyRender(); else weeklyRenderControls();
+  if (follow && before.expiry === next?.expiry) weeklyState.snap = next.snapshots.length - 1;
+  await weeklyRender();
 }
 
 function weeklyPanelVisible(visible) {
