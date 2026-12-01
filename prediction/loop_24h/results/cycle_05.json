@@ -1,0 +1,10 @@
+{
+ "cycle": 5,
+ "ran_at_utc": "2026-11-29T05:04:41Z",
+ "variant_id": "G-60m-continuation-2bar",
+ "script": "test_60m_continuation.py",
+ "exit": 0,
+ "stdout": "train 2-bar runs: 8311, mean next return -0.0029pp, signed magnitude +0.0133pp\n  FINAL all: continuation n=2533 dir 46.27% MAE 0.5643 vs zero 0.5632 | fade n=2533 dir 52.82% MAE 0.5626\n  FINAL liquid: continuation n=2125 dir 46.87% MAE 0.5539 vs zero 0.553 | fade n=2125 dir 52.52% MAE 0.5525\n  FINAL2 all: continuation n=5140 dir 48.04% MAE 0.7115 vs zero 0.7109 | fade n=5140 dir 51.17% MAE 0.7106\n  FINAL2 liquid: continuation n=4035 dir 48.85% MAE 0.6854 vs zero 0.685 | fade n=4035 dir 50.63% MAE 0.6849\nwrote /home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_60m_continuation_20261128.json\n",
+ "result_file": "test_60m_continuation_20261128.json",
+ "note": null
+}

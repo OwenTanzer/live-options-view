@@ -1,0 +1,84 @@
+{
+ "variant": "c1c4-at-15m",
+ "method": "direct 60-min ridge (6 past-only features, train October 2026) gated by sign(OLS)==sign(boardR_60m) AND train bar-presence>=0.9",
+ "weights": [
+  0.0017,
+  0.0005,
+  0.0031,
+  0.0091,
+  -0.0003,
+  -0.0034
+ ],
+ "intercept_pp": -0.0052,
+ "presence_train": {
+  "AAVE": 0.8606,
+  "ADA": 0.9936,
+  "ASTER": 0.4247,
+  "AVAX": 0.9698,
+  "BCH": 0.8999,
+  "BNB": 0.8122,
+  "BTC": 1.0,
+  "CRO": 0.4889,
+  "DOGE": 0.9493,
+  "ENA": 0.9479,
+  "ETH": 1.0,
+  "HBAR": 0.9499,
+  "HYPE": 0.9388,
+  "LINK": 0.9808,
+  "LTC": 1.0,
+  "NEAR": 0.9929,
+  "ONDO": 0.9778,
+  "PEPE": 0.7067,
+  "QNT": 0.9466,
+  "SHIB": 0.4755,
+  "SOL": 1.0,
+  "SUI": 0.9882,
+  "TAO": 0.9523,
+  "UNI": 0.9563,
+  "VVV": 0.8001,
+  "WLFI": 0.4808,
+  "XLM": 0.9849,
+  "XRP": 1.0,
+  "ZEC": 0.9987
+ },
+ "tests": {
+  "FINAL": {
+   "ungated": {
+    "n": 19983,
+    "direction_pct": 50.49,
+    "cond_direction_pct": 51.28,
+    "mae_pp": 0.2904,
+    "mae_zero_pp": 0.2903,
+    "mae_vs_zero_pct": -0.03
+   },
+   "gated_C1C4": {
+    "n": 8351,
+    "direction_pct": 49.5,
+    "cond_direction_pct": 49.87,
+    "mae_pp": 0.2945,
+    "mae_zero_pp": 0.2944,
+    "mae_vs_zero_pct": -0.05
+   },
+   "gated_n": 8351
+  },
+  "FINAL2": {
+   "ungated": {
+    "n": 41651,
+    "direction_pct": 49.88,
+    "cond_direction_pct": 50.94,
+    "mae_pp": 0.3375,
+    "mae_zero_pp": 0.3374,
+    "mae_vs_zero_pct": -0.03
+   },
+   "gated_C1C4": {
+    "n": 16342,
+    "direction_pct": 49.36,
+    "cond_direction_pct": 49.9,
+    "mae_pp": 0.3412,
+    "mae_zero_pp": 0.3414,
+    "mae_vs_zero_pct": 0.05
+   },
+   "gated_n": 16342
+  }
+ }
+}
