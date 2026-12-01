@@ -35,6 +35,7 @@ from .config import (
     STOP_HOUR,
     STOP_MIN,
     WEEKLY_SNAPSHOT_SECS,
+    WEEKLY_UNDERLYINGS,
     log,
     past_stop,
 )
@@ -141,6 +142,22 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
             weekly_collections = [{"expiration": weekly_exp_date, "roles": ["nearest_weekly"],
                                    "sessions_out": None, "strikes": weekly_strikes}] + weekly_collections
 
+    # The other weekly-archive underlyings (PR #464): the same expiry set,
+    # 15-minute slots and full rows as QQQ, under their own archive prefix and
+    # manifest. One chain request each; a failure skips only that underlying
+    # this session. An unavailable calendar collects only each nearest weekly.
+    weekly_calendar = _entry._load_calendar()
+    for sym in WEEKLY_UNDERLYINGS:
+        if sym == "QQQ":
+            continue
+        try:
+            weekly_collections += load_collection_chains(
+                auth["access_token"], today, weekly_calendar, ticker=sym)
+        except Exception as exc:
+            log.error(f"{sym} weekly collection failed ({exc}) -- {sym} weekly archive off this session")
+    weekly_spot_syms = sorted({c["underlying"] for c in weekly_collections
+                               if c.get("underlying", "QQQ") != "QQQ"})
+
     # Extra 0DTE chains (#121). Each is optional: a failure here disables
     # only that underlying for this session and never touches QQQ.
     extra_chains: list[tuple[UnderlyingSession, list[dict], str]] = []
@@ -205,6 +222,7 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
     price_syms = list(dict.fromkeys(
         [s for s in PRICE_TICKERS.values() if s] + [us.symbol for us, _, _ in extra_chains]
         + [us.symbol for us, _, _ in pending_chains]
+        + weekly_spot_syms
     ))
     log.info(f"subscribing to {len(option_syms)} option symbols + {len(price_syms)} price tickers")
     for label, sym in PRICE_TICKERS.items():
@@ -316,7 +334,7 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
         weekly_thread.start()
         log.info(
             "weekly snapshot thread started (expirations "
-            + ", ".join(c["expiration"] for c in weekly_collections)
+            + ", ".join(f"{c.get('underlying', 'QQQ')} {c['expiration']}" for c in weekly_collections)
             + f", every {WEEKLY_SNAPSHOT_SECS // 60}m during the regular session)"
         )
 

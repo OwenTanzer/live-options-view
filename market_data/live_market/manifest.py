@@ -105,7 +105,8 @@ def assert_conditional_writes_supported(s3) -> None:
         )
 
 
-def read_manifest(s3, bucket: str = R2_BUCKET) -> tuple[Optional[dict], Optional[str]]:
+def read_manifest(s3, bucket: str = R2_BUCKET,
+                  key: str = MANIFEST_KEY) -> tuple[Optional[dict], Optional[str]]:
     """Return `(document, etag)`, or `(None, None)` when the object is absent.
 
     An absent index is a legitimate first run. An unreadable one is not: a
@@ -113,7 +114,7 @@ def read_manifest(s3, bucket: str = R2_BUCKET) -> tuple[Optional[dict], Optional
     it for an empty index and publish that.
     """
     try:
-        response = s3.get_object(Bucket=bucket, Key=MANIFEST_KEY)
+        response = s3.get_object(Bucket=bucket, Key=key)
     except Exception as exc:
         if _is_missing(exc):
             return None, None
@@ -132,7 +133,7 @@ def read_manifest(s3, bucket: str = R2_BUCKET) -> tuple[Optional[dict], Optional
 
 
 def write_manifest(s3, document: dict, etag: Optional[str],
-                   bucket: str = R2_BUCKET) -> Optional[str]:
+                   bucket: str = R2_BUCKET, key: str = MANIFEST_KEY) -> Optional[str]:
     """Write `document` only if the object is still the version we read.
 
     An `etag` of None means "we read absence", which becomes a create-only
@@ -142,7 +143,7 @@ def write_manifest(s3, document: dict, etag: Optional[str],
     assert_conditional_writes_supported(s3)
     options: dict[str, Any] = {
         "Bucket": bucket,
-        "Key": MANIFEST_KEY,
+        "Key": key,
         "Body": json.dumps(document, indent=2, sort_keys=True).encode(),
         "ContentType": "application/json",
     }
@@ -171,6 +172,7 @@ def update_manifest(
     bucket: str = R2_BUCKET,
     attempts: int = MANIFEST_ATTEMPTS,
     sleeper: Callable[[float], None] = time.sleep,
+    key: str = MANIFEST_KEY,
 ) -> dict:
     """Read-merge-CAS with bounded retry against a concurrent writer.
 
@@ -190,13 +192,13 @@ def update_manifest(
     """
     last_error: Optional[BaseException] = None
     for attempt in range(attempts):
-        document, etag = read_manifest(s3, bucket)
+        document, etag = read_manifest(s3, bucket, key)
         base = dict(document) if document is not None else dict(seed or {})
         next_document = mutate(base)
         if not isinstance(next_document, dict):
             raise ManifestError("mutate() must return the document to write")
         try:
-            write_manifest(s3, next_document, etag, bucket)
+            write_manifest(s3, next_document, etag, bucket, key)
             return next_document
         except ManifestConflict as exc:
             last_error = exc
@@ -240,7 +242,38 @@ def add_weekly_key(document: dict, exp_date: str, snapshot_key: str) -> dict:
     return document
 
 
+def underlying_weekly_manifest_seed(underlying: str) -> dict:
+    """First-run document for one non-QQQ underlying's weekly index."""
+    return {"underlying": underlying, "weekly_expirations": {}}
+
+
+def add_underlying_weekly_key(document: dict, underlying: str, exp_date: str,
+                              snapshot_key: str) -> dict:
+    """Index one weekly key in an underlying's own manifest (manifests/weekly/<SYM>.json).
+
+    Same shape as manifest.json's `weekly_expirations`, but the document has
+    one writer (this collector) and no `dates` field. A document naming a
+    different underlying is refused rather than merged.
+    """
+    if document.get("underlying", underlying) != underlying:
+        raise ManifestDamaged(
+            f"weekly manifest belongs to {document.get('underlying')!r}, not {underlying!r}")
+    document["underlying"] = underlying
+    weekly = document.setdefault("weekly_expirations", {})
+    if not isinstance(weekly, dict):
+        raise ManifestDamaged("weekly manifest 'weekly_expirations' must be an object")
+    keys = weekly.setdefault(exp_date, [])
+    if not isinstance(keys, list):
+        raise ManifestDamaged(f"weekly manifest 'weekly_expirations[{exp_date}]' must be a list")
+    if snapshot_key not in keys:
+        keys.append(snapshot_key)
+        keys.sort()
+    document["updated_at"] = datetime.now(timezone.utc).isoformat()
+    return document
+
 __all__ = [
+    "underlying_weekly_manifest_seed",
+    "add_underlying_weekly_key",
     "MANIFEST_KEY",
     "MANIFEST_ATTEMPTS",
     "ManifestError",

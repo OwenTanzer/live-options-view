@@ -82,6 +82,18 @@ Crassus is a separate deployable with its own dependencies and strategy state.
   a window of ±(`STRIKE_WINDOW` + `WEEKLY_SUBSCRIBE_MARGIN`) strikes around a
   fresh spot. The One Clock mapping is defined in
   [weekly_one_clock.py](weekly_one_clock.py) and is not activated.
+- The same weekly archive runs for every underlying in `WEEKLY_UNDERLYINGS`
+  (default: QQQ, IBIT, SPY, SLV, DRAM, USO, NVDA, GOOGL, IWM, AAPL, MSFT,
+  AMZN, META, TSLA, GLD). QQQ's keys, manifest and window above are unchanged.
+  Each other underlying writes
+  `raw/weekly-<sym>/<EXPIRY>/<sym>_chain_<TRADE>_<HHMMSSffffff>.csv`, indexed in
+  its own `manifests/weekly/<SYM>.json` (`underlying`, `weekly_expirations`,
+  compare-and-swap like `manifest.json`), so `manifest.json` does not grow with
+  them. Its strike window is ±`WEEKLY_WINDOW_FRACTION` (5.5%) of its own fresh
+  spot, and all its expiries, including the nearest weekly, subscribe only
+  that window × 40/33 on the existing connection. A chain-load failure skips
+  only that underlying for the session. Setting `WEEKLY_UNDERLYINGS=QQQ` on
+  the collector turns the others off without a code change.
 
 Follow a displayed reading using the [walkthrough](../../docs/WALKTHROUGH.md).
 The [OAuth operations reference](../../site/tastytrade-oauth.md) covers credential

@@ -516,7 +516,7 @@ def test_loop_collects_each_expiry_once_per_slot():
         {"expiration": "2026-12-04", "roles": ["next_weekly"], "strikes": strikes("c", (561, 560))},
     ]
     written = []
-    def take(s3, feed_, strikes_, expiry, today, ts):
+    def take(s3, feed_, strikes_, expiry, today, ts, ticker="QQQ"):
         written.append(expiry)
         if expiry == "2026-11-30" and written.count(expiry) == 1:
             raise RuntimeError("storage hiccup")
@@ -605,6 +605,136 @@ def test_weekly_snapshot_commits_through_one_clock_publication_contract():
         raise AssertionError("a key naming another expiry must be refused")
 
 
+def _spy_strikes(exp_compact, ks):
+    return [{"strike": float(k), "call_sym": f".SPY{exp_compact}C{k}", "put_sym": f".SPY{exp_compact}P{k}",
+             "call_occ": f"SPY{exp_compact}C00{k}000", "put_occ": f"SPY{exp_compact}P00{k}000"} for k in ks]
+
+
+def test_other_underlying_has_own_prefix_manifest_spot_and_window():
+    from market_data.live_market import weekly
+    from market_data.live_market.manifest import ManifestDamaged
+    observed = collector.ET.localize(datetime(2026, 11, 30, 10, 31, 2, 5))
+    fresh = observed.isoformat()
+    strikes = _spy_strikes("261204", (640, 643, 680, 717, 720))  # +/-5.5% of 680 = +/-37.4
+    state = {"SPY": {"bid": 679.9, "ask": 680.1, "bid_ts": fresh, "ask_ts": fresh},
+             **{f".SPY261204{t}{k}": {"bid": 2.0, "ask": 2.1, "bid_ts": fresh, "ask_ts": fresh}
+                for t in "CP" for k in (640, 643, 680, 717, 720)}}
+    qqq_manifest = {"dates": ["2026-11-30"], "weekly_expirations": {"2026-12-04": ["raw/weekly/x.csv"]}}
+    s3 = FakeS3(qqq_manifest)
+    before = s3.store["manifest.json"]
+    key = collector.take_weekly_snapshot(s3, FakeFeed(state), strikes, "2026-12-04",
+                                         observed.date(), observed, ticker="SPY")
+    assert_equal(key.startswith("raw/weekly-spy/20261204/spy_chain_20261130_103102"), True,
+                 f"own archive prefix and file name ({key})")
+    rows = list(csv.DictReader(io.StringIO(s3.store[key].decode())))
+    assert_equal(sorted({float(r["Strike"]) for r in rows}), [643.0, 680.0, 717.0],
+                 "window is +/-5.5% of spot, not QQQ's +/-$33")
+    assert_equal({r["UnderlyingPrice"] for r in rows}, {"680.0"}, "spot from the underlying's own quote")
+    index = json.loads(s3.store["manifests/weekly/SPY.json"])
+    assert_equal((index["underlying"], index["weekly_expirations"]), ("SPY", {"2026-12-04": [key]}),
+                 "indexed in the underlying's own manifest")
+    assert_equal(s3.store["manifest.json"], before, "manifest.json untouched")
+    again = collector.take_weekly_snapshot(s3, FakeFeed(state), strikes, "2026-12-04",
+                                           observed.date(), observed + timedelta(minutes=5), ticker="SPY")
+    assert_equal(again, key, "restart in the same slot reuses the key")
+    assert_equal(collector.take_weekly_snapshot(FakeS3({"dates": []}), FakeFeed({"QQQ": state["SPY"]}),
+                                                strikes, "2026-12-04", observed.date(), observed,
+                                                ticker="SPY"), None,
+                 "no fresh SPY spot (QQQ's does not count): slot stays retryable")
+    assert_equal((weekly.weekly_archive_prefix("QQQ"), weekly._weekly_day_prefix("2026-12-04", observed.date())),
+                 ("raw/weekly", "raw/weekly/20261204/qqq_chain_20261130_"), "QQQ keys unchanged")
+    assert_equal(weekly.weekly_strike_window(600.4), (600, 33), "QQQ window unchanged")
+    assert_equal(len(weekly.weekly_window_symbols(strikes, 680.0, ticker="SPY")), 10,
+                 "subscription reach is the window x 40/33 (+/-45.3 at 680)")
+    damaged = FakeS3({"dates": []})
+    damaged._stamp("manifests/weekly/SPY.json", json.dumps({"underlying": "IWM"}).encode())
+    try:
+        weekly._update_weekly_manifest(damaged, "2026-12-04", key, "SPY")
+    except ManifestDamaged:
+        pass
+    else:
+        raise AssertionError("a manifest naming another underlying must be refused")
+
+
+def test_load_collection_chains_per_underlying():
+    original_get = collector.requests.get
+    urls = []
+    def spy_exp(exp_date):
+        e = _expiration(exp_date, 680)
+        for side in ("call", "put"):
+            e["strikes"][0][side]["symbol"] = e["strikes"][0][side]["symbol"].replace("QQQ", "SPY")
+        return e
+    def get_chain(url, *args, **kwargs):
+        urls.append(url)
+        return FakeResponse([spy_exp(d) for d in ("2026-11-30", "2026-12-01", "2026-12-02", "2026-12-04")])
+    collector.requests.get = get_chain
+    try:
+        got = collector.load_collection_chains(
+            "session-token", date(2026, 11, 30), _nyse_like(date(2026, 11, 16), date(2027, 1, 8)), ticker="SPY")
+    finally:
+        collector.requests.get = original_get
+    assert_equal(urls[0].endswith("/option-chains/SPY/nested"), True, "the underlying's own chain")
+    assert_equal([(c["underlying"], c["expiration"]) for c in got],
+                 [("SPY", "2026-12-01"), ("SPY", "2026-12-02"), ("SPY", "2026-12-04")],
+                 "listed 1-5 session expiries and the nearest weekly; 0DTE (11-30) not in the set")
+    assert_equal(got[0]["strikes"][0]["call_occ"], "SPY261201C00680000", "SPY contracts parsed")
+
+
+def test_loop_runs_each_underlying_on_its_own_spot():
+    import market_data.live_market.sessions as sessions
+    now = collector.ET.localize(datetime(2026, 11, 25, 10, 31, 0))
+    fresh = now.isoformat()
+    feed = FakeFeed({"QQQ": {"bid": 600.9, "ask": 601.1, "bid_ts": fresh, "ask_ts": fresh},
+                     "SPY": {"bid": 679.9, "ask": 680.1, "bid_ts": fresh, "ask_ts": fresh}})
+    subscribed = []
+    feed.add_option_subscriptions = lambda syms: subscribed.append(list(syms))
+    collections = [
+        {"expiration": "2026-11-27", "roles": ["nearest_weekly"], "strikes":
+            [{"strike": 600.0, "call_sym": ".QC", "put_sym": ".QP"}]},
+        {"underlying": "SPY", "expiration": "2026-11-27", "roles": ["nearest_weekly"],
+         "strikes": _spy_strikes("261127", (680, 760))},
+        {"underlying": "IWM", "expiration": "2026-11-27", "roles": ["nearest_weekly"],
+         "strikes": [{"strike": 240.0, "call_sym": ".IC", "put_sym": ".IP"}]},
+    ]
+    written = []
+    def take(s3, feed_, strikes_, expiry, today, ts, ticker="QQQ"):
+        written.append((ticker, expiry))
+        return f"key-{ticker}-{expiry}"
+    class FixedNow:
+        @staticmethod
+        def now(tz=None):
+            return now
+    with patch.object(sessions, "past_stop", side_effect=[False, False, True]), \
+            patch.object(sessions, "take_weekly_snapshot", side_effect=take), \
+            patch.object(sessions, "datetime", FixedNow), \
+            patch.object(sessions.time, "sleep"):
+        sessions.weekly_snapshot_loop(None, feed, collections, now.date())
+    assert_equal(written, [("QQQ", "2026-11-27"), ("SPY", "2026-11-27"), ("IWM", "2026-11-27")],
+                 "the same expiry is a separate collection per underlying, once per slot")
+    assert_equal(subscribed[0], [".SPY261127C680", ".SPY261127P680"],
+                 "SPY's nearest weekly subscribes its window on SPY spot; QQQ's keeps its startup set; "
+                 "IWM without a fresh spot subscribes nothing")
+
+
+def test_one_clock_projection_names_the_underlying():
+    from market_data.live_market import weekly_one_clock as woc
+    body = ("TradeDate,Expiration,Strike,Type,OptionSymbol,DTE,OpenInterest,Volume,Bid,Mid,Ask,Last,IV,"
+            "Delta,Gamma,Theta,Vega,UnderlyingPrice,BidReceivedAt,AskReceivedAt,BidObservedAt,AskObservedAt\n"
+            "2026-11-30,2026-12-04,680,call,SPY261204C00680000,4,,,2.0,2.05,2.1,,,,,,,680,t,t,,\n").encode()
+    key = "raw/weekly-spy/20261204/spy_chain_20261130_103102000005.csv"
+    observed = collector.ET.localize(datetime(2026, 11, 30, 10, 31, 2))
+    rec = woc.project_weekly_snapshot(key, observed, body, ["dte_1_5"], 4, underlying="SPY")[0]
+    assert_equal((rec["value"]["underlying"], rec["value"]["expiration"]), ("SPY", "2026-12-04"),
+                 "underlying and expiry identity in the value")
+    assert_equal("SPY" in woc.WEEKLY_DESCRIPTOR["instruments"], True, "SPY is a stream instrument")
+    for bad_key, bad_underlying in ((key, "IWM"), (key.replace("spy_chain", "iwm_chain"), "SPY")):
+        try:
+            woc.project_weekly_snapshot(bad_key, observed, body, ["dte_1_5"], 4, underlying=bad_underlying)
+        except ValueError:
+            continue
+        raise AssertionError("a key or rows naming another underlying must be refused")
+
+
 def run():
     tests = [
         test_nearest_weekly_selection_matches_pipeline_behavior,
@@ -621,6 +751,10 @@ def run():
         test_every_window_contract_written_with_stale_sides_blank,
         test_loop_collects_each_expiry_once_per_slot,
         test_weekly_snapshot_commits_through_one_clock_publication_contract,
+        test_other_underlying_has_own_prefix_manifest_spot_and_window,
+        test_load_collection_chains_per_underlying,
+        test_loop_runs_each_underlying_on_its_own_spot,
+        test_one_clock_projection_names_the_underlying,
     ]
     for test in tests:
         test()

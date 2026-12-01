@@ -63,6 +63,28 @@ LIVE_QUOTE_PORT = int(os.environ.get("PORT", "8080"))
 MAX_LIVE_QUOTE_SYMBOLS = 100
 R2_BUCKET       = os.environ.get("R2_BUCKET_NAME", "pub-4d5c916b8cb74ffb8c0abd7dfadb02cf")
 WEEKLY_R2_PREFIX = "raw/weekly"
+# Weekly-archive underlyings (PR #464). QQQ keeps its original keys, manifest
+# index (manifest.json `weekly_expirations`) and +/-STRIKE_WINDOW window
+# unchanged. Every other underlying gets the same treatment under its own
+# prefix and manifest: raw/weekly-<sym>/<EXPIRY>/<sym>_chain_<TRADE>_<HHMMSSffffff>.csv,
+# indexed in manifests/weekly/<SYM>.json, so manifest.json (which the
+# Historical tab loads whole) does not grow with them. WEEKLY_UNDERLYINGS on
+# the collector narrows the set (e.g. "QQQ" alone) without a code change.
+WEEKLY_DEFAULT_UNDERLYINGS = (
+    "QQQ", "IBIT", "SPY", "SLV", "DRAM", "USO", "NVDA", "GOOGL", "IWM",
+    "AAPL", "MSFT", "AMZN", "META", "TSLA", "GLD",
+)
+_WEEKLY_UNDERLYINGS_ENV = os.environ.get("WEEKLY_UNDERLYINGS", "").strip()
+WEEKLY_UNDERLYINGS = tuple(dict.fromkeys(["QQQ"] + [
+    sym.strip().upper()
+    for sym in (_WEEKLY_UNDERLYINGS_ENV.split(",") if _WEEKLY_UNDERLYINGS_ENV
+                else WEEKLY_DEFAULT_UNDERLYINGS)
+    if sym.strip()
+]))
+WEEKLY_MANIFEST_PREFIX = "manifests/weekly"
+# Other underlyings' strike window is the same share of spot as QQQ's
+# +/-$33 (about 5.5% at a ~$600 QQQ), so it scales from SLV to SPY.
+WEEKLY_WINDOW_FRACTION = 0.055
 
 # -- continuous price lane (#178) ---------------------------------------------
 # The lane publishes prices outside the QQQ/SPY chain session. Setting
@@ -112,6 +134,8 @@ WEEKLY_CHAIN_COLUMNS = PIPELINE_CHAIN_COLUMNS + [
 # Expiries other than the nearest weekly subscribe only a strike window around
 # spot (the archive window plus this margin), added once a fresh spot exists.
 WEEKLY_SUBSCRIBE_MARGIN = 7
+# Other underlyings subscribe the same proportion beyond their window (40/33).
+WEEKLY_SUBSCRIBE_MARGIN_RATIO = (STRIKE_WINDOW + WEEKLY_SUBSCRIBE_MARGIN) / STRIKE_WINDOW
 
 # EIA STEO crude calibration feed (see market_data/live_market/crude_calibration.py). Optional --
 # skipped entirely if EIA_API_KEY isn't set, same soft-dependency shape as
@@ -258,6 +282,10 @@ __all__ = [
     "MAX_LIVE_QUOTE_SYMBOLS",
     "R2_BUCKET",
     "WEEKLY_R2_PREFIX",
+    "WEEKLY_DEFAULT_UNDERLYINGS",
+    "WEEKLY_UNDERLYINGS",
+    "WEEKLY_MANIFEST_PREFIX",
+    "WEEKLY_WINDOW_FRACTION",
     "PRICE_LANE_ENABLED",
     "PRICE_LANE_TIMESALE",
     "PRICE_LANE_HEALTH_KEY",
@@ -275,6 +303,7 @@ __all__ = [
     "PIPELINE_CHAIN_COLUMNS",
     "WEEKLY_CHAIN_COLUMNS",
     "WEEKLY_SUBSCRIBE_MARGIN",
+    "WEEKLY_SUBSCRIBE_MARGIN_RATIO",
     "EIA_API_KEY",
     "EIA_STEO_URL",
     "EIA_STEO_POLL_SECS",

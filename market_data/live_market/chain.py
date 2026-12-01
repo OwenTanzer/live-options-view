@@ -242,26 +242,31 @@ def collection_expirations(today: date, listed: list[str], valid_days: set[date]
 
 
 def load_collection_chains(access_token: str, today: date,
-                           valid_days: Optional[set[date]] = None) -> list[dict]:
-    """Fetch the QQQ chain once and return each collected expiry with its strikes."""
+                           valid_days: Optional[set[date]] = None,
+                           ticker: str = TICKER) -> list[dict]:
+    """Fetch one underlying's chain once and return each collected expiry with its strikes.
+
+    Every entry carries ``underlying`` so the weekly loop can key spot,
+    window, archive prefix and manifest by it.
+    """
     valid = _entry._load_calendar() if valid_days is None else valid_days
     resp = requests.get(
-        f"{TASTY_BASE}/option-chains/{TICKER}/nested",
+        f"{TASTY_BASE}/option-chains/{ticker}/nested",
         headers=_bearer_headers(access_token),
         timeout=30,
     )
     resp.raise_for_status()
     items = resp.json().get("data", {}).get("items", [])
     if not items:
-        raise RuntimeError("empty option chain response")
+        raise RuntimeError(f"empty {ticker} option chain response")
     by_date = {exp.get("expiration-date"): exp for exp in items[0].get("expirations", [])
                if exp.get("expiration-date")}
     collections = []
     for entry in collection_expirations(today, list(by_date), valid):
-        strikes = _parse_expiration_strikes(by_date[entry["expiration"]], TICKER)
+        strikes = _parse_expiration_strikes(by_date[entry["expiration"]], ticker)
         if strikes:
-            collections.append({**entry, "strikes": strikes})
-    log.info("weekly collection expirations: " + ", ".join(
+            collections.append({**entry, "underlying": ticker, "strikes": strikes})
+    log.info(f"{ticker} weekly collection expirations: " + ", ".join(
         f"{c['expiration']} ({'+'.join(c['roles'])}, {len(c['strikes'])} strikes)" for c in collections))
     return collections
 

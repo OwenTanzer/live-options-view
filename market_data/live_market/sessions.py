@@ -18,6 +18,7 @@ import market_data.live_market as _entry  # entry indirection for _session_is_el
 
 from .config import (
     ET,
+    TICKER,
     PREMARKET_HOUR,
     SNAPSHOT_SECS,
     _inside_session_window,
@@ -56,32 +57,43 @@ def weekly_snapshot_loop(s3, feed: DXLinkFeed, collections: list[dict],
                          today: date) -> None:
     """Collect one snapshot per collected expiry per 15-minute regular-session slot.
 
-    `collections` comes from `load_collection_chains`. The nearest weekly's
-    strikes are subscribed at startup as before; the other expiries subscribe
-    only their strike window around a fresh spot, added here (idempotent).
-    Each expiry keeps its own last written slot, so one expiry's missing quotes
-    never block or duplicate another's.
+    `collections` comes from `load_collection_chains`, one call per
+    underlying; an entry without ``underlying`` is QQQ. QQQ's nearest weekly
+    keeps its startup subscription of every strike as before; every other
+    expiry (and every expiry of the other underlyings) subscribes only its
+    strike window around that underlying's own fresh spot, added here
+    (idempotent). Each (underlying, expiry) keeps its own last written slot,
+    so one pair's missing quotes or storage error never blocks or duplicates
+    another's.
     """
-    last_slot: dict[str, datetime] = {}
+    last_slot: dict[tuple[str, str], datetime] = {}
+    tickers = list(dict.fromkeys(c.get("underlying", TICKER) for c in collections))
     while not past_stop():
         now_et = datetime.now(ET)
         try:
-            underlying = weekly_underlying(feed.get_state(), now_et)
-            if underlying is not None:
-                window = [sym for c in collections if "nearest_weekly" not in c["roles"]
-                          for sym in weekly_window_symbols(c["strikes"], underlying)]
-                if window:
-                    feed.add_option_subscriptions(window)
+            state = feed.get_state()
+            window = []
+            for ticker in tickers:
+                underlying = weekly_underlying(state, now_et, ticker)
+                if underlying is None:
+                    continue
+                window += [sym for c in collections
+                           if c.get("underlying", TICKER) == ticker
+                           and not (ticker == TICKER and "nearest_weekly" in c["roles"])
+                           for sym in weekly_window_symbols(c["strikes"], underlying, ticker=ticker)]
+            if window:
+                feed.add_option_subscriptions(window)
             slot = _weekly_snapshot_slot(now_et)
             for c in collections if slot is not None else ():
-                expiry = c["expiration"]
-                if last_slot.get(expiry) == slot:
+                ticker, expiry = c.get("underlying", TICKER), c["expiration"]
+                if last_slot.get((ticker, expiry)) == slot:
                     continue
                 try:
-                    if take_weekly_snapshot(s3, feed, c["strikes"], expiry, today, now_et):
-                        last_slot[expiry] = slot
+                    if take_weekly_snapshot(s3, feed, c["strikes"], expiry, today, now_et,
+                                            ticker=ticker):
+                        last_slot[(ticker, expiry)] = slot
                 except Exception as exc:
-                    log.error(f"weekly snapshot error (expiration {expiry}): {exc}")
+                    log.error(f"weekly snapshot error ({ticker} expiration {expiry}): {exc}")
         except Exception as exc:
             # Calendar/data/storage errors leave the slot retryable and never
             # affect the tactical minute loop.

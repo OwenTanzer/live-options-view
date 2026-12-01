@@ -17,7 +17,8 @@ R2 output:
   intraday/spy/YYYYMMDD/...              -- SPY archive, mirroring the QQQ intraday/YYYYMMDD/ layout
   intraday/prices.json                   -- macro price strip (every 10s; yfinance fill cached 60s)
   intraday/health.json                   -- lifecycle telemetry (every 15s)
-  raw/weekly/YYYYMMDD/qqq_chain_*.csv    -- nearest-weekly snapshots (15-min RTH slots; hourly before this change)
+  raw/weekly/YYYYMMDD/qqq_chain_*.csv    -- QQQ weekly-archive snapshots (15-min RTH slots; hourly before this change)
+  raw/weekly-<sym>/YYYYMMDD/<sym>_chain_*.csv -- the other WEEKLY_UNDERLYINGS (index: manifests/weekly/<SYM>.json)
   manifest.json                          -- existing pipeline manifest + weekly keys
   macro/eia_steo.json                    -- EIA STEO crude calibration + OVX regime
                                              (every EIA_STEO_POLL_SECS, optional feature --
