@@ -160,6 +160,13 @@ class DXLinkFeed:
         with self._lock:
             return {k: dict(v) for k, v in self._state.items()}
 
+    def capture_state(self, symbols: list[str]) -> tuple[datetime, dict[str, dict]]:
+        """Sample the selected quotes and their capture time under the same lock."""
+        with self._lock:
+            return datetime.now(timezone.utc), {
+                symbol: dict(self._state[symbol]) for symbol in symbols if symbol in self._state
+            }
+
     def get_btc_diagnostics(self) -> dict:
         with self._lock:
             return self._btc_clock.diagnostics()

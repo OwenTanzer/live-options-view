@@ -66,6 +66,8 @@ const path = require('node:path');
     'intraday/spy/20261111/first.csv',
     'raw/qqq_chain_20261111.csv',
     'raw/weekly/20261113/qqq_chain_20261111_093000000000.csv',
+    'raw/weekly-spy/20261204/spy_chain_20261130_093000000000.csv',
+    'manifests/weekly/SPY.json',
     'prices/qqq_intraday_20261111.csv',
     'derived/OIranges.csv',
     'baselines/qqq_rvol_buckets.json',

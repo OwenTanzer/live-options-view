@@ -67,6 +67,40 @@ Crassus is a separate deployable with its own dependencies and strategy state.
   snapshots support other readings and recovery; they are not the live quote feed.
 - Weekly archives produced here are separate from Historical's daily archive
   pipeline. Updating weekly manifest metadata does not advance its `dates` list.
+- The weekly archive (`raw/weekly/<EXPIRY>/qqq_chain_<TRADE>_<HHMMSSffffff>.csv`)
+  writes one snapshot per collected expiry per 15-minute regular-session slot,
+  from the open, following early closes (hourly before this change; old keys
+  keep their own cadence). The collected expiries are the nearest weekly (as
+  before), every listed expiry 1–5 exchange sessions out and, Wednesday to
+  Friday, next week's weekly, each once (`chain.collection_expirations`).
+  Each expiry samples its own feed state and time together before archive
+  I/O. Storage latency can delay the next observation, but the key and quote
+  freshness always describe the slot of the observation that was taken.
+  Every contract within ±`STRIKE_WINDOW` of spot gets a row. The 18 pipeline
+  columns come first and are unchanged; `BidReceivedAt`/`AskReceivedAt`
+  (collector receipt, the freshness basis) and `BidObservedAt`/`AskObservedAt`
+  (provider quote time, blank when not sent) follow. A stale, unavailable or
+  crossed side is blank with its times, so a blank row is a listed contract
+  without a usable quote. Expiries other than the nearest weekly subscribe only
+  a window of ±(`STRIKE_WINDOW` + `WEEKLY_SUBSCRIBE_MARGIN`) strikes around a
+  fresh spot. The One Clock mapping is defined in
+  [weekly_one_clock.py](weekly_one_clock.py) and is not activated.
+- The same weekly archive runs for every underlying in `WEEKLY_UNDERLYINGS`
+  (default: QQQ, IBIT, SPY, SLV, DRAM, USO, NVDA, GOOGL, IWM, AAPL, MSFT,
+  AMZN, META, TSLA, GLD). QQQ's keys, manifest and window above are unchanged.
+  Each other underlying writes
+  `raw/weekly-<sym>/<EXPIRY>/<sym>_chain_<TRADE>_<HHMMSSffffff>.csv`, indexed in
+  its own `manifests/weekly/<SYM>.json` (`underlying`, `weekly_expirations`,
+  compare-and-swap like `manifest.json`), so `manifest.json` does not grow with
+  them. Its strike window is ±`WEEKLY_WINDOW_FRACTION` (5.5%) of its own fresh
+  spot, and all its expiries, including the nearest weekly, subscribe only
+  that window × 40/33 on the existing connection. Optional chain discovery
+  runs in the background after the live feed starts, and each underlying can
+  begin archiving as its result arrives. QQQ's legacy nearest weekly can
+  archive during discovery when available. An absent or unusable nearest
+  weekly does not prevent collecting other valid QQQ expiries. Setting
+  `WEEKLY_UNDERLYINGS=QQQ` on
+  the collector turns the others off without a code change.
 
 Follow a displayed reading using the [walkthrough](../../docs/WALKTHROUGH.md).
 The [OAuth operations reference](../../site/tastytrade-oauth.md) covers credential

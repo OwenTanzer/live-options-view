@@ -16,6 +16,7 @@ import secrets
 import threading
 import time
 from datetime import date, datetime, timezone
+from queue import Queue
 
 import market_data.live_market as _entry  # entry indirection for main()'s test patch points
 
@@ -34,14 +35,16 @@ from .config import (
     SNAPSHOT_SECS,
     STOP_HOUR,
     STOP_MIN,
+    TICKER,
     WEEKLY_SNAPSHOT_SECS,
+    WEEKLY_UNDERLYINGS,
     log,
     past_stop,
 )
 from .feed import DXLinkFeed
 from .oauth import OAuthTokenManager, TastyAuthError, tasty_auth
 from .tiers import classify_tier
-from .chain import load_chain
+from .chain import load_chain, load_collection_chains
 from .steo import eia_steo_loop
 from .health import health_loop, push_health
 from .market import take_snapshot
@@ -105,6 +108,21 @@ def next_capture_delay(start, now, interval=SNAPSHOT_SECS):
     return max(0.0, (int(start) // interval + 1) * interval - now)
 
 
+def _discover_weekly_collections(access_token, today, discovered, session_ended):
+    """Send completed chain lookups to the archive loop as each becomes usable."""
+    calendar = _entry._load_calendar()
+    for ticker in WEEKLY_UNDERLYINGS:
+        if session_ended.is_set() or past_stop():
+            return
+        try:
+            collections = load_collection_chains(access_token, today, calendar, ticker=ticker)
+        except Exception as exc:
+            log.error(f"{ticker} weekly expansion failed ({exc}) -- keeping any startup chain")
+            continue
+        if not session_ended.is_set():
+            discovered.put(collections)
+
+
 def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegistry):
     run_id        = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + secrets.token_hex(3)
     process_start = datetime.now(timezone.utc)
@@ -128,6 +146,12 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
     strikes, exp_date, weekly_strikes, weekly_exp_date = load_chain(
         auth["access_token"], today
     )
+    # The existing nearest weekly remains available while the optional
+    # expansions are discovered after the feed starts.
+    startup_weekly = []
+    if weekly_strikes:
+        startup_weekly.append({"underlying": TICKER, "expiration": weekly_exp_date,
+                               "roles": ["nearest_weekly"], "strikes": weekly_strikes})
 
     # Extra 0DTE chains (#121). Each is optional: a failure here disables
     # only that underlying for this session and never touches QQQ.
@@ -193,6 +217,7 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
     price_syms = list(dict.fromkeys(
         [s for s in PRICE_TICKERS.values() if s] + [us.symbol for us, _, _ in extra_chains]
         + [us.symbol for us, _, _ in pending_chains]
+        + list(WEEKLY_UNDERLYINGS)
     ))
     log.info(f"subscribing to {len(option_syms)} option symbols + {len(price_syms)} price tickers")
     for label, sym in PRICE_TICKERS.items():
@@ -295,72 +320,79 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
     health_thread.start()
     log.info(f"health thread started (every {HEALTH_SECS}s)")
 
-    if weekly_strikes:
-        weekly_thread = threading.Thread(
-            target=weekly_snapshot_loop,
-            args=(s3, feed, weekly_strikes, weekly_exp_date, today),
-            daemon=True,
-        )
-        weekly_thread.start()
-        log.info(
-            f"weekly snapshot thread started (expiration {weekly_exp_date}, "
-            f"every {WEEKLY_SNAPSHOT_SECS // 60}m during 09:30-16:00 ET)"
-        )
-
-    log.info(f"snapshot loop started (every {SNAPSHOT_SECS}s, stop {STOP_HOUR:02d}:{STOP_MIN:02d} ET)")
-
     queues = {QQQ_SESSION.symbol: _publication_queue(QQQ_SESSION, today, counters)}
     for us, _, _ in extra_chains:
         queues[us.symbol] = _publication_queue(us, today, extra_trackers[us.symbol][0])
 
-    reauth_attempted = False
-    while not past_stop():
-        if feed.needs_reauth():
-            if reauth_attempted:
-                feed.stop()
-                quote_registry.clear_session(reason="session_failed")
-                raise TastyAuthError(
-                    "streamer-reauth-circuit",
-                    detail="one-reauth-chain-already-used-this-session",
-                )
-            reauth_attempted = True
-            log.warning("DXLink auth failed 3+ times -- one streamer reauth attempt permitted")
-            try:
-                new_auth = tasty_auth(token_manager)
-                feed.update_token(new_auth["streamer_token"])
-                log.info("streamer token refreshed")
-            except TastyAuthError:
-                feed.stop()
-                quote_registry.clear_session(reason="session_failed")
-                raise
-        feed.restart_if_dead()
+    session_ended = threading.Event()
+    try:
+        discovered = Queue()
+        threading.Thread(
+            target=weekly_snapshot_loop,
+            args=(s3, feed, startup_weekly, today),
+            kwargs={"discovered": discovered, "session_ended": session_ended},
+            daemon=True,
+        ).start()
+        threading.Thread(
+            target=_discover_weekly_collections,
+            args=(auth["access_token"], today, discovered, session_ended),
+            daemon=True,
+        ).start()
+        log.info(f"weekly collection started (every {WEEKLY_SNAPSHOT_SECS // 60}m during the regular session)")
 
-        for context in extra_contexts.values():
-            if context.get("status") == "subscription_pending":
-                feed.retry_pending_option_subscriptions()
-                if not feed.get_subscription_delivery()["pending_event_pairs"]:
-                    context.update(status="collecting", reason=None)
+        log.info(f"snapshot loop started (every {SNAPSHOT_SECS}s, stop {STOP_HOUR:02d}:{STOP_MIN:02d} ET)")
 
-        captured_state = feed.get_state()
-        capture = (datetime.now(timezone.utc), captured_state)
-        tracker.check_missed(capture[0])
-        try:
-            take_snapshot(s3, feed, strikes, exp_date, tier, today, counters, tracker,
-                          publication_queue=queues[QQQ_SESSION.symbol], capture=capture)
-        except Exception as e:
-            log.error(f"snapshot error: {e}")
-        for us, us_strikes, us_exp in extra_chains:
-            if extra_contexts.get(us.symbol, {}).get("status") != "collecting":
-                continue
-            us_counters, us_tracker = extra_trackers[us.symbol]
-            us_tracker.check_missed(capture[0])
+        reauth_attempted = False
+        while not past_stop():
+            if feed.needs_reauth():
+                if reauth_attempted:
+                    session_ended.set()
+                    feed.stop()
+                    quote_registry.clear_session(reason="session_failed")
+                    raise TastyAuthError(
+                        "streamer-reauth-circuit",
+                        detail="one-reauth-chain-already-used-this-session",
+                    )
+                reauth_attempted = True
+                log.warning("DXLink auth failed 3+ times -- one streamer reauth attempt permitted")
+                try:
+                    new_auth = tasty_auth(token_manager)
+                    feed.update_token(new_auth["streamer_token"])
+                    log.info("streamer token refreshed")
+                except TastyAuthError:
+                    session_ended.set()
+                    feed.stop()
+                    quote_registry.clear_session(reason="session_failed")
+                    raise
+            feed.restart_if_dead()
+
+            for context in extra_contexts.values():
+                if context.get("status") == "subscription_pending":
+                    feed.retry_pending_option_subscriptions()
+                    if not feed.get_subscription_delivery()["pending_event_pairs"]:
+                        context.update(status="collecting", reason=None)
+
+            captured_state = feed.get_state()
+            capture = (datetime.now(timezone.utc), captured_state)
+            tracker.check_missed(capture[0])
             try:
-                take_snapshot(s3, feed, us_strikes, us_exp, tier, today, us_counters, us_tracker, us,
-                              publication_queue=queues[us.symbol], capture=capture)
+                take_snapshot(s3, feed, strikes, exp_date, tier, today, counters, tracker,
+                              publication_queue=queues[QQQ_SESSION.symbol], capture=capture)
             except Exception as e:
-                log.error(f"{us.symbol} snapshot error: {e}")
-        time.sleep(next_capture_delay(capture[0].timestamp(), time.time()))
-
+                log.error(f"snapshot error: {e}")
+            for us, us_strikes, us_exp in extra_chains:
+                if extra_contexts.get(us.symbol, {}).get("status") != "collecting":
+                    continue
+                us_counters, us_tracker = extra_trackers[us.symbol]
+                us_tracker.check_missed(capture[0])
+                try:
+                    take_snapshot(s3, feed, us_strikes, us_exp, tier, today, us_counters, us_tracker, us,
+                                  publication_queue=queues[us.symbol], capture=capture)
+                except Exception as e:
+                    log.error(f"{us.symbol} snapshot error: {e}")
+            time.sleep(next_capture_delay(capture[0].timestamp(), time.time()))
+    finally:
+        session_ended.set()
     trk = tracker.get()
     ctr = counters.get()
     log.info(
