@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Confirm my open positions</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui}body{max-width:56rem;margin:2rem auto;padding:0 1rem}button,input{font:inherit;padding:.4rem}fieldset{display:flex;flex-wrap:wrap;gap:.7rem;margin:1rem 0}label{display:grid}input{max-width:14rem}button{cursor:pointer;margin:.25rem}h2{font-size:1.15rem}output{display:block}p{max-width:68ch}
+</style></head><body>
+<a href="/trade-journal.html">Private trade journal</a> · <a href="/">Options View</a>
+<h1>Confirm my open positions</h1>
+<p>This saves a private confirmation for two minutes. A journal revision requires another review. Discord delivery is off.</p>
+<p id="status" role="status">Loading…</p><button id="reload">Reload for review</button>
+<section id="editor" hidden>
+<h2>Journal suggestions</h2><p>Check the recorded time and compare with your current positions. The journal can omit recent fills and overnight holdings. Add only positions you still hold.</p>
+<div id="suggestions"></div>
+<h2>My complete manual position list</h2><div id="rows"></div>
+<button id="add">Add a position</button>
+<p>Use a ticker or exact OCC option symbol and a signed quantity (negative for short). Prices are USD. Leave unverified fields blank.</p>
+<label><span><input type="checkbox" id="attest"> <span id="attestText"></span></span></label>
+<button id="save" disabled>Save private confirmation</button>
+</section><script type="module" src="/js/position-confirmation.js"></script></body></html>
