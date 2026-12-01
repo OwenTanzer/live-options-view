@@ -8,6 +8,7 @@ Its test patch point (_load_calendar, stubbed by stage2 and
 verify_weekly_collection) resolves through the package entry.
 """
 
+import math
 import re
 from datetime import date, timedelta
 from typing import Optional
@@ -63,6 +64,8 @@ def _occ_root(occ_symbol: str) -> str:
 def _contract_symbols(contract, strike: float, exp_date: str, side: str,
                       ticker: str) -> tuple[str, str] | None:
     """Accept provider symbols only when both identify this exact contract."""
+    if not isinstance(contract, (str, dict)):
+        return None
     expected_streamer = _build_symbol(strike, exp_date, side, ticker)
     occ = contract if isinstance(contract, str) else contract.get("symbol", "")
     occ = occ.replace(" ", "") if isinstance(occ, str) else ""
@@ -102,13 +105,24 @@ def nearest_weekly_expiration(as_of: date, valid_days: Optional[set[date]] = Non
 def _parse_expiration_strikes(expiration: dict, ticker: str = TICKER) -> list[dict]:
     exp_date = expiration["expiration-date"]
     strikes = []
-    foreign = 0
-    for s in expiration.get("strikes", []):
-        strike = float(s.get("strike-price", 0))
+    invalid = 0
+    raw_strikes = expiration.get("strikes", [])
+    if not isinstance(raw_strikes, list):
+        log.warning(f"{ticker} chain {exp_date}: invalid strikes payload")
+        return strikes
+    for s in raw_strikes:
+        try:
+            strike = float(s["strike-price"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            invalid += 1
+            continue
+        if not math.isfinite(strike) or strike <= 0:
+            invalid += 1
+            continue
         call = _contract_symbols(s.get("call", {}), strike, exp_date, "call", ticker)
         put = _contract_symbols(s.get("put", {}), strike, exp_date, "put", ticker)
         if call is None or put is None:
-            foreign += 1
+            invalid += 1
             continue
         call_occ, call_sym = call
         put_occ, put_sym = put
@@ -119,8 +133,8 @@ def _parse_expiration_strikes(expiration: dict, ticker: str = TICKER) -> list[di
             "call_occ": call_occ,
             "put_occ":  put_occ,
         })
-    if foreign:
-        log.warning(f"{ticker} chain {exp_date}: dropped {foreign} strikes with mismatched contract identity")
+    if invalid:
+        log.warning(f"{ticker} chain {exp_date}: dropped {invalid} malformed or mismatched strikes")
     return strikes
 
 
@@ -171,7 +185,7 @@ def load_chain(access_token: str, today: date, ticker: str = TICKER,
     except Exception as exc:
         log.error(
             f"weekly expiration selection failed ({exc}) -- "
-            "weekly collection disabled for this session"
+            "legacy weekly unavailable at startup"
         )
         return strikes, exp_date, [], ""
     weekly_target = next(
@@ -182,14 +196,14 @@ def load_chain(access_token: str, today: date, ticker: str = TICKER,
     if weekly_target is None:
         log.error(
             f"nearest weekly expiration {weekly_exp_date} not found in chain -- "
-            "weekly collection disabled for this session"
+            "legacy weekly unavailable at startup"
         )
         return strikes, exp_date, [], weekly_exp_date
 
     weekly_strikes = strikes if weekly_exp_date == exp_date else _parse_expiration_strikes(weekly_target)
     log.info(
         f"weekly chain expiration: {weekly_exp_date}  "
-        f"({len(weekly_target.get('strikes', []))} strikes)"
+        f"({len(weekly_strikes)} valid strikes)"
     )
     return strikes, exp_date, weekly_strikes, weekly_exp_date
 

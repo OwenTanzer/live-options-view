@@ -12,6 +12,8 @@ the package entry.
 
 import time
 from datetime import date, datetime, timedelta
+from queue import Empty, Queue
+from threading import Event
 from typing import Optional
 
 import market_data.live_market as _entry  # entry indirection for _session_is_eligible/_next_session_start's _exchange_session_dates patch point
@@ -29,6 +31,7 @@ from .config import (
 from .feed import DXLinkFeed
 from .weekly import (
     _weekly_snapshot_slot,
+    capture_weekly_state,
     take_weekly_snapshot,
     weekly_underlying,
     weekly_window_symbols,
@@ -54,51 +57,65 @@ def _exchange_session_dates(start: date, end: date) -> set[date]:
         raise ExchangeCalendarUnavailable(type(exc).__name__) from exc
 
 def weekly_snapshot_loop(s3, feed: DXLinkFeed, collections: list[dict],
-                         today: date) -> None:
+                         today: date, *, discovered: Optional[Queue] = None,
+                         session_ended: Optional[Event] = None) -> None:
     """Collect one snapshot per collected expiry per 15-minute regular-session slot.
 
-    `collections` comes from `load_collection_chains`, one call per
-    underlying; an entry without ``underlying`` is QQQ. QQQ's nearest weekly
-    keeps its startup subscription of every strike as before; every other
-    expiry (and every expiry of the other underlyings) subscribes only its
-    strike window around that underlying's own fresh spot, added here
-    (idempotent). Each (underlying, expiry) keeps its own last written slot,
-    so one pair's missing quotes or storage error never blocks or duplicates
-    another's.
+    Begin with any legacy QQQ expiry already loaded at startup. Consume results
+    from optional chain discovery as each underlying finishes. Only that
+    legacy expiry already has all strikes subscribed; other expiries subscribe
+    around their own fresh spot. Track each pair's actual written slot.
     """
     last_slot: dict[tuple[str, str], datetime] = {}
-    tickers = list(dict.fromkeys(c.get("underlying", TICKER) for c in collections))
-    while not past_stop():
-        now_et = datetime.now(ET)
+    active = {(c.get("underlying", TICKER), c["expiration"]): c for c in collections}
+    already_subscribed = {pair for pair, c in active.items()
+                          if pair[0] == TICKER and "nearest_weekly" in c["roles"]}
+    while not past_stop() and (session_ended is None or not session_ended.is_set()):
         try:
-            state = feed.get_state()
+            if discovered is not None:
+                while True:
+                    try:
+                        additions = discovered.get_nowait()
+                    except Empty:
+                        break
+                    for c in additions:
+                        # A startup expiry already has its own subscribed strikes.
+                        active.setdefault((c["underlying"], c["expiration"]), c)
+            tickers = list(dict.fromkeys(ticker for ticker, _ in active))
+            spot_time, spot_state = feed.capture_state(tickers)
+            spots = {ticker: weekly_underlying(spot_state, spot_time, ticker) for ticker in tickers}
             window = []
-            for ticker in tickers:
-                underlying = weekly_underlying(state, now_et, ticker)
-                if underlying is None:
-                    continue
-                window += [sym for c in collections
-                           if c.get("underlying", TICKER) == ticker
-                           and not (ticker == TICKER and "nearest_weekly" in c["roles"])
-                           for sym in weekly_window_symbols(c["strikes"], underlying, ticker=ticker)]
+            for pair, c in active.items():
+                ticker, _ = pair
+                if pair not in already_subscribed and spots[ticker] is not None:
+                    window.extend(weekly_window_symbols(c["strikes"], spots[ticker], ticker=ticker))
             if window:
                 feed.add_option_subscriptions(window)
-            slot = _weekly_snapshot_slot(now_et)
-            for c in collections if slot is not None else ():
-                ticker, expiry = c.get("underlying", TICKER), c["expiration"]
-                if last_slot.get((ticker, expiry)) == slot:
+            for pair, c in active.items():
+                if session_ended is not None and session_ended.is_set():
+                    return
+                ticker, expiry = pair
+                slot = _weekly_snapshot_slot(datetime.now(ET))
+                if slot is None or last_slot.get(pair) == slot:
                     continue
                 try:
-                    if take_weekly_snapshot(s3, feed, c["strikes"], expiry, today, now_et,
-                                            ticker=ticker):
-                        last_slot[(ticker, expiry)] = slot
+                    captured_at, quotes = capture_weekly_state(feed, c["strikes"], ticker)
+                    capture_slot = _weekly_snapshot_slot(captured_at)
+                    if capture_slot is None or last_slot.get(pair) == capture_slot:
+                        continue
+                    if take_weekly_snapshot(s3, feed, c["strikes"], expiry, today, captured_at,
+                                            ticker=ticker, state=quotes):
+                        last_slot[pair] = capture_slot
                 except Exception as exc:
                     log.error(f"weekly snapshot error ({ticker} expiration {expiry}): {exc}")
         except Exception as exc:
             # Calendar/data/storage errors leave the slot retryable and never
             # affect the tactical minute loop.
             log.error(f"weekly snapshot error: {exc}")
-        time.sleep(SNAPSHOT_SECS)
+        if session_ended is None:
+            time.sleep(SNAPSHOT_SECS)
+        else:
+            session_ended.wait(SNAPSHOT_SECS)
 
 
 def _session_is_eligible(et: datetime, blocked_session_date: date | None = None) -> bool:

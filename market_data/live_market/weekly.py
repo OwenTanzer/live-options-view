@@ -190,7 +190,8 @@ def weekly_window_symbols(strikes: list[dict], underlying: float,
 def take_weekly_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
                          exp_date: str, today: date,
                          ts_et: Optional[datetime] = None,
-                         ticker: str = TICKER) -> Optional[str]:
+                         ticker: str = TICKER, *,
+                         state: Optional[dict] = None) -> Optional[str]:
     """Archive every contract in the strike window, one row per contract.
 
     Columns are the pipeline's 18 (unchanged, in order) plus per-side receipt
@@ -202,18 +203,22 @@ def take_weekly_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
     non-crossed two-sided quote; otherwise the slot remains retryable. OI,
     volume, last and Greeks keep the feed's existing semantics.
     """
-    ts_et = ts_et or datetime.now(ET)
+    if ts_et is None:
+        ts_et, state = capture_weekly_state(feed, strikes, ticker)
     slot = _weekly_snapshot_slot(ts_et)
-    if slot is None:
+    if slot is None or slot.date() != today:
         return None
 
+    # Freeze quote state before R2 I/O so its duration cannot change which
+    # observation or slot this write represents.
+    if state is None:
+        state = feed.get_state()
     existing_key = _weekly_existing_snapshot(s3, exp_date, today, slot, ticker)
     if existing_key:
         _update_weekly_manifest(s3, exp_date, existing_key, ticker)
         log.info(f"weekly slot already collected -> {existing_key}")
         return existing_key
 
-    state = feed.get_state()
     underlying = weekly_underlying(state, ts_et, ticker)
     if underlying is None:
         log.warning(f"{ticker} weekly snapshot awaiting fresh underlying data -- slot remains retryable")
@@ -290,6 +295,11 @@ def take_weekly_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
     )
     return key
 
+
+def capture_weekly_state(feed: DXLinkFeed, strikes: list[dict], ticker: str) -> tuple[datetime, dict[str, dict]]:
+    symbols = [ticker] + [row[side] for row in strikes for side in ("call_sym", "put_sym")]
+    captured_at, state = feed.capture_state(symbols)
+    return captured_at.astimezone(ET), state
 
 
 __all__ = [
