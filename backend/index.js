@@ -25,6 +25,7 @@ import { handlePaperTrade } from './paper-trade.js';
 import { cutoverFenceActive } from './fence.js';
 import { createCronOutcomeLog } from './cron_outcome.js';
 import { handleTradeJournalDay, handleTradeJournalRow, handleTradeJournalSync } from './trade-journal.js';
+import {handlePositionConfirmation} from './position-confirmation.js';
 import { handleJournalPasskey } from './journal-passkeys.js';
 import { handleTradeJournalContext } from './trade-journal-context.js';
 
@@ -39,7 +40,7 @@ export { MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, USERNAME_RE, constantTimeEqual, der
 const MUTATING_API_PATHS = new Set([
   '/api/strategy-archive', '/api/register', '/api/login', '/api/logout', '/api/paper-trade', '/api/settle',
   '/api/bot-metadata', '/api/bot-index/reconcile', '/api/trade-journal/sync', '/api/trade-journal/passkey',
-  '/api/btc-options/owner-link',
+  '/api/btc-options/owner-link', '/api/trade-journal/confirmation',
 ]);
 
 export default {
@@ -129,6 +130,7 @@ export default {
     if (request.method === 'POST' && url.pathname === '/api/trade-journal/passkey') return handleJournalPasskey(request, env);
     // OA-238: private, read-only trade journal (Notion Trade Retrospectives).
     // Private journal passkey session on every data route; see trade-journal.js.
+    if (url.pathname === '/api/trade-journal/confirmation') return handlePositionConfirmation(request,env);
     if (request.method === 'GET' && url.pathname === '/api/trade-journal') {
       return handleTradeJournalDay(request, env, url);
     }
