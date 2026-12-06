@@ -77,7 +77,7 @@ SOURCES: dict[str, Source]  # id -> Source; a dict, because archive.collect_once
                          # passes the catalog to config.enabled_sources / config_digest, which call .values() on it
 
 def enabled_sources() -> dict[str, Source]:
-    """Every enabled source, as an id -> Source dict. No terms check."""
+    """Every enabled source, as an id -> Source dict."""
 ```
 
 **`kind` values:** `"rss"`, `"federal_register"`, `"gdelt"`, `"ics"`, `"paid"`.
