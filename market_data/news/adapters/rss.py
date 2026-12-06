@@ -28,6 +28,11 @@ class FetchError(Exception):
 class FetchResponse:
     status: int
     body: bytes
+    # Provenance for archive.is fallback retrieval (see adapters/archiveis.py).
+    # "direct" for a direct fetch; "archiveis" when the body came from a snapshot.
+    via: str = "direct"
+    archive_url: str | None = None
+    archived_at: str | None = None
 
 
 @dataclass
@@ -121,6 +126,18 @@ def parse_feed(content: bytes) -> list[dict]:
     raise ValueError(f"unrecognized feed root <{kind}>")
 
 
+def parser_for(source):
+    """Body parser for a source's kind: RSS/Atom here, JSON APIs and calendars in adapters/api.py."""
+    kind = getattr(source, "kind", "rss")
+    if kind == "rss":
+        return parse_feed
+    from .api import PARSERS  # local import: api.py must not depend on fetching
+    try:
+        return PARSERS[kind]
+    except KeyError:
+        raise ValueError(f"no parser for source kind {kind!r}") from None
+
+
 # ── fetching ────────────────────────────────────────────────────────────────
 
 USER_AGENT = "OptionsView-NewsArchive/1.0 (+https://github.com/OwenTanzer/live-options-view)"
@@ -159,10 +176,20 @@ def fetch_source(source, fetch, clock, sleep=time.sleep,
                 result.observed_at = iso(clock())
                 result.bytes = len(resp.body)
                 try:
-                    result.entries = parse_feed(resp.body)
+                    result.entries = parser_for(source)(resp.body)
                 except ValueError as exc:
                     result.status, result.error = "parse_error", str(exc)[:300]
                     return result
+                if getattr(resp, "via", "direct") == "archiveis":
+                    # Provenance survives normalization into the observation.
+                    for entry in result.entries:
+                        cats = list(entry.get("categories") or [])
+                        cats.append("via:archiveis")
+                        if resp.archive_url:
+                            cats.append(f"archive_url:{resp.archive_url}")
+                        if resp.archived_at:
+                            cats.append(f"archived_at:{resp.archived_at}")
+                        entry["categories"] = cats
                 result.status, result.error = "ok", ""
                 return result
             result.status, result.error = "http_error", f"HTTP {resp.status}"

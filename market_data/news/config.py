@@ -1,11 +1,11 @@
 """Sources, topic streams and deterministic rules for the news archive.
 
 Feed URLs, relevance keywords, exclusions and category rules are copied
-verbatim from the pinned prototypes (see SOURCE_BASELINES). Only the four
-fixture-backed sources are enabled; every other source is configured but
-disabled until a release step enables it. Relevance and categories are
-versioned enrichment (classify.py), not collection filters: every entry of an
-enabled source is archived as an observation.
+verbatim from the pinned prototypes (see SOURCE_BASELINES). All 83 configured
+sources are enabled (MediaFlow enable-all, 2026-12-05); a run fetches every
+enabled source, with no clearance check. Relevance and
+categories are versioned enrichment (classify.py), not collection filters:
+every entry of an enabled source is archived as an observation.
 """
 
 from __future__ import annotations
@@ -188,8 +188,10 @@ AI_FEEDS = {
     "Reddit r/artificial": "https://www.reddit.com/r/artificial/.rss",
 }
 
-# The fixture-backed first slice. Everything else stays disabled.
-ENABLED_SOURCE_NAMES = frozenset({"OilPrice.com", "EIA Today in Energy", "TechCrunch", "Ars Technica"})
+# MediaFlow enable-all (2026-12-05): every configured source is enabled and
+# a run fetches every enabled source, with no clearance check. Derived from
+# the feed dicts so the set cannot drift.
+ENABLED_SOURCE_NAMES = frozenset(OIL_FEEDS) | frozenset(AI_FEEDS)
 
 
 def _build_sources() -> dict[str, Source]:
@@ -286,7 +288,9 @@ def rules_digest(streams: dict[str, Stream] = STREAMS) -> str:
 def config_digest(sources: dict[str, Source] = SOURCES, streams: dict[str, Stream] = STREAMS) -> str:
     return _digest({
         "schema": SCHEMA_VERSION, "adapter": ADAPTER_VERSION, "rules": rules_digest(streams),
-        "sources": {s.id: [s.name, s.url, list(s.streams), s.enabled] for s in sources.values()},
+        # kind joins the row only for non-RSS sources, so the pilot's digest is unchanged.
+        "sources": {s.id: [s.name, s.url, list(s.streams), s.enabled] + ([s.kind] if s.kind != "rss" else [])
+                    for s in sources.values()},
         "bounds": [REQUEST_TIMEOUT_S, MAX_RETRIES, list(RETRY_BACKOFF_S), MAX_CONCURRENT_SOURCES,
                    CYCLE_BUDGET_S, MAX_RESPONSE_BYTES, MAX_EXCERPT_CHARS],
     })

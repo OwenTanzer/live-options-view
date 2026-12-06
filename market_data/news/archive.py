@@ -673,7 +673,7 @@ def _object_meta(prefix: str, name: str, data: bytes, records: int) -> dict:
 
 
 def _draft(run_id, kind, started, finished, sources, counts, enrichment, observations, classifications, status,
-           source_scope=None):
+           source_scope=None, config_digest=None):
     date = started.strftime("%Y-%m-%d")
     prefix = run_prefix(date, run_id)
     blobs = {"observations": encode_jsonl_gz(observations), "classifications": encode_jsonl_gz(classifications)}
@@ -687,7 +687,7 @@ def _draft(run_id, kind, started, finished, sources, counts, enrichment, observa
         "git_revision": os.environ.get("NEWS_GIT_REVISION") or os.environ.get("RAILWAY_GIT_COMMIT_SHA") or None,
         "adapter_version": config.ADAPTER_VERSION,
         "rules_version": config.RULES_VERSION,
-        "config_digest": config.config_digest(),
+        "config_digest": config_digest or config.config_digest(),
         "rules_digest": config.rules_digest(),
         "source_baselines": config.SOURCE_BASELINES,
         "started_at": iso(started),
@@ -726,8 +726,14 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
                  sleep=time.sleep,
                  classifier=classify_rules, commit_clock=None, run_id=None, lease_holder=None,
                  break_stale_lease=False, budget_s=config.CYCLE_BUDGET_S, monotonic=time.monotonic,
-                 rebuild_index=True, fetch_pool=None, use_checkpoint=True) -> RunReport:
-    """One bounded collection cycle: recover, replay history, fetch, normalize, classify, spool, commit."""
+                 rebuild_index=True, fetch_pool=None, use_checkpoint=True, source_set=None) -> RunReport:
+    """One bounded collection cycle: recover, replay history, fetch, normalize, classify, spool, commit.
+
+    `source_set` (id -> config.Source) replaces config.SOURCES as the catalog,
+    e.g. the MediaFlow registry (registry.py); its streams are then the
+    registry's source types. The default keeps the pilot's catalog and digest.
+    """
+    catalog = config.SOURCES if source_set is None else source_set
     commit_clock = commit_clock or clock
     with WriterLease(store, clock, lease_holder, break_stale=break_stale_lease):
         cleared = [c for c in [_guard_frontier(store, spooled_prefixes(spool_root))] if c]
@@ -740,7 +746,11 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
 
         started = clock()
         run_id = run_id or new_run_id(started)
-        sources = config.enabled_sources(streams=streams, extra=tuple(extra_sources))
+        if source_set is None:
+            sources = config.enabled_sources(streams=streams, extra=tuple(extra_sources))
+        else:
+            wanted = set(streams) if streams is not None else {t for s in catalog.values() for t in s.streams}
+            sources = config.enabled_sources(catalog, streams=wanted, extra=tuple(extra_sources))
         if only_sources is not None:
             sources = [s for s in sources if s.id in set(only_sources)]
         # The full roster is recorded so that readers never infer coverage from
@@ -751,12 +761,12 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
             "extra_sources": sorted(extra_sources),
             "selected": [s.id for s in sources],
             "roster": [{"source_id": s.id, "streams": list(s.streams), "enabled": s.enabled or s.id in extra_sources}
-                       for s in config.SOURCES.values()],
+                       for s in catalog.values()],
         }
         pool = fetch_pool or default_pool()
         busy_at_start = pool.busy()
         results = fetch_all(sources, fetch, clock, sleep, budget_s=budget_s, monotonic=monotonic, pool=pool)
-        digest = config.config_digest()
+        digest = config.config_digest(catalog)
         observations, source_rows = [], []
         totals = {"entries": 0, "new_items": 0, "new_revisions": 0, "unchanged": 0, "failed_entries": 0}
         for src in sources:
@@ -785,8 +795,8 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
             for k in totals:
                 totals[k] += row[k]
             source_rows.append(row)
-        for src_id in sorted(set(config.SOURCES) - {s.id for s in sources}):
-            src = config.SOURCES[src_id]
+        for src_id in sorted(set(catalog) - {s.id for s in sources}):
+            src = catalog[src_id]
             if streams is None or set(streams).intersection(src.streams):
                 source_rows.append({"source_id": src_id, "name": src.name, "streams": list(src.streams),
                                     "status": "not_selected" if src.enabled else "disabled"})
@@ -802,7 +812,7 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
         totals["fetch_workers_busy_at_start"] = busy_at_start
         draft, blobs = _draft(run_id, "collect", started, finished, source_rows, totals,
                               _enrichment_summary(classifications, failed, error),
-                              observations, classifications, status, source_scope)
+                              observations, classifications, status, source_scope, config_digest=digest)
         cleared += [c for c in [_guard_frontier(store, [run_prefix(draft["observation_date"], run_id)])] if c]
         spool_run(spool_root, draft, blobs)
         manifest = commit_spooled(store, spool_root, run_id, commit_clock)
