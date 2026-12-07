@@ -19,6 +19,14 @@ def load_json(path):
 
 
 def verify(work):
+    readout = (ROOT / "readout.html").read_text(encoding="utf-8")
+    for expected in (
+        'href="https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm">FOMC statement</a>',
+        'href="https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a1.htm">Implementation note</a>',
+        "Full text is not automatically fetched.",
+    ):
+        if expected not in readout:
+            raise ValueError("Missing FOMC readout content: " + expected)
     for pattern in ("*.py", "*.json"):
         for path in ROOT.glob(pattern):
             shutil.copyfile(path, work / path.name)
