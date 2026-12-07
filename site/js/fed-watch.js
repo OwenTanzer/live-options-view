@@ -220,6 +220,7 @@
       });
       if (j.revision_note) add(rev, el(doc, 'p', 'fw-dim fw-small', j.revision_note));
     }
+    if (j.history_note) add(card, el(doc, 'p', 'fw-small', j.history_note));
     gaps(doc, card, j.gaps);
     links(doc, card, j.links);
   }
@@ -285,6 +286,7 @@
     var rel = add(card, el(doc, 'div', 'fw-meta fw-small'));
     f.releases.forEach(function (x) { var p = add(rel, el(doc, 'p')); add(p, el(doc, 'span', 'fw-dim', x.label + ' ')); add(p, el(doc, 'span', null, x.text)); });
     add(rel, el(doc, 'p', 'fw-dim', '“Not published” means the agency did not publish that figure in this release. It is never shown as 0 and never filled from coverage.'));
+    if (f.history_note) add(card, el(doc, 'p', 'fw-small', f.history_note));
     gaps(doc, card, f.gaps);
     links(doc, card, f.links);
   }
@@ -380,7 +382,7 @@
     var sum = add(det, el(doc, 'summary'));
     add(sum, el(doc, 'strong', null, 'Sources and coverage'));
     var parts = [sources.length + ' sources'];
-    ['sample', 'prototype', 'reusable', 'stale', 'not_connected'].forEach(function (k) {
+    ['verified', 'sample', 'prototype', 'reusable', 'stale', 'not_connected'].forEach(function (k) {
       if (counts[k]) parts.push(counts[k] + ' ' + STATES[k].replace(/^\S+ /, '').toLowerCase());
     });
     add(sum, el(doc, 'span', 'fw-dim fw-small', ' · ' + parts.join(' · ')));
@@ -402,7 +404,7 @@
     var f = add(parent, el(doc, 'div', 'fw-legend fw-small'));
     f.setAttribute('aria-label', 'Data states');
     add(f, el(doc, 'span', 'fw-dim', 'States:'));
-    ['verified', 'sample', 'scheduled', 'not_published', 'stale', 'not_connected'].forEach(function (s) { add(f, chip(doc, s)); });
+    ['verified', 'scheduled', 'not_published', 'not_connected'].forEach(function (s) { add(f, chip(doc, s)); });
     add(f, el(doc, 'span', 'fw-dim', 'Colour marks the topic; the word marks the state.'));
   }
 
@@ -428,12 +430,13 @@
     var hr = add(head, el(doc, 'div', 'fw-asof'));
     add(hr, el(doc, 'span', 'fw-mono fw-asofbox', 'As of ' + c.as_of));
     if (c.timezone_note) add(hr, el(doc, 'span', 'fw-dim fw-small', c.timezone_note));
-    if (c.mode === 'sample') {
+    {
       var b = add(shell, el(doc, 'p', 'fw-banner'));
       b.setAttribute('role', 'note');
-      add(b, el(doc, 'strong', null, 'SAMPLE '));
+      add(b, el(doc, 'strong', null, c.mode === 'sample' ? 'Sample · ' : 'Manually updated · '));
       add(b, el(doc, 'span', null, c.banner));
     }
+    if (root.FedWatchHistory) root.FedWatchHistory.mount(doc, shell);
     var next = add(shell, el(doc, 'div', 'fw-next'));
     next.setAttribute('aria-label', 'Next up');
     c.next.forEach(function (n) {
@@ -492,9 +495,11 @@
       if (win && win.scrollTo) win.scrollTo(0, 0);
     };
     api.closeScreen = function () {
+      var historyPanel = doc.getElementById('fw-history');
+      if (historyPanel) historyPanel.open = false;
       api.open = false; apply();
       if (win && win.scrollTo) win.scrollTo(0, api.savedScroll);
-      if (btn.focus) btn.focus();
+      if (btn.focus) btn.focus({ preventScroll: true });
     };
     api.sync = function (newsActive) { api.newsActive = !!newsActive; apply(); };
     btn.addEventListener('click', api.openScreen);

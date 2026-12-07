@@ -66,7 +66,7 @@ function rendered(content) {
 // --- content and validation --------------------------------------------------------------------
 test('the shipped hand-curated content validates', () => {
   assert.doesNotThrow(() => FedWatch.validate(clone(CONTENT)));
-  assert.equal(CONTENT.mode, 'sample');
+  assert.equal(CONTENT.mode, 'verified');
 });
 
 test('validation refuses a missing figure dressed as a number', () => {
@@ -105,7 +105,7 @@ test('jobs lead: payrolls, unemployment, reference period vs release time, revis
   const chart = jobs.byClass('fw-bars')[0];
   assert.equal(chart.getAttribute('role'), 'img');
   assert.ok(chart.getAttribute('aria-label').includes('Sep · revised +3k (was +60k)'), 'chart has a text equivalent');
-  assert.ok(text.includes('Unemployment history: '), 'gap is named');
+  assert.ok(text.includes('4.2% in September'));
 });
 
 test('inflation: monthly and annual on separate labelled scales; Not published is never 0', () => {
@@ -151,7 +151,7 @@ test('Fed context: dated prior range, pending meeting, grouped official document
   assert.ok(fed.textContent.includes('Set Wed Oct 28'));
   assert.ok(fed.byClass('fw-pending')[0].textContent.includes('decision pending'));
   const kinds = fed.byTag('dt').map(n => n.textContent);
-  assert.deepEqual(kinds, ['Statement', 'Implementation note', 'Projections (SEP)', 'Minutes', 'Press conference']);
+  assert.deepEqual(kinds, ['Statement', 'Implementation note', 'Projections (SEP)', 'Minutes', 'Press conference', 'Transcript', 'Standing strategy']);
   for (const a of fed.byTag('a')) assert.match(a.getAttribute('href'), /^https:\/\/www\.federalreserve\.gov\//);
 });
 
@@ -166,17 +166,17 @@ test('coverage groups stay distinct; reporting is attributed, OFAC is secondary,
   assert.equal(box.byClass('fw-big').filter(n => reporting.all().includes(n)).length, 0, 'no big number in coverage');
 });
 
-test('sample labelling, the six states, a stale and a disconnected source are all visible', () => {
+test('curation, release cutoff and actual coverage gaps are visible', () => {
   const { box, text } = rendered();
-  assert.ok(box.byClass('fw-banner')[0].textContent.startsWith('SAMPLE '));
-  for (const s of ['verified', 'sample', 'scheduled', 'not_published', 'stale', 'not_connected']) {
+  assert.ok(box.byClass('fw-banner')[0].textContent.startsWith('Manually updated'));
+  for (const s of ['verified', 'scheduled', 'not_published', 'not_connected']) {
     assert.ok(box.byClass('fw-s-' + s).length > 0, s);
   }
   const sources = box.byClass('fw-sources')[0];
   assert.equal(sources.tagName, 'DETAILS');
-  assert.ok(sources.textContent.includes('BLS Latest RSS'));
-  assert.ok(sources.byClass('fw-s-stale').length === 1);
-  assert.ok(text.includes('As of Sun Dec 7, 2026'));
+  assert.ok(sources.textContent.includes('FRED and FRASER'));
+  assert.ok(sources.byClass('fw-s-not_connected').length === 1);
+  assert.ok(text.includes('As of Dec 6, 2026'));
 });
 
 test('text is never markup and non-https links are withheld', () => {
@@ -278,4 +278,32 @@ test('site wiring: hashed scripts in order, markup in News, scoped CSS, tab-swit
   assert.ok(!/\.fw-/.test(html.replace(block[0], '')), 'no Fed Watch rules outside the block');
   const tabs = fs.readFileSync(path.join(SITE, 'js/tab-switching.js'), 'utf8');
   assert.ok(tabs.includes("FedWatch.instance.sync(tab === 'news')"));
+});
+
+
+test('the historical snapshot preserves official identities, receipts and the briefing values', () => {
+  const rows = JSON.parse(fs.readFileSync(path.join(SITE, 'data/fed-watch-history-20261206.json'), 'utf8'));
+  const byId = new Map(rows.map(row => [row.id, row]));
+  assert.equal(byId.size, 679);
+  assert.equal(rows.length, byId.size);
+  for (const row of rows) {
+    assert.match(row.source_sha256, /^[a-f0-9]{64}$/);
+    assert.ok(Date.parse(row.backfill_received_at));
+    assert.ok(FedWatch.safeUrl(row.source_url));
+    if (row.source === 'New York Fed') {
+      assert.ok(row.notice && row.affiliation_disclaimer && row.terms_url);
+      assert.equal(row.published_at, null);
+    }
+  }
+  const jobs = byId.get('BLS-jobs/2026-11/2026-12-04');
+  assert.equal(jobs.establishment.payroll_change_jobs, CONTENT.jobs.payrolls.value);
+  assert.equal(jobs.household.unemployment_rate_percent, CONTENT.jobs.unemployment.value);
+  const ids = ['BLS-CPI/2026-10/2026-11-10', 'BEA-PCE/2026-10/2026-11-25'];
+  const metrics = ids.flatMap(id => Object.values(byId.get(id).metrics));
+  CONTENT.inflation.rows.forEach((row, i) => {
+    assert.deepEqual(row.mm, metrics[i].month_over_month);
+    assert.deepEqual(row.yy, metrics[i].year_over_year);
+  });
+  const urls = new Set(rows.map(r => r.document_url).filter(Boolean));
+  for (const doc of CONTENT.fed.documents) assert.ok(urls.has(doc.url), doc.label);
 });

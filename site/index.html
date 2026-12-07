@@ -1088,7 +1088,7 @@
   #fed-watch .fw-links { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; }
   #fed-watch .fw-links a, #fed-watch .fw-items a, #fed-watch .fw-docs a { display: inline-block; padding: 0.2rem 0; }
   #fed-watch .fw-table-wrap { overflow-x: auto; max-width: 100%; }
-  #fed-watch .fw-table { border-collapse: collapse; width: 100%; font-size: 0.8rem; }
+  #fed-watch .fw-table { border-collapse: collapse; width: 100%; min-width: 0; font-size: 0.8rem; }
   #fed-watch .fw-table th, #fed-watch .fw-table td { text-align: left; padding: 0.4rem 0.5rem 0.4rem 0; border-bottom: 1px solid var(--border); vertical-align: middle; }
   #fed-watch .fw-table thead th { color: var(--fw-dim); font-weight: 600; font-size: 0.72rem; }
   #fed-watch .fw-table tbody th strong { color: var(--bright); }
@@ -1166,6 +1166,17 @@
     #fed-watch .fw-sources td { display: block; border: 0; padding: 0; }
     #fed-watch .fw-sources td:first-child { flex-basis: 100%; color: var(--bright); }
   }
+  #fed-watch .fw-history { overflow-wrap: anywhere; }
+  #fed-watch .fw-history[open] ~ * { display: none; }
+  #fed-watch .fw-history summary { cursor: pointer; padding: .55rem 0; color: var(--bright); }
+  #fed-watch .fw-history-controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+  #fed-watch .fw-history [hidden] { display: none; }
+  #fed-watch .fw-history label { display: grid; gap: .25rem; }
+  #fed-watch .fw-history button, #fed-watch .fw-history input, #fed-watch .fw-history select { min-height: 44px; font: inherit; color: var(--bright); background: var(--panel); border: 1px solid var(--border); border-radius: .35rem; padding: .35rem .65rem; }
+  #fed-watch .fw-history ol { padding-left: 2.2rem; }
+  #fed-watch .fw-history li { padding: .55rem 0; border-bottom: 1px solid var(--border); }
+  #fed-watch .fw-history dt, #fed-watch .fw-history li > span { color: var(--muted); font-size: .85rem; }
+  #fed-watch .fw-history dd { margin: 0 0 .5rem .6rem; }
   /* ── end fed watch ── */
 
   /* ── NASDAQ-100 stocks panel ─────────────────────────────────────────── */
@@ -2598,8 +2609,9 @@ let timerHandle = null;
 // Lives in js/fed-watch.js (with its hand-curated content in js/fed-watch-content.js),
 // loaded below, before tab switching, which shows its button with the News tab.
 </script>
-<script src="js/fed-watch-content.js?v=0041b427cc117e4e"></script>
-<script src="js/fed-watch.js?v=3e3880f7f8e59939"></script>
+<script src="js/fed-watch-history.js?v=f29d77ca1033d7b0"></script>
+<script src="js/fed-watch-content.js?v=70a415734f89a3cb"></script>
+<script src="js/fed-watch.js?v=759f401b78b05338"></script>
 <script>
 
 // ── tab switching ────────────────────────────────────────────────────────────
