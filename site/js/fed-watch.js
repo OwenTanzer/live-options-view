@@ -111,7 +111,10 @@
     var fed = c.fed; need(isObj(fed) && isObj(fed.range) && isObj(fed.next_meeting), 'fed.range and fed.next_meeting required');
     need(typeof fed.range.low === 'number' && typeof fed.range.high === 'number' && fed.range.low <= fed.range.high, 'fed.range low/high');
     state(fed.range.state, 'fed.range'); state(fed.next_meeting.state, 'fed.next_meeting');
-    checkArray(fed.documents, 'fed.documents').forEach(function (d, i) { need(isStr(d.kind) && isStr(d.label) && isStr(d.url), 'fed.documents[' + i + ']'); });
+    checkArray(fed.documents, 'fed.documents').forEach(function (d, i) {
+      need(isStr(d.kind) && isStr(d.label) && isStr(d.url), 'fed.documents[' + i + ']');
+      if (d.alternate !== undefined) need(isObj(d.alternate) && isStr(d.alternate.label) && isStr(d.alternate.url), 'fed.documents[' + i + '].alternate');
+    });
 
     checkArray(c.groups, 'groups').forEach(function (g, i) {
       need(isStr(g.name), 'groups[' + i + '].name');
@@ -340,6 +343,10 @@
       add(dl, el(doc, 'dt', 'fw-dim', d.kind));
       var dd = add(dl, el(doc, 'dd'));
       add(dd, link(doc, d.label, d.url));
+      if (d.alternate) {
+        add(dd, el(doc, 'span', 'fw-dim fw-small', ' · '));
+        add(dd, link(doc, d.alternate.label, d.alternate.url));
+      }
       if (d.note) add(dd, el(doc, 'span', 'fw-dim fw-small', ' · ' + d.note));
       if (d.next) add(dd, el(doc, 'span', 'fw-small fw-block fw-nextdoc', '◷ ' + d.next));
     });

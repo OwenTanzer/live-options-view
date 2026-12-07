@@ -80,15 +80,15 @@
 
     fed: {
       range: { low: 3.75, high: 4.0, set: 'Wed Oct 28', source: 'Board implementation directive', effective: 'Effective Oct 29 per the implementation note', state: 'verified', detail: 'Oct 28 directive' },
-      next_meeting: { title: 'Dec 8–9 meeting · decision pending', note: 'Projections (SEP) meeting. No December statement, note, projections or transcript exist at this as-of time.', state: 'pending' },
+      next_meeting: { title: 'Dec 8–9 meeting · decision pending', note: 'Projections (SEP) meeting. The December statement, implementation note, projections and transcript were not yet published at this briefing’s cutoff.', state: 'pending' },
       documents: [
         { kind: 'Statement', label: 'Oct 28 statement', note: 'October decision', url: 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm', next: 'Dec 9 · 11:00 a.m. PT · pending' },
         { kind: 'Implementation note', label: 'Oct 28 note', note: 'effective Oct 29', url: 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a1.htm', next: 'Dec 9 · pending' },
         { kind: 'Projections (SEP)', label: 'Sep 16 table', note: 'conditional projections, not a forecast', url: 'https://www.federalreserve.gov/monetarypolicy/fomcprojtabl20260916.htm', next: 'Dec 9 · pending' },
-        { kind: 'Minutes', label: 'Oct minutes (Nov 18)', note: 'Sep minutes revised Nov 3, same URL', url: 'https://www.federalreserve.gov/monetarypolicy/fomcminutes20261028.htm', next: 'Dec 30 · Dec meeting minutes' },
+        { kind: 'Minutes', label: 'Oct minutes (Nov 18, PDF)', note: 'Sep minutes revised Nov 3, same URL', url: 'https://www.federalreserve.gov/monetarypolicy/files/fomcminutes20261028.pdf', alternate: { label: 'HTML', url: 'https://www.federalreserve.gov/monetarypolicy/fomcminutes20261028.htm' }, next: 'Dec 30 · Dec meeting minutes' },
         { kind: 'Press conference', label: 'Oct 28 press conference', url: 'https://www.federalreserve.gov/monetarypolicy/fomcpresconf20261028.htm', next: 'Dec 9 · 11:30 a.m. PT · pending' },
         { kind: 'Transcript', label: 'Oct 28 press conference (PDF)', url: 'https://www.federalreserve.gov/mediacenter/files/FOMCpresconf20261028.pdf', note: 'Posting date unverified' },
-        { kind: 'Standing strategy', label: 'Longer-run goals and policy strategy', url: 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20260128b.htm', note: 'Jan 28 reaffirmation' }
+        { kind: 'Standing strategy', label: 'Longer-run goals and policy strategy (PDF)', url: 'https://www.federalreserve.gov/monetarypolicy/files/fomc_longerrungoals.pdf', alternate: { label: 'Announcement', url: 'https://www.federalreserve.gov/newsevents/pressreleases/monetary20260128b.htm' }, note: 'Reaffirmed Jan 27; announced Jan 28, 2026' }
       ],
       note: 'The Board publishes each document separately. The September table remains the latest projections in this briefing.'
     },

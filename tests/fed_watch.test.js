@@ -152,7 +152,14 @@ test('Fed context: dated prior range, pending meeting, grouped official document
   assert.ok(fed.byClass('fw-pending')[0].textContent.includes('decision pending'));
   const kinds = fed.byTag('dt').map(n => n.textContent);
   assert.deepEqual(kinds, ['Statement', 'Implementation note', 'Projections (SEP)', 'Minutes', 'Press conference', 'Transcript', 'Standing strategy']);
-  for (const a of fed.byTag('a')) assert.match(a.getAttribute('href'), /^https:\/\/www\.federalreserve\.gov\//);
+  const hrefs = fed.byTag('a').map(a => a.getAttribute('href'));
+  for (const href of hrefs) assert.match(href, /^https:\/\/www\.federalreserve\.gov\//);
+  assert.ok(hrefs.includes('https://www.federalreserve.gov/monetarypolicy/files/fomcminutes20261028.pdf'));
+  assert.ok(hrefs.includes('https://www.federalreserve.gov/monetarypolicy/fomcminutes20261028.htm'));
+  assert.ok(hrefs.includes('https://www.federalreserve.gov/monetarypolicy/files/fomc_longerrungoals.pdf'));
+  assert.ok(hrefs.includes('https://www.federalreserve.gov/newsevents/pressreleases/monetary20260128b.htm'));
+  assert.match(fed.textContent, /Reaffirmed Jan 27; announced Jan 28, 2026/);
+  assert.match(fed.byClass('fw-pending')[0].textContent, /not yet published at this briefing’s cutoff/);
 });
 
 test('coverage groups stay distinct; reporting is attributed, OFAC is secondary, empty groups say why', () => {
@@ -305,5 +312,5 @@ test('the historical snapshot preserves official identities, receipts and the br
     assert.deepEqual(row.yy, metrics[i].year_over_year);
   });
   const urls = new Set(rows.map(r => r.document_url).filter(Boolean));
-  for (const doc of CONTENT.fed.documents) assert.ok(urls.has(doc.url), doc.label);
+  for (const doc of CONTENT.fed.documents) assert.ok(urls.has(doc.url) || urls.has(doc.alternate?.url), doc.label);
 });
