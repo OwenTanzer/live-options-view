@@ -34,6 +34,14 @@ SOURCE_BASELINES = {
 REQUEST_TIMEOUT_S = 20
 MAX_RETRIES = 2
 RETRY_BACKOFF_S = (2.0, 4.0)
+# archive.is close-and-reopen retry (2026-12-07): each attempt is a fresh
+# browser; a challenge page counts as a failed attempt, not a snapshot. Five
+# attempts per cycle, then the next 15-minute cycle retries again — so an
+# article is retried until it lands, without one cycle hanging on it.
+# Proven 2026-12-07: a fresh attempt captured the Bloomberg Hochul article
+# (archive.li/pv8Pa) after earlier attempts drew image challenges.
+ARCHIVE_MAX_ATTEMPTS = 5
+ARCHIVE_RETRY_BACKOFF_S = (2.0, 4.0, 8.0, 16.0)
 MAX_CONCURRENT_SOURCES = 4
 CYCLE_BUDGET_S = 180
 INTERVAL_S = 900
@@ -292,7 +300,8 @@ def config_digest(sources: dict[str, Source] = SOURCES, streams: dict[str, Strea
         "sources": {s.id: [s.name, s.url, list(s.streams), s.enabled] + ([s.kind] if s.kind != "rss" else [])
                     for s in sources.values()},
         "bounds": [REQUEST_TIMEOUT_S, MAX_RETRIES, list(RETRY_BACKOFF_S), MAX_CONCURRENT_SOURCES,
-                   CYCLE_BUDGET_S, MAX_RESPONSE_BYTES, MAX_EXCERPT_CHARS],
+                   CYCLE_BUDGET_S, MAX_RESPONSE_BYTES, MAX_EXCERPT_CHARS,
+                   ARCHIVE_MAX_ATTEMPTS, list(ARCHIVE_RETRY_BACKOFF_S)],
     })
 
 

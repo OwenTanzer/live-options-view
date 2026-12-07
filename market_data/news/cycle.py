@@ -17,7 +17,7 @@ import time
 
 from . import archive, config, registry
 from .adapters import rss
-from .adapters.archiveis import ArchivedPage, fetch_archived
+from .adapters.archiveis import ArchivedPage, fetch_archived_with_retry
 from .adapters.rss import FetchError
 
 # 15-minute cadence. Defined for operators; NOT installed - this is build only.
@@ -37,7 +37,13 @@ def build_fetch(catalog: dict[str, registry.Source]):
         # else: duplicate URL - first registration wins, later ones ignored.
 
     def _archive_response(url: str) -> rss.FetchResponse:
-        page: ArchivedPage = fetch_archived(url)
+        # Close-and-reopen retry (2026-12-07): if archive.is shows a
+        # challenge page or has no snapshot yet, close the browser, reopen
+        # a fresh one, and try again — up to ARCHIVE_MAX_ATTEMPTS this
+        # cycle, then the next cycle retries again until the article lands.
+        # No image challenge is solved; each fresh attempt draws a new
+        # challenge, and some pass with the checkbox alone.
+        page: ArchivedPage = fetch_archived_with_retry(url)
         # FetchResponse gains via/archive_url/archived_at in the rss.py change
         # that lands with the archive.is helper; construct with those kwargs.
         return rss.FetchResponse(

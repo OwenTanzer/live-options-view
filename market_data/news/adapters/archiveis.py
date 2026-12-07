@@ -16,6 +16,16 @@ article: the flow is section/category link first, then the relevant articles
 picked from the returned listing on the Python side (adapters/paid.py), by
 relevance to the current MediaFlow focus (politics, QQQ, the stock market in
 general).
+
+Close-and-reopen retry (2026-12-07): archive.is gates fresh captures behind a
+reCAPTCHA check, and every fresh attempt draws a new challenge — sometimes an
+image challenge, sometimes just the checkbox. Proven 2026-12-07: a fresh
+headed-Chrome attempt captured the Bloomberg Hochul article in full
+(snapshot https://archive.li/pv8Pa, 7 Dec 2026 19:35:25 UTC). The pipeline
+does NOT solve image challenges; ``fetch_archived_with_retry`` treats a
+challenge page as a failed attempt, closes the browser, reopens a fresh one,
+and tries again — up to ``config.ARCHIVE_MAX_ATTEMPTS`` per cycle, and the
+next cycle retries again, so an article is retried until it lands.
 """
 
 from __future__ import annotations
@@ -24,6 +34,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,6 +48,40 @@ from .rss import USER_AGENT, FetchError
 ARCHIVE_BASE = "https://archive.is"
 
 _TS_RE = re.compile(r"(?<!\d)(\d{14})(?!\d)")
+_SHORT_ID_RE = re.compile(r"^https?://archive\.(?:is|ph|li|md|today)/[A-Za-z0-9]{4,10}/?$")
+
+
+def _is_challenge_page(html: str) -> bool:
+    """True when the body is archive.is's security-check page, not a snapshot."""
+    low = html.lower()
+    if "are you a robot" in low:
+        return True
+    if "recaptcha" in low and (
+        "one more step" in low
+        or "complete the security check" in low
+        or "verification challenge expired" in low
+    ):
+        return True
+    return False
+
+
+def _is_no_snapshot_page(html: str) -> bool:
+    """True when archive.is says it has no snapshot for the URL yet."""
+    return "No results" in html and "archive this url" in html.lower()
+
+
+def _looks_like_snapshot(page: "ArchivedPage") -> bool:
+    """A usable snapshot: a snapshot URL, real content, no challenge page."""
+    if _is_challenge_page(page.html) or _is_no_snapshot_page(page.html):
+        return False
+    if len(page.html) < 1_000:
+        return False
+    url = page.archive_url or ""
+    if _TS_RE.search(url):
+        return True
+    if _SHORT_ID_RE.match(url):
+        return True
+    return False
 
 
 @dataclass
@@ -135,6 +180,13 @@ def _browser_snapshot(url: str, timeout: float, wrapper=None) -> ArchivedPage:
     with open(raw_path, "rb") as fh:
         html = fh.read().decode("utf-8", errors="replace")
 
+    # A challenge page is a failed attempt, never a snapshot.
+    if _is_challenge_page(html):
+        kind = str(result.get("challenge") or "challenge")
+        raise FetchError(f"archive.is challenge: {kind}")
+    if _is_no_snapshot_page(html):
+        raise FetchError("archive.is has no snapshot for this url yet")
+
     return ArchivedPage(
         html=html,
         archive_url=str(result.get("archive_url") or ""),
@@ -144,11 +196,54 @@ def _browser_snapshot(url: str, timeout: float, wrapper=None) -> ArchivedPage:
 
 def fetch_archived(url: str, *, timeout: float = config.REQUEST_TIMEOUT_S,
                    wrapper=None) -> ArchivedPage:
-    """Fetch an archive.is snapshot for url; HTTP first, browser fallback second."""
+    """Fetch an archive.is snapshot for url; HTTP first, browser fallback second.
+
+    Single attempt only. Challenge pages and "no snapshot" pages raise
+    FetchError; see ``fetch_archived_with_retry`` for the close-and-reopen
+    loop the pipeline uses.
+    """
     try:
-        return _http_snapshot(url, timeout)
+        page = _http_snapshot(url, timeout)
     except FetchError as http_exc:
         try:
-            return _browser_snapshot(url, timeout, wrapper=wrapper)
+            page = _browser_snapshot(url, timeout, wrapper=wrapper)
         except FetchError:
             raise FetchError("archive.is unavailable via http and browser") from http_exc
+    if _is_challenge_page(page.html):
+        raise FetchError("archive.is challenge")
+    if _is_no_snapshot_page(page.html):
+        raise FetchError("archive.is has no snapshot for this url yet")
+    return page
+
+
+def fetch_archived_with_retry(url: str, *, timeout: float = config.REQUEST_TIMEOUT_S,
+                              wrapper=None, max_attempts: int | None = None,
+                              sleep=time.sleep) -> ArchivedPage:
+    """Fetch an archive.is snapshot, closing and reopening on every failure.
+
+    Each attempt is one ``fetch_archived`` call (HTTP, then a fresh browser
+    from the wrapper). A challenge page, a "no snapshot" page, or any fetch
+    error counts as a failed attempt: wait the next backoff and try again
+    with a new browser. Returns the first page that looks like a real
+    snapshot; after ``max_attempts`` (default ``config.ARCHIVE_MAX_ATTEMPTS``)
+    raises FetchError listing every attempt's outcome. The next cycle retries
+    again, so an article is retried until it lands. No image challenge is
+    ever solved.
+    """
+    attempts = config.ARCHIVE_MAX_ATTEMPTS if max_attempts is None else max_attempts
+    backoffs = config.ARCHIVE_RETRY_BACKOFF_S
+    outcomes: list[str] = []
+    for attempt in range(1, attempts + 1):
+        try:
+            page = fetch_archived(url, timeout=timeout, wrapper=wrapper)
+            if _looks_like_snapshot(page):
+                return page
+            outcomes.append(f"attempt {attempt}: not a snapshot")
+        except FetchError as exc:
+            outcomes.append(f"attempt {attempt}: {exc}")
+        if attempt < attempts:
+            sleep(backoffs[min(attempt - 1, len(backoffs) - 1)])
+    raise FetchError(
+        "archive.is gave no snapshot after "
+        f"{attempts} attempts: " + "; ".join(outcomes)
+    )

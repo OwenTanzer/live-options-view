@@ -172,6 +172,24 @@ The process is driven externally by a 15-minute timer when enabled; **no schedul
 
 **Retry.** No job-level retry. HTTP fetches use the RSS layer's built-in **2 retries with 2 s/4 s backoff** (20 s timeout). Anything still failing is recorded as `failed_entries`, the run becomes `partial`, and the entry is **re-attempted on the next 15-minute cycle** via identity state. Browser/archive.is failures fail their job and are retried next cycle.
 
+**archive.is close-and-reopen retry (2026-12-07).** archive.is gates fresh
+captures behind a reCAPTCHA check, and every fresh attempt draws a new
+challenge — sometimes an image challenge (e.g. "Select all squares with
+buses"), sometimes just the checkbox, which can pass with no image challenge
+at all. Proven 2026-12-07 on the laptop: a fresh headed-Chrome attempt
+captured the Bloomberg Hochul article in full (snapshot
+https://archive.li/pv8Pa, 7 Dec 2026 19:35:25 UTC) after earlier attempts on
+other articles drew image challenges that expired. The pipeline does NOT
+solve image challenges. Instead, `cycle.py` calls
+`archiveis.fetch_archived_with_retry`: a challenge page, a "No results" page,
+or any fetch error counts as a failed attempt — close the browser, reopen a
+fresh one, and try again, up to `config.ARCHIVE_MAX_ATTEMPTS` (5) per cycle
+with backoff (2, 4, 8, 16 s). A challenge page is never returned as a
+snapshot (`_is_challenge_page` / `_looks_like_snapshot`); the wrapper also
+reports the challenge kind and saves a screenshot of it, and submits the URL
+for a fresh capture when `newest/` has no snapshot yet. The next 15-minute
+cycle retries again, so an article is retried until it lands.
+
 **Concurrency.** HTTP work uses the **`FetchPool` of 4 workers / 180 s cycle budget**. Browser and archive.is work (paid sources, fallback retrieval) is **serial through one browser slot**, one `fetch_archived` at a time; the wrapper reuses a single browser and its in-process queue is ephemeral. Browser capacity errors (the pool throws at capacity) surface as failed jobs, retried next cycle.
 
 ## 8. Build-Only Status
