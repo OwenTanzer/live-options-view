@@ -23,6 +23,18 @@ def verify(work):
     for expected in (
         'href="https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm">FOMC statement</a>',
         'href="https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a1.htm">Implementation note</a>',
+        'href="https://www.federalreserve.gov/monetarypolicy/fomcpresconf20261028.htm"',
+        'href="https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"',
+        'href="https://www.federalreserve.gov/monetarypolicy/files/monetary20261028a1.pdf"',
+        'href="https://www.federalreserve.gov/mediacenter/files/FOMCpresconf20261028.pdf"',
+        'href="https://www.federalreserve.gov/monetarypolicy/files/fomcminutes20261028.pdf"',
+        'href="https://www.federalreserve.gov/monetarypolicy/fomcminutes20261028.htm"',
+        "Released November 18, 2026",
+        "September 15–16, 2026 projections",
+        'href="https://www.federalreserve.gov/monetarypolicy/files/fomcprojtabl20260916.pdf"',
+        "<h3>Standing policy</h3>",
+        'href="https://www.federalreserve.gov/monetarypolicy/files/fomc_longerrungoals.pdf"',
+        "Reaffirmed January 27, 2026",
         "Full text is not automatically fetched.",
     ):
         if expected not in readout:
