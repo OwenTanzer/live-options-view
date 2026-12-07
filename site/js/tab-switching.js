@@ -49,6 +49,8 @@ function showTab(tab) {
     newsLoaded = true;
     loadNewsPanel();
   }
+  // OA-253 I5: the Fed Watch button and screen (js/fed-watch.js) show only with the News tab.
+  if (typeof FedWatch !== 'undefined' && FedWatch.instance) FedWatch.instance.sync(tab === 'news');
   if (tab === 'crypto' && !cryptoLoaded) {
     cryptoLoaded = true;
     loadCryptoPanel();

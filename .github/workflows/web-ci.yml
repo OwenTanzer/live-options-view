@@ -160,6 +160,8 @@ jobs:
           node --test tests/one_clock_headlines.test.mjs
       - name: News history checkpoint and bounded run listing (MediaFlow)
         run: python -m unittest discover -s tests -p test_news_checkpoint.py -v
+      - name: Fed Watch screen, opened from News (OA-253 I5)
+        run: node --test tests/fed_watch.test.js
       - name: News panel dedicated origin and generation contract (MediaFlow)
         run: |
           node tests/news_panel_view.test.js
