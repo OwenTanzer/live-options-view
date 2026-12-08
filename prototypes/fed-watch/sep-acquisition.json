@@ -1,0 +1,10 @@
+[
+  {
+    "name": "sep-cpi",
+    "url": "https://www.bls.gov/news.release/archives/cpi_10142026.htm",
+    "status": 200,
+    "bytes": 1373551,
+    "sha256": "59b3b9a859f0788d4e1e43c2c3bf225aa5b686346f9123ec9ea697e1a460f034",
+    "seen_at": "2026-12-07T00:56:54.554788+00:00"
+  }
+]

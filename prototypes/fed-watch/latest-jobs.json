@@ -1,0 +1,28 @@
+{
+  "reporting_period": "2026-11",
+  "official_published_at": "2026-12-04T13:30:00.000000Z",
+  "publication_precision": "minute",
+  "source_url": "https://www.bls.gov/news.release/archives/empsit_12042026.htm",
+  "establishment": {
+    "survey": "CES",
+    "payroll_change_jobs": -6000,
+    "revisions": [
+      {
+        "period": "2026-09",
+        "previous_jobs": 60000,
+        "revised_jobs": 3000
+      },
+      {
+        "period": "2026-10",
+        "previous_jobs": 165000,
+        "revised_jobs": 144000
+      }
+    ]
+  },
+  "household": {
+    "survey": "CPS",
+    "unemployment_rate_percent": 4.0
+  },
+  "version_sha256": "d8afbf10f318a8cef9a048fa240ddf2006fbff2a2252d417041f027f474d8089",
+  "first_received_at": "2026-12-07T00:56:26.637167Z"
+}
