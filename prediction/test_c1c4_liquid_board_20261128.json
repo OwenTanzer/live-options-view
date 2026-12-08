@@ -1,0 +1,77 @@
+{
+ "variant": "c1c4-liquid-board",
+ "method": "step-1 C1+C4 with the board return recomputed from the 20 liquid coins only, gated by sign(OLS)==sign(boardR_liquid) AND presence>=0.9, scored on the same rows",
+ "presence_train": {
+  "AAVE": 0.8167,
+  "ADA": 0.9865,
+  "ASTER": 0.4102,
+  "AVAX": 0.9461,
+  "BCH": 0.888,
+  "BNB": 0.7737,
+  "BTC": 0.9999,
+  "CRO": 0.4504,
+  "DOGE": 0.9301,
+  "ENA": 0.9129,
+  "ETH": 0.9999,
+  "HBAR": 0.9372,
+  "HYPE": 0.938,
+  "LINK": 0.9683,
+  "LTC": 0.9998,
+  "NEAR": 0.992,
+  "ONDO": 0.9667,
+  "PEPE": 0.7108,
+  "QNT": 0.9247,
+  "SHIB": 0.4421,
+  "SOL": 0.9999,
+  "SUI": 0.9729,
+  "TAO": 0.9134,
+  "UNI": 0.9374,
+  "VVV": 0.7672,
+  "WLFI": 0.5053,
+  "XLM": 0.9779,
+  "XRP": 0.9999,
+  "ZEC": 0.9973
+ },
+ "tests": {
+  "FINAL_C1C4_all_board": {
+   "n": 10174,
+   "direction_pct": 54.77,
+   "cond_direction_pct": 56.85,
+   "mae_pp": 0.0823,
+   "mae_zero_pp": 0.0828,
+   "mae_vs_zero_pct": 0.55,
+   "mean_pred_pp": -0.0003,
+   "mean_actual_pp": 0.0022
+  },
+  "FINAL_C1C4_liquid_board": {
+   "n": 9915,
+   "direction_pct": 54.44,
+   "cond_direction_pct": 56.54,
+   "mae_pp": 0.083,
+   "mae_zero_pp": 0.0834,
+   "mae_vs_zero_pct": 0.45,
+   "mean_pred_pp": -0.0004,
+   "mean_actual_pp": 0.0018
+  },
+  "FINAL2_C1C4_all_board": {
+   "n": 17776,
+   "direction_pct": 51.88,
+   "cond_direction_pct": 54.01,
+   "mae_pp": 0.1011,
+   "mae_zero_pp": 0.1012,
+   "mae_vs_zero_pct": 0.14,
+   "mean_pred_pp": -0.0012,
+   "mean_actual_pp": -0.0003
+  },
+  "FINAL2_C1C4_liquid_board": {
+   "n": 17152,
+   "direction_pct": 51.17,
+   "cond_direction_pct": 53.21,
+   "mae_pp": 0.1019,
+   "mae_zero_pp": 0.102,
+   "mae_vs_zero_pct": 0.09,
+   "mean_pred_pp": -0.0013,
+   "mean_actual_pp": 0.0001
+  }
+ }
+}

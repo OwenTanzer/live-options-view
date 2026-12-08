@@ -1,0 +1,97 @@
+{
+ "variant": "c1c4-board-move-0.05",
+ "method": "step-1 C1+C4 with |boardR| >= 0.05pp (a clearly-moving board) added to the verified sign-agreement + presence>=0.9 gate, scored on the same rows",
+ "presence_train": {
+  "AAVE": 0.8167,
+  "ADA": 0.9865,
+  "ASTER": 0.4102,
+  "AVAX": 0.9461,
+  "BCH": 0.888,
+  "BNB": 0.7737,
+  "BTC": 0.9999,
+  "CRO": 0.4504,
+  "DOGE": 0.9301,
+  "ENA": 0.9129,
+  "ETH": 0.9999,
+  "HBAR": 0.9372,
+  "HYPE": 0.938,
+  "LINK": 0.9683,
+  "LTC": 0.9998,
+  "NEAR": 0.992,
+  "ONDO": 0.9667,
+  "PEPE": 0.7108,
+  "QNT": 0.9247,
+  "SHIB": 0.4421,
+  "SOL": 0.9999,
+  "SUI": 0.9729,
+  "TAO": 0.9134,
+  "UNI": 0.9374,
+  "VVV": 0.7672,
+  "WLFI": 0.5053,
+  "XLM": 0.9779,
+  "XRP": 0.9999,
+  "ZEC": 0.9973
+ },
+ "tests": {
+  "FINAL_C1C4_0.9": {
+   "n": 10174,
+   "direction_pct": 54.77,
+   "cond_direction_pct": 56.85,
+   "mae_pp": 0.0823,
+   "mae_zero_pp": 0.0828,
+   "mae_vs_zero_pct": 0.55,
+   "mean_pred_pp": -0.0003,
+   "mean_actual_pp": 0.0022
+  },
+  "FINAL_C1C4_board_0.05": {
+   "n": 5488,
+   "direction_pct": 52.82,
+   "cond_direction_pct": 54.67,
+   "mae_pp": 0.0926,
+   "mae_zero_pp": 0.0923,
+   "mae_vs_zero_pct": -0.32,
+   "mean_pred_pp": -0.0019,
+   "mean_actual_pp": 0.0045
+  },
+  "FINAL_C1C4_board_0.1": {
+   "n": 2615,
+   "direction_pct": 51.93,
+   "cond_direction_pct": 53.65,
+   "mae_pp": 0.1078,
+   "mae_zero_pp": 0.107,
+   "mae_vs_zero_pct": -0.76,
+   "mean_pred_pp": -0.0021,
+   "mean_actual_pp": 0.0088
+  },
+  "FINAL2_C1C4_0.9": {
+   "n": 17776,
+   "direction_pct": 51.88,
+   "cond_direction_pct": 54.01,
+   "mae_pp": 0.1011,
+   "mae_zero_pp": 0.1012,
+   "mae_vs_zero_pct": 0.14,
+   "mean_pred_pp": -0.0012,
+   "mean_actual_pp": -0.0003
+  },
+  "FINAL2_C1C4_board_0.05": {
+   "n": 10942,
+   "direction_pct": 51.51,
+   "cond_direction_pct": 53.43,
+   "mae_pp": 0.1047,
+   "mae_zero_pp": 0.1048,
+   "mae_vs_zero_pct": 0.14,
+   "mean_pred_pp": -0.0027,
+   "mean_actual_pp": -0.002
+  },
+  "FINAL2_C1C4_board_0.1": {
+   "n": 6098,
+   "direction_pct": 51.25,
+   "cond_direction_pct": 52.89,
+   "mae_pp": 0.1146,
+   "mae_zero_pp": 0.1147,
+   "mae_vs_zero_pct": 0.03,
+   "mean_pred_pp": -0.0038,
+   "mean_actual_pp": -0.0144
+  }
+ }
+}

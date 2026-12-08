@@ -1,0 +1,10 @@
+{
+ "cycle": 1,
+ "ran_at_utc": "2026-11-29T01:38:14Z",
+ "variant_id": "A-derived-5m-calib",
+ "script": "test_derived5m_calib.py",
+ "exit": 0,
+ "stdout": "H=5m SIGNOLS: slope b=0.0355206684723788 | FINAL2 raw dir 49.82% MAE 0.334 vs zero 0.2058 | calibrated dir 49.82% MAE 0.2059 vs zero 0.2058\nH=5m OLS: slope b=0.20017964233468433 | FINAL2 raw dir 49.63% MAE 0.2095 vs zero 0.2058 | calibrated dir 49.63% MAE 0.2059 vs zero 0.2058\nwrote /home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_derived5m_calib_20261128.json\n",
+ "result_file": "test_derived5m_calib_20261128.json",
+ "note": null
+}

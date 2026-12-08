@@ -1,0 +1,74 @@
+{
+ "workload": "60 bars x 120 steps + 60 bars x 240 steps, 29 coins",
+ "bars": "2026-11-28T18:24:00Z..2026-11-28T19:23:00Z",
+ "generated_at_utc": "2026-11-28T19:39:25.195533+00:00",
+ "naive": {
+  "per_invocation_120s": 11.7,
+  "per_invocation_240s": 8.7,
+  "warm_extrapolated_total_s": 1225.0,
+  "note": "extrapolated: measured per-invocation means x60 each; each invocation pays cache load + tail features",
+  "live_single_120s": 11.1,
+  "live_extrapolated_total_s": 1331.0
+ },
+ "batched_warm": {
+  "total_s": 12.0,
+  "timings": {
+   "cache_load_s": 0.18,
+   "tail_features_s": 9.67,
+   "chain_steps_s": 0.93
+  },
+  "file": "/home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/batch_20261128-1824_20261128-1923_240step.json"
+ },
+ "batched_warm_120": {
+  "total_s": 11.9
+ },
+ "verification_batched_vs_single": [
+  {
+   "prefix120_batch240_vs_batch120_signols": 0.0,
+   "prefix120_batch240_vs_batch120_ols": 0.0
+  },
+  {
+   "bar_index": 0,
+   "bar_utc": "2026-11-28T18:24:00Z",
+   "d240_signols": 0.0,
+   "d240_ols": 0.0
+  },
+  {
+   "bar_index": 29,
+   "bar_utc": "2026-11-28T18:53:00Z",
+   "d240_signols": 0.0,
+   "d240_ols": 0.0
+  },
+  {
+   "bar_index": 59,
+   "bar_utc": "2026-11-28T19:23:00Z",
+   "d240_signols": 0.0,
+   "d240_ols": 0.0
+  },
+  {
+   "bar_1916_vs_saved_1316_forecast": {
+    "d120_signols_pp": 0.5044,
+    "d120_ols_pp": 0.10490000000000001,
+    "note": "live cache drifted since 13:16 (API rewrites, replica noise); exactness is proven by check 4 on frozen inputs"
+   }
+  }
+ ],
+ "batched_shared_fetch": {
+  "total_s": 11.9,
+  "timings": {
+   "cache_load_s": 0.12,
+   "api_shared_fetch_s": 2.76,
+   "api_bars_merged": 1587,
+   "api_rows_rewritten": 0,
+   "cache_save_s": 0.21,
+   "tail_features_s": 7.07,
+   "chain_steps_s": 0.7
+  },
+  "note": "scratch cache rolled back 60 min; one parallel fetch_window + merge + rewrite, amortised over all 60 chains"
+ },
+ "speedup_warm_x": 101.9,
+ "budget_30s": {
+  "warm_pass": true,
+  "shared_fetch_pass": true
+ }
+}

@@ -1,0 +1,10 @@
+{
+ "cycle": 13,
+ "ran_at_utc": "2026-11-29T13:04:42Z",
+ "variant_id": "R-c1c4-presence-0.95",
+ "script": "test_c1c4_presence095.py",
+ "exit": 0,
+ "stdout": "FINAL presence>=0.9: n=10174 dir 54.77% MAE 0.0823 vs zero 0.0828 (+0.6%)\nFINAL presence>=0.95: n=6861 dir 55.69% MAE 0.076 vs zero 0.0765 (+0.7%)\nFINAL2 presence>=0.9: n=17776 dir 51.88% MAE 0.1011 vs zero 0.1012 (+0.1%)\nFINAL2 presence>=0.95: n=11461 dir 52.68% MAE 0.0962 vs zero 0.0964 (+0.2%)\nwrote /home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_c1c4_presence095_20261128.json\n",
+ "result_file": "test_c1c4_presence095_20261128.json",
+ "note": null
+}
