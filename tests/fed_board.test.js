@@ -2,8 +2,8 @@
 // site/js/fed-board-content.js inside the Fed Watch screen. A minimal fake DOM records what
 // the board builds; its innerHTML setter throws, so any markup-injection path fails the test.
 // Covers: the content validates (12 voters: 7 governors, 5 presidents); twelve portrait tiles
-// render on the two-axis map; clicking a tile opens the detail view with contradictions and
-// forces; opening another tile replaces it, and Close/Escape/toggle return focus to the tile;
+// render around a neutral circle; the selected voter is centered, the profile shows contradictions and
+// forces; opening another tile replaces it, and Close/Escape/toggle return focus to the profile button;
 // presidents show Bank and appointment, never a nominator or confirmation; invalid board
 // content leaves Fed Watch usable; and the site wiring (?v= hashes, script order, scoped CSS,
 // no new tab).
@@ -83,7 +83,7 @@ function renderBoardOnly(content) {
   return { doc, parent };
 }
 function tileByName(board, name) {
-  return board.withClass('fw-board-tile').find(t => t.withTag('strong')[0].textContent === name);
+  return board.withClass('fw-board-tile').find(t => t.getAttribute('aria-label') === name);
 }
 
 // --- content and validation --------------------------------------------------------------------
@@ -130,49 +130,56 @@ test('validation refuses bad board content', () => {
 });
 
 // --- rendering: the board ----------------------------------------------------------------------
-test('twelve portrait tiles render on the map, positioned and coloured by kind/nominator', () => {
+test('all 12 portrait buttons are equally spaced with a role-only legend and local images', () => {
   const { box, state } = renderScreen();
   assert.equal(state, 'ready');
-  assert.equal(box.getAttribute('data-state'), 'ready');
   const board = box.withClass('fw-board')[0];
-  assert.ok(board, 'board section inside the screen');
-  assert.equal(board.getAttribute('id'), 'fw-board');
   const tiles = board.withClass('fw-board-tile');
   assert.equal(tiles.length, 12);
-  const names = tiles.map(t => t.withTag('strong')[0].textContent);
-  for (const n of ['Kevin Warsh', 'Philip N. Jefferson', 'Michelle W. Bowman', 'Michael S. Barr', 'Lisa D. Cook', 'Jerome H. Powell', 'Christopher J. Waller', 'John C. Williams', 'Beth M. Hammack', 'Neel Kashkari', 'Lorie K. Logan', 'Anna Paulson']) {
-    assert.ok(names.includes(n), n);
-  }
-  const monos = tiles.map(t => t.withClass('fw-board-mono')[0].textContent).sort();
-  assert.deepEqual(monos, ['ALP', 'BMH', 'CW', 'JCW', 'JP', 'KW', 'LC', 'LKL', 'MB', 'MS', 'NK', 'PJ']);
-  const nom = tiles.map(t => t.className.split(/\s+/).find(c => c.startsWith('fw-board-nom-') || c === 'fw-board-pres'));
-  assert.equal(nom.filter(c => c === 'fw-board-nom-trump').length, 3, 'Trump 3');
-  assert.equal(nom.filter(c => c === 'fw-board-nom-biden').length, 3, 'Biden 3');
-  assert.equal(nom.filter(c => c === 'fw-board-nom-obama').length, 1, 'Obama 1');
-  assert.equal(nom.filter(c => c === 'fw-board-pres').length, 5, 'presidents 5');
-  for (const g of BOARD.voters) {
-    const tile = tileByName(board, g.name);
-    assert.equal(tile.style.left, g.x + '%', g.id + ' x');
-    assert.equal(tile.style.top, g.y + '%', g.id + ' y');
-    assert.equal(tile.getAttribute('aria-expanded'), 'false');
-    assert.equal(tile.getAttribute('aria-controls'), 'fw-board-detail');
-  }
-  assert.ok(board.textContent.includes('Frozen'));
-  assert.ok(board.textContent.includes('Profiles frozen before the Dec 8–9, 2026 FOMC meeting'));
-  assert.ok(board.textContent.includes('All twelve FOMC voters'));
-  assert.ok(board.textContent.includes('teal for regional presidents'));
-  assert.ok(board.textContent.includes('Trump-aligned'));
-  assert.ok(board.textContent.includes('Independence-defending'));
+  assert.equal(tiles.filter(t => t.className.includes('fw-board-gov')).length, 7);
+  assert.equal(tiles.filter(t => t.className.includes('fw-board-pres')).length, 5);
+  const last = new Set();
+  tiles.forEach((tile, i) => {
+    const g = BOARD.voters[i];
+    assert.equal(tile.getAttribute('aria-label'), g.name);
+    assert.equal(tile.getAttribute('aria-pressed'), String(i === 0));
+    const x = parseFloat(tile.style.left) - 50;
+    const y = parseFloat(tile.style.top) - 50;
+    assert.ok(Math.abs(Math.hypot(x, y) - 40.5) < .002);
+    assert.ok(Math.abs(x - 40.5 * Math.sin(i * Math.PI / 6)) < .002);
+    assert.ok(Math.abs(y + 40.5 * Math.cos(i * Math.PI / 6)) < .002);
+    const image = tile.withTag('img')[0];
+    const src = image.getAttribute('src');
+    assert.equal(src, '/img/fed-watch/' + g.id + '.jpg');
+    assert.equal(image.getAttribute('alt'), '');
+    const bytes = fs.readFileSync(path.join(SITE, src));
+    assert.equal(bytes.readUInt16BE(0), 0xffd8);
+    last.add(src);
+  });
+  assert.equal(last.size, 12);
+  const firstPhoto = tiles[0].withTag('img')[0];
+  firstPhoto.fire('error');
+  assert.equal(firstPhoto.hidden, true);
+  assert.equal(tiles[0].withClass('fw-board-mono')[0].textContent, BOARD.voters[0].initials);
+  assert.ok(board.textContent.includes('7 Board governors'));
+  assert.ok(board.textContent.includes('5 Reserve Bank presidents'));
+  assert.ok(board.textContent.includes('Seat order does not show a policy stance.'));
+  assert.ok(!board.textContent.includes('Trump-aligned'));
+  assert.equal(board.withClass('fw-board-name')[0].textContent, 'Kevin Warsh');
 });
+function showProfile(board, who) {
+  tileByName(board, who).click();
+  board.withClass('fw-board-profile')[0].click();
+}
 
 test('clicking a governor tile opens the detail view with contradictions, forces and links', () => {
   const { doc, box } = renderScreen();
   const board = box.withClass('fw-board')[0];
   const warsh = tileByName(board, 'Kevin Warsh');
-  warsh.click();
+  showProfile(board, 'Kevin Warsh');
   const detail = box.withClass('fw-board-detail')[0];
   assert.equal(detail.hidden, false);
-  assert.equal(warsh.getAttribute('aria-expanded'), 'true');
+  assert.equal(warsh.getAttribute('aria-pressed'), 'true');
   assert.equal(doc.activeElement && doc.activeElement.getAttribute('id'), 'fw-board-detail-title', 'focus moves to the detail heading');
   assert.ok(detail.textContent.includes('Kevin Warsh — Chair'));
   assert.ok(detail.textContent.includes('Board term ends 31 Jan 2040'));
@@ -198,10 +205,10 @@ test('clicking a president tile shows Bank and appointment, never a nominator or
   const { doc, box } = renderScreen();
   const board = box.withClass('fw-board')[0];
   const hammack = tileByName(board, 'Beth M. Hammack');
-  hammack.click();
+  showProfile(board, 'Beth M. Hammack');
   const detail = box.withClass('fw-board-detail')[0];
   assert.equal(detail.hidden, false);
-  assert.equal(hammack.getAttribute('aria-expanded'), 'true');
+  assert.equal(hammack.getAttribute('aria-pressed'), 'true');
   assert.equal(doc.activeElement && doc.activeElement.getAttribute('id'), 'fw-board-detail-title', 'focus moves to the detail heading');
   assert.ok(detail.textContent.includes('Beth M. Hammack — President, Cleveland Fed'));
   assert.ok(detail.textContent.includes('Federal Reserve Bank of Cleveland'));
@@ -223,34 +230,35 @@ test('clicking a president tile shows Bank and appointment, never a nominator or
   for (const a of detail.withTag('a')) assert.equal(a.getAttribute('rel'), 'noopener noreferrer');
 });
 
-test('opening another tile replaces the detail; Close, Escape and toggle return focus', () => {
+test('portrait and list selection stay in sync; Close and Escape restore focus', () => {
   const { doc, box } = renderScreen();
   const board = box.withClass('fw-board')[0];
   const warsh = tileByName(board, 'Kevin Warsh');
   const cook = tileByName(board, 'Lisa D. Cook');
-  const detail = box.withClass('fw-board-detail')[0];
-  warsh.click();
+  const profile = board.withClass('fw-board-profile')[0];
+  const detail = board.withClass('fw-board-detail')[0];
+  profile.click();
   assert.equal(detail.withTag('h3')[0].textContent, 'Kevin Warsh — Chair');
   cook.click();
-  assert.equal(detail.withTag('h3')[0].textContent, 'Lisa D. Cook — Governor');
-  assert.ok(detail.textContent.includes('Most embattled, most central'));
-  assert.ok(detail.textContent.includes('Trump v. Cook continues'));
-  assert.equal(warsh.getAttribute('aria-expanded'), 'false');
-  assert.equal(cook.getAttribute('aria-expanded'), 'true');
-  assert.equal(box.withClass('fw-board-detail').length, 1, 'one detail at a time');
+  assert.equal(detail.hidden, true);
+  assert.equal(board.withClass('fw-board-name')[0].textContent, 'Lisa D. Cook');
+  assert.equal(warsh.getAttribute('aria-pressed'), 'false');
+  assert.equal(cook.getAttribute('aria-pressed'), 'true');
+  const picks = board.withClass('fw-board-roster')[0].withTag('button');
+  assert.equal(picks.length, 12);
+  assert.equal(picks.find(b => b.textContent === 'Lisa D. Cook').getAttribute('aria-pressed'), 'true');
+  const paulson = picks.find(b => b.textContent === 'Anna Paulson');
+  paulson.click();
+  assert.equal(paulson.getAttribute('aria-pressed'), 'true');
+  assert.match(detail.withTag('h3')[0].textContent, /^Anna Paulson/);
+  assert.equal(profile.getAttribute('aria-expanded'), 'true');
   detail.withClass('fw-board-close')[0].click();
   assert.equal(detail.hidden, true);
-  assert.equal(doc.activeElement, cook, 'Close returns focus to the tile');
-  cook.click();
-  assert.equal(detail.hidden, false);
+  assert.equal(doc.activeElement, profile);
+  profile.click();
   detail.fire('keydown', { key: 'Escape' });
   assert.equal(detail.hidden, true);
-  assert.equal(doc.activeElement, cook, 'Escape returns focus to the tile');
-  cook.click();
-  assert.equal(detail.hidden, false);
-  cook.click();
-  assert.equal(detail.hidden, true, 'clicking the open tile closes it');
-  assert.equal(cook.getAttribute('aria-expanded'), 'false');
+  assert.equal(doc.activeElement, profile);
 });
 
 test('text is never markup and non-https links are withheld', () => {
@@ -260,8 +268,8 @@ test('text is never markup and non-https links are withheld', () => {
   c.voters[0].links[1].url = 'http://example.com/plain-http';
   const { parent } = renderBoardOnly(c);
   const board = parent.withClass('fw-board')[0];
+  showProfile(board, 'Kevin Warsh');
   assert.ok(board.textContent.includes('<img src=x onerror=alert(1)>'), 'rendered as text');
-  tileByName(board, 'Kevin Warsh').click();
   const detail = parent.withClass('fw-board-detail')[0];
   const hrefs = detail.withTag('a').map(a => a.getAttribute('href'));
   assert.ok(!hrefs.some(h => /^(javascript|http):/i.test(h) || h.includes('@')), hrefs.join(' '));
@@ -320,7 +328,7 @@ test('site wiring: hashed board scripts in order, scoped board CSS, no new tab',
   assert.ok(block[0].includes('#fed-watch .fw-board-detail[hidden]'), 'detail hidden rule in the block');
   assert.ok(block[0].includes('#fed-watch .fw-board-pres'), 'president tile rule in the block');
   const css = block[0].replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{/g, '');
-  const selectors = css.split('}').map(x => x.split('{')[0].trim()).filter(Boolean).flatMap(x => x.split(','));
+  const selectors = css.split('}').map(x => x.split('{')[0].trim()).filter(Boolean).flatMap(x => x.replace(/:is\([^)]*\)/g, '').split(','));
   for (const sel of selectors.filter(s => s.includes('fw-board'))) {
     assert.ok(sel.trim().startsWith('#fed-watch'), 'unscoped board selector: ' + sel.trim());
   }

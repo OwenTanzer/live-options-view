@@ -1,6 +1,6 @@
 // Personality board (OA-253 follow-up): all twelve FOMC voters — seven governors and five
-// regional Bank presidents — as a portrait map inside the Fed Watch screen. Tiles are <button>s
-// (monogram, name, role, lean); clicking one opens a detail panel below the map with the
+// regional Bank presidents — around a neutral circular table. Selecting a portrait updates
+// the center; the profile button opens an accessible detail panel below the table with the
 // contradictions and forces from the profiles. Mounted by js/fed-watch.js render(), right after
 // the history panel. Text goes through textContent only; links are https only and re-checked
 // with new URL(). If the content is missing or invalid, the board renders nothing and Fed Watch
@@ -12,6 +12,7 @@
   var SCHEMA = 'fed-board-content/v1';
   var URL_MAX = 2048;
   var BAD_URL_CHARS = /[\s\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/;
+  var PORTRAITS = ['warsh', 'jefferson', 'bowman', 'barr', 'cook', 'powell', 'waller', 'williams', 'hammack', 'kashkari', 'logan', 'paulson'];
   var NOMINATORS = { Trump: 'trump', Biden: 'biden', Obama: 'obama' };
 
   function safeUrl(value) {
@@ -116,7 +117,7 @@
     sec.setAttribute('aria-labelledby', 'fw-h-board');
 
     var head = add(sec, el(doc, 'div', 'fw-cardhead'));
-    var h = add(head, el(doc, 'h2', null, 'The FOMC — all twelve voters'));
+    var h = add(head, el(doc, 'h2', null, 'The voting table'));
     h.setAttribute('id', 'fw-h-board');
     add(head, el(doc, 'span', 'fw-dim fw-small', 'As of ' + c.as_of));
 
@@ -125,21 +126,32 @@
     add(b, el(doc, 'strong', null, 'Frozen · '));
     add(b, el(doc, 'span', null, c.banner));
 
-    add(sec, el(doc, 'p', 'fw-small', c.frame));
-
-    var xl = add(sec, el(doc, 'div', 'fw-board-axes fw-small'));
-    add(xl, el(doc, 'span', 'fw-dim', '← ' + c.axes.x_left));
-    add(xl, el(doc, 'span', 'fw-dim', c.axes.x));
-    add(xl, el(doc, 'span', 'fw-dim', c.axes.x_right + ' →'));
-
+    add(sec, el(doc, 'p', 'fw-small', 'All twelve FOMC voters · December 8–9, 2026 meeting'));
     var map = add(sec, el(doc, 'div', 'fw-board-map'));
     map.setAttribute('role', 'group');
-    map.setAttribute('aria-label', c.axes.x + ' (left to right) and ' + c.axes.y + ' (top to bottom)');
+    map.setAttribute('aria-label', 'Twelve FOMC voting seats');
 
-    var yl = add(sec, el(doc, 'p', 'fw-small'));
-    add(yl, el(doc, 'span', 'fw-dim', 'Vertical: ' + c.axes.y + ' — ' + c.axes.y_top + ' at the top, ' + c.axes.y_bottom + ' at the bottom.'));
-    var lg = add(sec, el(doc, 'p', 'fw-small'));
-    add(lg, el(doc, 'span', 'fw-dim', c.legend));
+    var center = el(doc, 'div', 'fw-board-center');
+    var summary = add(center, el(doc, 'div', 'fw-board-selection'));
+    summary.setAttribute('aria-live', 'polite');
+    summary.setAttribute('aria-atomic', 'true');
+    var kind = add(summary, el(doc, 'p', 'fw-board-kind'));
+    var name = add(summary, el(doc, 'h3', 'fw-board-name'));
+    var role = add(summary, el(doc, 'p', 'fw-board-selected-role'));
+    var profile = add(center, el(doc, 'button', 'fw-board-profile', 'Open profile'));
+    profile.setAttribute('type', 'button');
+    profile.setAttribute('aria-controls', 'fw-board-detail');
+    profile.setAttribute('aria-expanded', 'false');
+
+    var lg = add(sec, el(doc, 'div', 'fw-board-legend fw-small'));
+    add(lg, el(doc, 'span', 'fw-board-key', '7 Board governors'));
+    add(lg, el(doc, 'span', 'fw-board-key fw-board-pres', '5 Reserve Bank presidents'));
+    add(lg, link(doc, 'Official voting roster ↗', 'https://www.federalreserve.gov/monetarypolicy/fomc.htm'));
+    add(sec, el(doc, 'p', 'fw-dim fw-small', 'Seat order does not show a policy stance.'));
+
+    var browse = add(sec, el(doc, 'details', 'fw-board-browse'));
+    add(browse, el(doc, 'summary', null, 'Browse voters by name'));
+    var list = add(browse, el(doc, 'ul', 'fw-board-roster'));
 
     var detail = add(sec, el(doc, 'div', 'fw-board-detail'));
     detail.setAttribute('id', 'fw-board-detail');
@@ -147,19 +159,32 @@
     detail.setAttribute('aria-labelledby', 'fw-board-detail-title');
     detail.hidden = true;
 
-    var tiles = {};
-    var current = null;
+    var tiles = Object.create(null);
+    var picks = Object.create(null);
+    var selected;
 
-    function closeDetail(tile) {
+    function closeDetail(restoreFocus) {
       detail.hidden = true;
       clear(detail);
-      if (tile) tile.setAttribute('aria-expanded', 'false');
-      current = null;
-      if (tile && tile.focus) tile.focus({ preventScroll: true });
+      profile.setAttribute('aria-expanded', 'false');
+      if (restoreFocus && profile.focus) profile.focus({ preventScroll: true });
     }
 
-    function openDetail(g, tile) {
-      c.voters.forEach(function (other) { tiles[other.id].setAttribute('aria-expanded', 'false'); });
+    function select(g) {
+      if (selected && selected.id !== g.id && !detail.hidden) closeDetail(false);
+      selected = g;
+      kind.textContent = g.kind === 'governor' ? 'Board of Governors' : 'Regional Reserve Bank';
+      name.textContent = g.name;
+      role.textContent = g.role + ' · 2026 voter';
+      profile.setAttribute('aria-label', 'Open profile: ' + g.name);
+      c.voters.forEach(function (other) {
+        var pressed = String(other.id === g.id);
+        tiles[other.id].setAttribute('aria-pressed', pressed);
+        picks[other.id].setAttribute('aria-pressed', pressed);
+      });
+    }
+
+    function openDetail(g) {
       clear(detail);
       var title = add(detail, el(doc, 'h3', null, g.name + ' — ' + g.role));
       title.setAttribute('id', 'fw-board-detail-title');
@@ -208,36 +233,55 @@
 
       var close = add(detail, el(doc, 'button', 'fw-board-close', 'Close'));
       close.setAttribute('type', 'button');
-      close.addEventListener('click', function () { closeDetail(tile); });
+      close.addEventListener('click', function () { closeDetail(true); });
 
       detail.hidden = false;
-      tile.setAttribute('aria-expanded', 'true');
-      current = g.id;
+      profile.setAttribute('aria-expanded', 'true');
       if (title.focus) title.focus();
     }
 
     detail.addEventListener('keydown', function (ev) {
-      if (ev && ev.key === 'Escape' && current) closeDetail(tiles[current]);
+      if (ev && ev.key === 'Escape' && !detail.hidden) closeDetail(true);
     });
 
-    c.voters.forEach(function (g) {
-      var cls = 'fw-board-tile ' + (g.kind === 'president' ? 'fw-board-pres' : 'fw-board-nom-' + NOMINATORS[g.nominator]);
+    c.voters.forEach(function (g, index) {
+      var cls = 'fw-board-tile ' + (g.kind === 'president' ? 'fw-board-pres' : 'fw-board-gov');
       var tile = add(map, el(doc, 'button', cls));
       tile.setAttribute('type', 'button');
-      tile.setAttribute('aria-expanded', 'false');
-      tile.setAttribute('aria-controls', 'fw-board-detail');
-      tile.style.left = g.x + '%';
-      tile.style.top = g.y + '%';
-      add(tile, el(doc, 'span', 'fw-board-mono', g.initials)).setAttribute('aria-hidden', 'true');
-      add(tile, el(doc, 'strong', null, g.name));
-      add(tile, el(doc, 'span', 'fw-board-role', g.role));
-      add(tile, el(doc, 'span', 'fw-board-lean', g.lean));
+      tile.setAttribute('aria-label', g.name);
+      var angle = 2 * Math.PI * index / c.voters.length;
+      tile.style.left = (50 + 40.5 * Math.sin(angle)).toFixed(3) + '%';
+      tile.style.top = (50 - 40.5 * Math.cos(angle)).toFixed(3) + '%';
+      var portrait = add(tile, el(doc, 'span', 'fw-board-portrait'));
+      add(portrait, el(doc, 'span', 'fw-board-mono', g.initials)).setAttribute('aria-hidden', 'true');
+      if (PORTRAITS.indexOf(g.id) !== -1) {
+        var img = add(portrait, el(doc, 'img', 'fw-board-photo'));
+        img.setAttribute('alt', '');
+        img.setAttribute('width', '64');
+        img.setAttribute('height', '64');
+        img.setAttribute('decoding', 'async');
+        img.addEventListener('error', function () { img.hidden = true; });
+        img.setAttribute('src', '/img/fed-watch/' + g.id + '.jpg');
+      }
+      add(tile, el(doc, 'strong', null, g.name.split(' ').slice(-1)[0]));
       tiles[g.id] = tile;
-      tile.addEventListener('click', function () {
-        if (current === g.id) closeDetail(tile);
-        else openDetail(g, tile);
-      });
+      tile.addEventListener('click', function () { select(g); });
     });
+    // Put the selected-name panel after the seats in keyboard order.
+    add(map, center);
+    c.voters.slice().sort(function (a, b) {
+      return a.name.split(' ').slice(-1)[0].localeCompare(b.name.split(' ').slice(-1)[0]);
+    }).forEach(function (g) {
+      var pick = add(add(list, el(doc, 'li')), el(doc, 'button', null, g.name));
+      pick.setAttribute('type', 'button');
+      picks[g.id] = pick;
+      pick.addEventListener('click', function () { select(g); openDetail(g); });
+    });
+    profile.addEventListener('click', function () {
+      if (detail.hidden) openDetail(selected);
+      else closeDetail(true);
+    });
+    select(c.voters[0]);
 
     return sec;
   }

@@ -1127,18 +1127,32 @@
   #fed-watch .fw-g-treasury { border-top: 3px solid #58a6ff; }
   #fed-watch .fw-g-reporting, #fed-watch .fw-g-other { border-top: 3px solid var(--fw-dim); }
   #fed-watch .fw-board { border-top: 3px solid #e3b341; }
-  #fed-watch .fw-board-map { position: relative; height: 36rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); overflow: hidden; }
-  #fed-watch .fw-board-tile { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 0.15rem; width: 10.5rem; min-width: 7rem; padding: 0.45rem 0.6rem; background: var(--panel); border: 2px solid var(--border); border-top-width: 3px; border-radius: 8px; color: var(--fg); font: inherit; cursor: pointer; text-align: center; }
-  #fed-watch .fw-board-tile:focus-visible { outline: 2px solid #4a90d9; outline-offset: 2px; }
-  #fed-watch .fw-board-tile[aria-expanded="true"] { outline: 2px solid var(--bright); outline-offset: 1px; }
-  #fed-watch .fw-board-nom-trump { border-top-color: #e275ad; }
-  #fed-watch .fw-board-nom-biden { border-top-color: #58a6ff; }
-  #fed-watch .fw-board-nom-obama { border-top-color: #e3b341; }
-  #fed-watch .fw-board-pres { border-top-color: #56d4dd; }
-  #fed-watch .fw-board-mono { display: flex; align-items: center; justify-content: center; width: 2.4rem; height: 2.4rem; border-radius: 50%; background: #21262d; color: var(--bright); font-weight: 700; font-size: 0.95rem; }
-  #fed-watch .fw-board-tile strong { color: var(--bright); font-size: 0.85rem; }
-  #fed-watch .fw-board-role, #fed-watch .fw-board-lean { font-size: 0.72rem; color: var(--fw-dim); }
-  #fed-watch .fw-board-axes { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.3rem 1rem; }
+  #fed-watch .fw-board-map { position: relative; width: min(100%, 37rem); aspect-ratio: 1; margin: 1.25rem auto .65rem; border: 1px solid #5a5142; border-radius: 50%; background: radial-gradient(circle,#343235,#22292c 50%,#131b22 77%,#101418); color: #f4ecda; container-type: inline-size; }
+  #fed-watch .fw-board-map::before, #fed-watch .fw-board-map::after { content: ""; position: absolute; inset: 9.5%; border: 1px solid #5b5142; border-radius: 50%; pointer-events: none; }
+  #fed-watch .fw-board-map::after { inset: 25%; border-color: #414b4d; }
+  #fed-watch .fw-board-tile { --seat-color: #d8b77b; position: absolute; z-index: 2; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: 2px; min-width: 0; padding: 0; border: 0; background: transparent; color: #f6efe2; font: 650 clamp(7px, 2.35cqi, 12px)/1.15 system-ui, sans-serif; cursor: pointer; }
+  #fed-watch .fw-board-pres { --seat-color: #82b8b5; }
+  #fed-watch .fw-board-tile:focus-visible, #fed-watch .fw-board-profile:focus-visible, #fed-watch .fw-board-roster button:focus-visible { outline: 2px dashed #fff2cb; outline-offset: 3px; }
+  #fed-watch .fw-board-roster button:focus-visible { outline-color: currentColor; }
+  #fed-watch .fw-board-portrait { position: relative; display: grid; place-items: center; width: clamp(25px, 11cqi, 61px); aspect-ratio: 1; border: 2px solid var(--seat-color); border-radius: 50%; overflow: hidden; background: #3d4144; }
+  #fed-watch .fw-board-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 28%; }
+  #fed-watch .fw-board-photo[hidden] { display: none; }
+  @media (max-width: 350px) { #fed-watch .fw-board-portrait { width: clamp(21px, 9.5cqi, 25px); } }
+  #fed-watch .fw-board-mono { font-weight: 700; color: #fff4df; }
+  #fed-watch .fw-board-tile strong { color: inherit; padding: 0 3px; border-radius: 3px; background: #10171d; white-space: nowrap; }
+  #fed-watch .fw-board-tile[aria-pressed="true"] .fw-board-portrait { outline: 2px solid #f4e6c5; outline-offset: 2px; }
+  #fed-watch .fw-board-tile[aria-pressed="true"] strong { color: #ffe6af; }
+  #fed-watch .fw-board-center { position: absolute; inset: 25% 23%; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; border: 1px solid #515c60; border-radius: 50%; padding: 5px; background: #182026; }
+  #fed-watch .fw-board-center p { margin: 0; color: #ddd4c2; font-size: clamp(8px, 2.4cqi, 13px); line-height: 1.25; }
+  #fed-watch .fw-board-center .fw-board-kind { color: #e4c385; text-transform: uppercase; letter-spacing: .09em; font-weight: 700; font-size: clamp(7px, 1.9cqi, 10px); }
+  #fed-watch .fw-board-center .fw-board-name { margin: 3px 0; color: #f4ecda; font: clamp(13px, 4.8cqi, 31px)/1.02 Georgia, serif; overflow-wrap: anywhere; }
+  #fed-watch .fw-board-profile { min-height: 32px; border: 0; background: transparent; padding: 0 5px; color: #f0d39a; text-decoration: underline; font: inherit; font-size: clamp(9px, 2.5cqi, 12px); cursor: pointer; }
+  #fed-watch .fw-board-legend { display: flex; flex-wrap: wrap; gap: 3px 14px; align-items: center; }
+  #fed-watch .fw-board-key::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 4px; border: 2px solid var(--seat-color, #d8b77b); border-radius: 50%; }
+  #fed-watch .fw-board-browse summary { cursor: pointer; padding: .35rem 0; }
+  #fed-watch .fw-board-roster { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .25rem; list-style: none; margin: 0; padding: 0; }
+  #fed-watch .fw-board-roster button { width: 100%; min-height: 44px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--bright); padding: 5px; text-align: left; cursor: pointer; }
+  #fed-watch .fw-board-roster button[aria-pressed="true"] { border-color: #d8b77b; }
   #fed-watch .fw-board-detail { border-top: 1px solid var(--border); padding-top: 0.6rem; display: flex; flex-direction: column; gap: 0.5rem; }
   #fed-watch .fw-board-detail[hidden] { display: none; }
   #fed-watch .fw-board-detail h3 { margin: 0; }
@@ -1185,9 +1199,6 @@
     #fed-watch .fw-sources tr { display: flex; flex-wrap: wrap; gap: 0.15rem 0.6rem; padding: 0.4rem 0; border-bottom: 1px solid var(--border); }
     #fed-watch .fw-sources td { display: block; border: 0; padding: 0; }
     #fed-watch .fw-sources td:first-child { flex-basis: 100%; color: var(--bright); }
-    #fed-watch .fw-board-map { height: auto; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.6rem; overflow: visible; }
-    #fed-watch .fw-board-tile { position: static; transform: none; width: 100%; min-width: 0; flex-direction: row; align-items: center; gap: 0.6rem; text-align: left; }
-    #fed-watch .fw-board-tile .fw-board-mono { flex: none; }
   }
   #fed-watch .fw-history { overflow-wrap: anywhere; }
   #fed-watch .fw-history[open] ~ * { display: none; }
@@ -2636,7 +2647,7 @@ let timerHandle = null;
 <script src="js/fed-watch-content.js?v=d6ff619b6f16d51c"></script>
 <script src="js/fed-watch.js?v=c15171a81764e6c8"></script>
 <script src="js/fed-board-content.js?v=5ba80b196f8d2efe"></script>
-<script src="js/fed-board.js?v=7383875bd9333aac"></script>
+<script src="js/fed-board.js?v=70699960c4c3d9e3"></script>
 <script>
 
 // ── tab switching ────────────────────────────────────────────────────────────
