@@ -1124,9 +1124,29 @@
   #fed-watch .fw-g-official { border-top: 3px solid #c9d1d9; }
   #fed-watch .fw-g-speakers { border-top: 3px solid #e275ad; }
   #fed-watch .fw-g-balance { border-top: 3px solid #56d4dd; }
-  #fed-watch .fw-g-leadership { border-top: 3px solid #e3b341; }
   #fed-watch .fw-g-treasury { border-top: 3px solid #58a6ff; }
   #fed-watch .fw-g-reporting, #fed-watch .fw-g-other { border-top: 3px solid var(--fw-dim); }
+  #fed-watch .fw-board { border-top: 3px solid #e3b341; }
+  #fed-watch .fw-board-map { position: relative; height: 36rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); overflow: hidden; }
+  #fed-watch .fw-board-tile { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 0.15rem; width: 10.5rem; min-width: 7rem; padding: 0.45rem 0.6rem; background: var(--panel); border: 2px solid var(--border); border-top-width: 3px; border-radius: 8px; color: var(--fg); font: inherit; cursor: pointer; text-align: center; }
+  #fed-watch .fw-board-tile:focus-visible { outline: 2px solid #4a90d9; outline-offset: 2px; }
+  #fed-watch .fw-board-tile[aria-expanded="true"] { outline: 2px solid var(--bright); outline-offset: 1px; }
+  #fed-watch .fw-board-nom-trump { border-top-color: #e275ad; }
+  #fed-watch .fw-board-nom-biden { border-top-color: #58a6ff; }
+  #fed-watch .fw-board-nom-obama { border-top-color: #e3b341; }
+  #fed-watch .fw-board-pres { border-top-color: #56d4dd; }
+  #fed-watch .fw-board-mono { display: flex; align-items: center; justify-content: center; width: 2.4rem; height: 2.4rem; border-radius: 50%; background: #21262d; color: var(--bright); font-weight: 700; font-size: 0.95rem; }
+  #fed-watch .fw-board-tile strong { color: var(--bright); font-size: 0.85rem; }
+  #fed-watch .fw-board-role, #fed-watch .fw-board-lean { font-size: 0.72rem; color: var(--fw-dim); }
+  #fed-watch .fw-board-axes { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.3rem 1rem; }
+  #fed-watch .fw-board-detail { border-top: 1px solid var(--border); padding-top: 0.6rem; display: flex; flex-direction: column; gap: 0.5rem; }
+  #fed-watch .fw-board-detail[hidden] { display: none; }
+  #fed-watch .fw-board-detail h3 { margin: 0; }
+  #fed-watch .fw-board-detail h4 { margin: 0.4rem 0 0; font-size: 0.85rem; color: var(--bright); }
+  #fed-watch .fw-board-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.35rem; }
+  #fed-watch .fw-board-list li { border-top: 1px solid #21262d; padding-top: 0.35rem; }
+  #fed-watch .fw-board-quote { font-style: italic; color: var(--bright); }
+  #fed-watch .fw-board-close { align-self: flex-start; min-height: 44px; padding: 0 0.6rem; background: transparent; border: 1px solid var(--border); border-radius: 8px; color: #79c0ff; font: inherit; cursor: pointer; }
   #fed-watch .fw-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
   #fed-watch .fw-items li { border-top: 1px solid #21262d; padding-top: 0.35rem; }
   #fed-watch .fw-items a { color: var(--fg); }
@@ -1165,6 +1185,9 @@
     #fed-watch .fw-sources tr { display: flex; flex-wrap: wrap; gap: 0.15rem 0.6rem; padding: 0.4rem 0; border-bottom: 1px solid var(--border); }
     #fed-watch .fw-sources td { display: block; border: 0; padding: 0; }
     #fed-watch .fw-sources td:first-child { flex-basis: 100%; color: var(--bright); }
+    #fed-watch .fw-board-map { height: auto; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.6rem; overflow: visible; }
+    #fed-watch .fw-board-tile { position: static; transform: none; width: 100%; min-width: 0; flex-direction: row; align-items: center; gap: 0.6rem; text-align: left; }
+    #fed-watch .fw-board-tile .fw-board-mono { flex: none; }
   }
   #fed-watch .fw-history { overflow-wrap: anywhere; }
   #fed-watch .fw-history[open] ~ * { display: none; }
@@ -2610,8 +2633,10 @@ let timerHandle = null;
 // loaded below, before tab switching, which shows its button with the News tab.
 </script>
 <script src="js/fed-watch-history.js?v=f29d77ca1033d7b0"></script>
-<script src="js/fed-watch-content.js?v=564bccd913eeaf28"></script>
-<script src="js/fed-watch.js?v=ff791a1bdf7c301e"></script>
+<script src="js/fed-watch-content.js?v=d6ff619b6f16d51c"></script>
+<script src="js/fed-watch.js?v=c15171a81764e6c8"></script>
+<script src="js/fed-board-content.js?v=5ba80b196f8d2efe"></script>
+<script src="js/fed-board.js?v=7383875bd9333aac"></script>
 <script>
 
 // ── tab switching ────────────────────────────────────────────────────────────

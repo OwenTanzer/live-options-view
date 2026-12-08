@@ -165,7 +165,7 @@ test('Fed context: dated prior range, pending meeting, grouped official document
 test('coverage groups stay distinct; reporting is attributed, OFAC is secondary, empty groups say why', () => {
   const { box } = rendered();
   const names = box.byClass('fw-group').map(g => g.byTag('h3')[0].textContent);
-  assert.deepEqual(names, ['Official releases & data', 'Fed speakers & testimony', 'Balance sheet & liquidity', 'Fed leadership', 'Treasury & market context', 'Related reporting']);
+  assert.deepEqual(names, ['Official releases & data', 'Fed speakers & testimony', 'Balance sheet & liquidity', 'Treasury & market context', 'Related reporting']);
   const reporting = box.byClass('fw-g-reporting')[0];
   assert.equal(reporting.byClass('fw-s-reported').length, 2);
   assert.ok(box.byClass('fw-g-treasury')[0].byClass('fw-s-secondary')[0].textContent.includes('Secondary context'));
@@ -188,9 +188,9 @@ test('curation, release cutoff and actual coverage gaps are visible', () => {
 
 test('text is never markup and non-https links are withheld', () => {
   const c = clone(CONTENT);
-  c.groups[5].items[0].title = '<img src=x onerror=alert(1)>';
-  c.groups[5].items[0].url = 'javascript:alert(1)';
-  c.groups[5].items[1].url = 'http://example.com/plain-http';
+  c.groups[4].items[0].title = '<img src=x onerror=alert(1)>';
+  c.groups[4].items[0].url = 'javascript:alert(1)';
+  c.groups[4].items[1].url = 'http://example.com/plain-http';
   c.jobs.links[0].url = 'https://user:pw@example.com/';
   const { box } = rendered(c);
   const reporting = box.byClass('fw-g-reporting')[0];
@@ -272,8 +272,11 @@ test('site wiring: hashed scripts in order, markup in News, scoped CSS, tab-swit
   const at = s => { const i = html.indexOf(s); assert.ok(i > 0, s); return i; };
   assert.ok(html.includes('<script src="js/fed-watch-content.js?v=' + hash('fed-watch-content.js') + '"></script>'));
   assert.ok(html.includes('<script src="js/fed-watch.js?v=' + hash('fed-watch.js') + '"></script>'));
+  assert.ok(html.includes('<script src="js/fed-board-content.js?v=' + hash('fed-board-content.js') + '"></script>'));
+  assert.ok(html.includes('<script src="js/fed-board.js?v=' + hash('fed-board.js') + '"></script>'));
   assert.ok(at('js/news-panel.js?v=') < at('js/fed-watch-content.js?v=') &&
-    at('js/fed-watch-content.js?v=') < at('js/fed-watch.js?v=') && at('js/fed-watch.js?v=') < at('js/tab-switching.js?v='));
+    at('js/fed-watch-content.js?v=') < at('js/fed-watch.js?v=') && at('js/fed-watch.js?v=') < at('js/fed-board-content.js?v=') &&
+    at('js/fed-board-content.js?v=') < at('js/fed-board.js?v=') && at('js/fed-board.js?v=') < at('js/tab-switching.js?v='));
   assert.ok(/<div id="fed-watch-entry" hidden><\/div>[^\n]*\n<div id="news-panel" class="hidden"/.test(html), 'button sits right above the headlines');
   assert.ok(/<div id="news-research"[^\n]*\n<section id="fed-watch" hidden aria-label="Fed Watch"><\/section>/.test(html), 'screen sits after the research view');
   assert.ok(!html.includes('tab-fed'), 'no new top-level tab');

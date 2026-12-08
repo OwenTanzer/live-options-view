@@ -444,6 +444,7 @@
       add(b, el(doc, 'span', null, c.banner));
     }
     if (root.FedWatchHistory) root.FedWatchHistory.mount(doc, shell);
+    if (root.FedBoard) root.FedBoard.mount(doc, shell);
     var next = add(shell, el(doc, 'div', 'fw-next'));
     next.setAttribute('aria-label', 'Next up');
     c.next.forEach(function (n) {
