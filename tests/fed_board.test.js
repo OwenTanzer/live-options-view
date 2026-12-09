@@ -217,7 +217,8 @@ test('clicking a president tile shows Bank and appointment, never a nominator or
   assert.ok(detail.textContent.includes('not Senate-confirmed'));
   assert.ok(!detail.textContent.includes('Nominated by'), 'no nominator line for a president');
   assert.ok(!detail.textContent.includes('Confirmed'), 'no confirmation line for a president');
-  assert.ok(detail.textContent.includes('The committee’s most hawkish voter in 2026'));
+  assert.ok(detail.textContent.includes('Favored holding rates in April and raising them in July and October'));
+  assert.ok(detail.textContent.includes('A separate long-form profile is unavailable'));
   assert.ok(detail.textContent.includes('Dissented 3×'));
   assert.ok(detail.textContent.includes('Goldman trader turned top hawk'));
   assert.ok(detail.textContent.includes('Gradualist in method, maximalist in direction'));

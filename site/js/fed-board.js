@@ -228,6 +228,9 @@
       var q = add(detail, el(doc, 'p', 'fw-board-quote'));
       add(q, el(doc, 'span', null, '\u201C' + g.quote.text + '\u201D — ' + g.quote.source + ', ' + g.quote.when));
 
+      if (g.kind === 'president') {
+        add(detail, el(doc, 'p', 'fw-small', 'A separate long-form profile is unavailable. Public sources for this voter are linked below.'));
+      }
       var lp = add(detail, el(doc, 'p', 'fw-links fw-small'));
       g.links.forEach(function (l) { add(lp, link(doc, l.label + ' ↗', l.url)); });
 

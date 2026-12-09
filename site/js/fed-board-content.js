@@ -41,7 +41,7 @@
         lean: "Hawk by office; campaigned as a productivity dove",
         votes_2026: "Chair Jun–Oct: holds, unanimous Sep hike, Oct hold; no dissents",
         x: 48, y: 36,
-        position_rationale: "Centre: the Chair — Trump's expected cutter who governed as a hawk, outflanked on the hawkish side in October.",
+        position_rationale: "The Chair — Trump's expected cutter who governed as a hawk, outflanked on the hawkish side in October.",
         contradictions: [
           { tension: "The expected cutter who governed as a hawk",
             pole_a: "Arrived as Trump's pick on an AI-productivity argument for lower rates, with Trump saying he would be disappointed without quick cuts",
@@ -55,13 +55,13 @@
         ],
         forces: [
           { force: "Trump's expectation of quick cuts", direction: "Pushing down on rates; whether Trump tolerates the hawkish turn is untested as of Dec 7" },
-          { force: "Powell staying on the Board", direction: "Blocks that seat until Jan 2028; any move to cut rates would have to carry the former chair's vote" },
+          { force: "Powell staying on the Board", direction: "Powell holds a voting seat through January 2028 and casts one vote on rate decisions." },
           { force: "Balance-sheet review", direction: "Reviewing about $6.7trn in assets; Treasuries-only shrinkage is a review, not voted policy" },
           { force: "Jackson Hole keynote, 28 Aug", direction: "Regime change, money matters, a quieter Fed — the framework he set for his chairmanship" }
         ],
         quote: { text: "We will deliver price stability, no ifs ands or buts", when: "28 Oct 2026", source: "FOMC press conference" },
         links: [
-          { label: "Notion profile", url: "https://app.notion.com/p/42f3c519147b81feb281e5f4c07349ef" },
+          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b81feb281e5f4c07349ef" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/warsh.htm" }
         ]
       },
@@ -72,7 +72,7 @@
         lean: "Centrist; data-dependent, inflation language hardening",
         votes_2026: "With the majority at every 2026 meeting: holds Jan–Jul, Sep hike, Oct hold; never dissented",
         x: 48, y: 88,
-        position_rationale: "Bottom-centre: the centrist, data-dependent No. 2 under two chairs; never dissented.",
+        position_rationale: "The centrist, data-dependent No. 2 under two chairs; never dissented.",
         contradictions: [
           { tension: "Least entangled, second in rank",
             pole_a: "The Board's least politically entangled member: an academic career, no partisan work",
@@ -88,7 +88,7 @@
         ],
         quote: { text: "Inflation is too high and has exceeded the Federal Reserve's 2 percent target for more than five years… I see upside risks to inflation", when: "1 Oct 2026", source: "Speech, Darden School, University of Virginia" },
         links: [
-          { label: "Notion profile", url: "https://app.notion.com/p/42f3c519147b81b2a62cd07eaa3a91b4" },
+          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b81b2a62cd07eaa3a91b4" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/jefferson.htm" }
         ]
       },
@@ -99,7 +99,7 @@
         lean: "Dove turned hawk on inflation; cost-conscious about tightening",
         votes_2026: "With the majority at every 2026 meeting: holds Jan–Jul, Sep hike, Oct hold; no dissent in 2026 (dissented for cuts Sep 2024, Jul 2025)",
         x: 22, y: 36,
-        position_rationale: "Middle-left: Trump's most durable ally on the Board; hawkish language by November, cost-conscious about further tightening.",
+        position_rationale: "Trump's most durable ally on the Board; hawkish language by November, cost-conscious about further tightening.",
         contradictions: [
           { tension: "The dove who turned hawk without dissenting",
             pole_a: "The Board's leading dove in 2024–25: dissented for cuts in Sep 2024 and Jul 2025",
@@ -116,7 +116,7 @@
         ],
         quote: { text: "Progress on lowering inflation has stalled over the past two years or so", when: "10 Nov 2026", source: "Council on Foreign Relations" },
         links: [
-          { label: "Notion profile", url: "https://app.notion.com/p/42f3c519147b81299868d1d136472c65" },
+          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b81299868d1d136472c65" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/bowman.htm" }
         ]
       },
@@ -128,7 +128,7 @@
         lean: "Hawkish on rates; the Board's hawk on supervision",
         votes_2026: "With the majority at every 2026 FOMC meeting: holds Jan–Jul, Sep hike, Oct hold; no monetary-policy dissent in 2026",
         x: 68, y: 38,
-        position_rationale: "Middle-right: hawkish on rates, the lone supervision dissenter against Bowman's overhaul.",
+        position_rationale: "Hawkish on rates, the lone supervision dissenter against Bowman's overhaul.",
         contradictions: [
           { tension: "Hawk on rates, dove on supervision",
             pole_a: "Hawkish on rates in 2026: further policy adjustments are likely to be needed; only two months of data consistent with 2% core PCE inflation over the past 20 months",
@@ -145,7 +145,7 @@
         ],
         quote: { text: "In my base case, further policy adjustments are likely to be needed to ensure inflation comes down to target in a timely fashion", when: "29 Sep 2026", source: "Detroit Economic Club" },
         links: [
-          { label: "Notion profile", url: "https://app.notion.com/p/42f3c519147b8158a4c2c73af25b5161" },
+          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b8158a4c2c73af25b5161" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/barr.htm" }
         ]
       },
@@ -153,17 +153,17 @@
         id: "cook", kind: "governor", name: "Lisa D. Cook", initials: "LC",
         role: "Governor", board_term_end: "31 Jan 2038",
         nominator: "Biden", confirmed: "Governor 10 May 2022, 51–50; reappointed 6 Sep 2023, 51–47",
-        lean: "Hawk in 2026 — the only governor to dissent, for a hike",
-        votes_2026: "With the majority Jan–Sep; dissented 28 Oct for a 25bp hike (with Hammack) — the only governor dissent of 2026",
+        lean: "Favored a quarter-point hike in October",
+        votes_2026: "With the majority Jan–Sep; dissented 28 Oct for a 25bp hike (with Hammack) — the only governor to dissent at that meeting",
         x: 88, y: 36,
-        position_rationale: "Upper-right: the only governor to dissent in 2026, for a hike — and the governor whose seat was litigated to the Supreme Court.",
+        position_rationale: "Cook favored a hike at the October meeting while a challenge to her Board seat was before the Supreme Court.",
         contradictions: [
           { tension: "Most embattled, most central",
             pole_a: "First president ever to attempt firing a governor (25 Aug 2025); she sued, and the Supreme Court denied the government's stay 5–4 on 29 Jun 2026",
             pole_b: "Her survival (for now) is the institutional precedent for the Board's independence under Trump — and the stay denial was not a final merits ruling" },
           { tension: "Biden dove who out-hawked the chair",
             pole_a: "Arrived with a mainstream, Biden-appointee dove reputation",
-            pole_b: "The only governor to dissent in 2026 — and she dissented for a hike (28 Oct, with Hammack), out-hawking Warsh's hold" }
+            pole_b: "On October 28 she joined Hammack in voting for a quarter-point increase. The other governors supported holding rates." }
         ],
         forces: [
           { force: "The firing attempt and litigation", direction: "Trump v. Cook continues in the lower courts; the 5–4 stay denial did not finally decide whether the firing was lawful" },
@@ -173,7 +173,8 @@
         ],
         quote: { text: "Inflation has been too high for too long… it has exceeded the Fed's 2 percent target for more than five years", when: "30 Sep 2026", source: "Speech, Asheville — The Dual Mandate in Rural America" },
         links: [
-          { label: "Notion profile", url: "https://app.notion.com/p/42f3c519147b8101b66fcee6b6d4a281" },
+          { label: "October vote — Federal Reserve", url: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm" },
+          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b8101b66fcee6b6d4a281" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/cook.htm" }
         ]
       },
@@ -185,7 +186,7 @@
         lean: "Consensus-builder; hawk by circumstance in 2026",
         votes_2026: "With the majority at every 2026 meeting: chaired holds Jan–Apr, then voted for the Sep hike and Oct hold as governor; never dissented",
         x: 76, y: 88,
-        position_rationale: "Bottom-right: the former chair keeping a low profile; his staying denies Trump a fourth seat.",
+        position_rationale: "The former chair keeping a low profile; his staying denies Trump a fourth seat.",
         contradictions: [
           { tension: "Former chair, ordinary governor",
             pole_a: "A former chair now an ordinary governor who votes with every majority, never dissents, and says he will keep a low profile",
@@ -202,7 +203,7 @@
         ],
         quote: { text: "If any administration finds a way to remove Fed officials over policy differences, then future administrations will do so as well", when: "31 May 2026", source: "JFK Profile in Courage Award acceptance, Boston" },
         links: [
-          { label: "Notion profile", url: "https://app.notion.com/p/42f3c519147b81b7a641d193c8ccc6d1" },
+          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b81b7a641d193c8ccc6d1" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/powell.htm" }
         ]
       },
@@ -213,7 +214,7 @@
         lean: "Most volatile label: dove in January, most vocal hawk by November",
         votes_2026: "Dissented for a 25bp cut 28 Jan (with Miran); with the majority Mar–Oct, including the Sep hike",
         x: 18, y: 10,
-        position_rationale: "Top-left: the most vocal hawk by November — floated 50bp for December — and the Trump-nominated dove of January.",
+        position_rationale: "The most vocal hawk by November — floated 50bp for December — and the Trump-nominated dove of January.",
         contradictions: [
           { tension: "Dove in January, hawk by November",
             pole_a: "Dissented for a 25bp cut on 28 Jan 2026 (with Miran) — widely read as chair-race auditioning; Bessent confirmed him on the five-person shortlist",
@@ -229,7 +230,7 @@
         ],
         quote: { text: "Let's just say it. September's inflation data were bad. There was no silver lining", when: "10 Nov 2026", source: "Bank of England Watchers Conference, London" },
         links: [
-          { label: "Notion profile", url: "https://app.notion.com/p/42f3c519147b81e58581d48444166ccb" },
+          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b81e58581d48444166ccb" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/waller.htm" }
         ]
       },
@@ -242,7 +243,7 @@
         lean: "Centrist / cautious hawk, autumn 2026: backed the September hike, then counselled “no need for urgency” and pencilled in only one further hike late in the year",
         votes_2026: "With the majority at all seven meetings (Jan 10–2, Mar 11–1, Apr 8–4, Jun 12–0, Jul 9–3, Sep 12–0 hike, Oct 10–2). No dissents in 2026.",
         x: 72, y: 62,
-        position_rationale: "Lower-right: the consensus-builder; hawkish on direction (“job No. 1” is 2% inflation) but the least urgent of the five after Paulson — “no need for urgency”, one more hike at most.",
+        position_rationale: "The consensus-builder; hawkish on direction (“job No. 1” is 2% inflation) but the least urgent of the five after Paulson — “no need for urgency”, one more hike at most.",
         contradictions: [
           { tension: "Permanent power, quiet vote",
             pole_a: "FOMC Vice Chair and the only permanent-voting regional president; leads the bank that runs the System Open Market Account",
@@ -273,14 +274,14 @@
         role: "President, Cleveland Fed",
         fomc: "2026 rotating FOMC voter",
         appointed: "Took office 21 August 2024 as 12th president and CEO of the Cleveland Fed, appointed by the Bank’s board of directors (search committee of Class B/C directors) and approved by the Board of Governors (not Senate-confirmed). Announced 29 May 2024; succeeded Loretta Mester.",
-        lean: "The committee’s most hawkish voter in 2026: three dissents for hikes, argues policy must reach a restrictive stance, preferably via smaller, more frequent moves",
+        lean: "Favored holding rates in April and raising them in July and October. She advocates smaller, more frequent moves toward a restrictive stance.",
         votes_2026: "Dissented 3×: 29 Apr (against the easing-bias language, while supporting the hold), 29 Jul (for a +25bp hike), 28 Oct (for a +25bp hike, with Gov. Cook). With the majority in Jan, Mar, Jun and Sep (12–0 hike).",
         x: 86, y: 10,
-        position_rationale: "Top-right: dissented for hikes three times in a year the administration pressed for cuts — the clearest independence signal on the committee; the most urgent hawk.",
+        position_rationale: "In April she opposed language pointing toward easing. In July and October she voted for a quarter-point increase.",
         contradictions: [
           { tension: "Goldman trader turned top hawk",
             pole_a: "30+ years at Goldman Sachs — co-head of global financing, global treasurer, head of short-term macro and repo trading; partner since 2010",
-            pole_b: "Now the FOMC’s most hawkish voice, dissenting three times in 2026 for tighter policy" },
+            pole_b: "Objected to the April statement’s easing bias and voted for hikes in July and October" },
           { tension: "Gradualist in method, maximalist in direction",
             pole_a: "Preaches “smaller adjustments, and to do so relatively quickly” rather than waiting and risking a larger correction",
             pole_b: "That incrementalism serves the most aggressive destination on the committee — a restrictive stance and repeated hikes" },
@@ -292,10 +293,13 @@
           { force: "Fourth District economy (Ohio, W. Pennsylvania, Kentucky, W. Virginia)", direction: "Manufacturing-heavy district; inflation persistence felt directly by households and firms" },
           { force: "Goldman Sachs / Treasury-markets background", direction: "Reads policy through market functioning and inflation expectations, not models alone" },
           { force: "TBAC chair experience", direction: "Sensitivity to debt-management and Treasury-market stress as a constraint on tightening" },
-          { force: "Administration pressure for rate cuts", direction: "Counter-force: she has voted the opposite way three times" }
+          { force: "Administration pressure for rate cuts", direction: "She preferred quarter-point increases in July and October." }
         ],
         quote: { text: "When feasible, I generally think it’s preferable to make smaller adjustments, and to do so relatively quickly, rather than to wait and risk needing a larger course correction.", when: "12 Oct 2026", source: "Speech, “Trimming the Sails: Communicating My Reaction Function”, NABE Annual Meeting, Cleveland (Cleveland Fed)" },
         links: [
+          { label: "April vote — Federal Reserve", url: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260429a.htm" },
+          { label: "July vote — Federal Reserve", url: "https://www.federalreserve.gov/monetarypolicy/fomcminutes20260729.htm" },
+          { label: "October vote — Federal Reserve", url: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm" },
           { label: "Bio / appointment announcement — Cleveland Fed", url: "https://www.clevelandfed.org/collections/press-releases/2024/pr-20240529-announcement" },
           { label: "Speech, 12 Oct 2026 — Cleveland Fed", url: "https://www.clevelandfed.org/collections/speeches/sp-20261012-trimming-the-sails-communicating-my-reaction-function" }
         ]
@@ -309,7 +313,7 @@
         lean: "Hawkish-leaning in 2026 (two hawkish dissents), but the most two-sided of the hawks: still watches labour-market fragility and calls policy “pretty close to neutral”",
         votes_2026: "Dissented 2×: 29 Apr (against the easing-bias language, while supporting the hold), 29 Jul (for a +25bp hike). With the majority in Jan, Mar, Jun, Sep (12–0 hike) and Oct.",
         x: 44, y: 10,
-        position_rationale: "Top-centre: two hawkish dissents put him with the urgent hawks, but his political past (Republican nominee for California governor, 2014) keeps him centre on the administration axis.",
+        position_rationale: "Two hawkish dissents put him with the urgent hawks, but his political past (Republican nominee for California governor, 2014) keeps him centre on the administration axis.",
         contradictions: [
           { tension: "Dove turned hawk",
             pole_a: "Pre-pandemic biggest dove: lone dissenter against the March 2017 hike and against every 2017 increase; dissented in 2020 for stronger labour-market support",
@@ -342,7 +346,7 @@
         lean: "Hawk — the second-most urgent after Hammack: dissented twice in 2026 and by November was calling for at least two more hikes, possibly faster",
         votes_2026: "Dissented 2×: 29 Apr (against the easing-bias language, while supporting the hold), 29 Jul (for a +25bp hike). With the majority in Jan, Mar, Jun, Sep (12–0 hike) and Oct — she did not dissent in October despite market expectations that she would.",
         x: 64, y: 8,
-        position_rationale: "Top-centre-right: near-maximum urgency — two hawkish dissents, and by November calling for at least two more hikes; her public challenge to Warsh’s preferred inflation gauge shows independent judgment.",
+        position_rationale: "Near-maximum urgency — two hawkish dissents, and by November calling for at least two more hikes; her public challenge to Warsh’s preferred inflation gauge shows independent judgment.",
         contradictions: [
           { tension: "Balance-sheet mechanic vs hawk",
             pole_a: "Ran the System Open Market Account and a ~$9tn securities portfolio; one of the nation’s leading balance-sheet experts, builder of crisis liquidity facilities",
@@ -373,9 +377,9 @@
         fomc: "2026 rotating FOMC voter",
         appointed: "Took office 1 July 2025 as 12th president and CEO of the Philadelphia Fed, following a national search and Board of Governors approval (not Senate-confirmed). Succeeded Patrick Harker. Previously executive vice president and director of research at the Chicago Fed (joined as an economist in 2001).",
         lean: "Hawkish-leaning gradualist: supports “somewhat restrictive” policy and further gradual tightening; inflation is her stated priority, but she defended skipping October as pace, not direction",
-        votes_2026: "With the majority at all seven meetings (Jan 10–2, Mar 11–1, Apr 8–4, Jun 12–0, Sep 12–0 hike, Oct 10–2). No dissents in 2026 — her first year as an FOMC voter.",
+        votes_2026: "With the majority at all seven meetings (Jan 10–2, Mar 11–1, Apr 8–4, Jun 12–0, Jul 9–3 hold, Sep 12–0 hike, Oct 10–2). No dissents in 2026 — her first year as an FOMC voter.",
         x: 44, y: 62,
-        position_rationale: "Lower-centre: hawkish direction (“more work to do”, underlying inflation stuck at 2.5–3%) but the most gradual pace of the five — tightening “gradually when conditions allow”, with faster action only if expectations or wages move up.",
+        position_rationale: "Hawkish direction (“more work to do”, underlying inflation stuck at 2.5–3%) but the most gradual pace of the five — tightening “gradually when conditions allow”, with faster action only if expectations or wages move up.",
         contradictions: [
           { tension: "Brand-new president, first-year voter",
             pole_a: "Took office 1 July 2025; first FOMC vote January 2026",
@@ -395,6 +399,7 @@
         ],
         quote: { text: "Skipping a meeting is a matter of pace, not direction. There is likely more work to do.", when: "10 Nov 2026", source: "Speech, Economic Outlook, 81st Annual Field Meeting Capstone, Conshohocken, PA (Philadelphia Fed)" },
         links: [
+          { label: "July vote — Federal Reserve", url: "https://www.federalreserve.gov/monetarypolicy/fomcminutes20260729.htm" },
           { label: "Bio — Philadelphia Fed", url: "https://www.philadelphiafed.org/our-people/anna-paulson" },
           { label: "Speech, 10 Nov 2026 (PDF) — Philadelphia Fed", url: "https://www.philadelphiafed.org/-/media/FRBP/Assets/Institutional/speeches/paulson/2026/261110-81st-Annual-Field-Meeting-Capstone-Speech.pdf" }
         ]
