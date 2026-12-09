@@ -102,8 +102,6 @@
         { title: 'Waller · speech leaning toward +25 bp', meta: 'Nov 10 · Board', state: 'link_only', url: 'https://www.federalreserve.gov/newsevents/speech/waller20261110a.htm' } ] },
       { id: 'balance', name: 'Balance sheet & liquidity', role: 'QT, reserves, repo/RRP, funding.', items: [],
         empty: { state: 'not_connected', reason: 'No source mapped yet.' } },
-      { id: 'leadership', name: 'Fed leadership', role: 'Nominations, confirmation, independence.', items: [],
-        empty: { state: 'not_connected', reason: 'Topic defined, no source observed.' } },
       { id: 'treasury', name: 'Treasury & market context', role: 'Market context, not Fed policy.', items: [
         { title: 'Treasury 2-year constant-maturity yield', meta: 'Official daily series', state: 'reusable', url: 'https://home.treasury.gov/resource-center/data-chart-center/interest-rates' },
         { title: 'Treasury press releases', meta: 'Official Treasury archive', state: 'link_only', url: 'https://home.treasury.gov/news/press-releases' },
