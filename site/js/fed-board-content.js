@@ -5,9 +5,6 @@
 // profiles' words arranged on two axes, not a model: horizontal = relation to the administration,
 // vertical = hawkish urgency, autumn 2026. Colour marks the nominating president only for
 // governors (Trump rose, Biden blue, Obama gold); regional presidents are teal.
-// Sources: Notion parent page 42f3c519-147b-8147-99be-c944cfa19d49 and its seven subpages
-// (verified live Dec 7, 2026); research report
-// ~/workspace/research_notes/fed-board-governors-profiles-20261207-1822/report.md.
 // Presidents: federalreserve.gov, newyorkfed.org, clevelandfed.org, minneapolisfed.org,
 // dallasfed.org, philadelphiafed.org — bios, speeches and dissent statements, verified
 // Dec 8, 2026. Party labels are by nominating president, not Fed-published registration.
@@ -61,7 +58,6 @@
         ],
         quote: { text: "We will deliver price stability, no ifs ands or buts", when: "28 Oct 2026", source: "FOMC press conference" },
         links: [
-          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b81feb281e5f4c07349ef" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/warsh.htm" }
         ]
       },
@@ -88,7 +84,6 @@
         ],
         quote: { text: "Inflation is too high and has exceeded the Federal Reserve's 2 percent target for more than five years… I see upside risks to inflation", when: "1 Oct 2026", source: "Speech, Darden School, University of Virginia" },
         links: [
-          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b81b2a62cd07eaa3a91b4" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/jefferson.htm" }
         ]
       },
@@ -116,7 +111,6 @@
         ],
         quote: { text: "Progress on lowering inflation has stalled over the past two years or so", when: "10 Nov 2026", source: "Council on Foreign Relations" },
         links: [
-          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b81299868d1d136472c65" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/bowman.htm" }
         ]
       },
@@ -145,7 +139,6 @@
         ],
         quote: { text: "In my base case, further policy adjustments are likely to be needed to ensure inflation comes down to target in a timely fashion", when: "29 Sep 2026", source: "Detroit Economic Club" },
         links: [
-          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b8158a4c2c73af25b5161" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/barr.htm" }
         ]
       },
@@ -174,7 +167,6 @@
         quote: { text: "Inflation has been too high for too long… it has exceeded the Fed's 2 percent target for more than five years", when: "30 Sep 2026", source: "Speech, Asheville — The Dual Mandate in Rural America" },
         links: [
           { label: "October vote — Federal Reserve", url: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261028a.htm" },
-          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b8101b66fcee6b6d4a281" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/cook.htm" }
         ]
       },
@@ -190,7 +182,7 @@
         contradictions: [
           { tension: "Former chair, ordinary governor",
             pole_a: "A former chair now an ordinary governor who votes with every majority, never dissents, and says he will keep a low profile",
-            pole_b: "His presence is factionally decisive: it denies Trump a fourth appointee, and any Warsh move to cut rates would have to carry the former chair's vote" },
+            pole_b: "As a governor, Powell still has one vote. In September he joined the majority for a hike, and in October he joined the majority for a hold." },
           { tension: "Hawk by circumstance, not temperament",
             pole_a: "Consensus-builder and institutionalist by temperament",
             pole_b: "In 2026 a hawk by circumstance: chaired the holds of Jan–Apr, then voted for Warsh's Sep hike and Oct hold" }
@@ -203,7 +195,6 @@
         ],
         quote: { text: "If any administration finds a way to remove Fed officials over policy differences, then future administrations will do so as well", when: "31 May 2026", source: "JFK Profile in Courage Award acceptance, Boston" },
         links: [
-          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b81b7a641d193c8ccc6d1" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/powell.htm" }
         ]
       },
@@ -230,7 +221,6 @@
         ],
         quote: { text: "Let's just say it. September's inflation data were bad. There was no silver lining", when: "10 Nov 2026", source: "Bank of England Watchers Conference, London" },
         links: [
-          { label: "Research profile (workspace access may be required)", url: "https://app.notion.com/p/42f3c519147b81e58581d48444166ccb" },
           { label: "Fed bio", url: "https://www.federalreserve.gov/aboutthefed/bios/board/waller.htm" }
         ]
       },

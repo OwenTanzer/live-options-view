@@ -172,6 +172,23 @@ function showProfile(board, who) {
   board.withClass('fw-board-profile')[0].click();
 }
 
+test('public profiles link to Fed sources and do not give a voter a veto', () => {
+  const { box } = renderScreen();
+  const board = box.withClass('fw-board')[0];
+  for (const voter of BOARD.voters) {
+    showProfile(board, voter.name);
+    const detail = box.withClass('fw-board-detail')[0];
+    assert.doesNotMatch(detail.textContent, /have to carry|factionally decisive|(?:needs?|requires?) (?:Powell|the former chair)[’']s (?:vote|approval)|(?:Powell|former chair).{0,50}\bveto\b/i, voter.name);
+    const links = detail.withTag('a').map(a => new URL(a.getAttribute('href')));
+    const fedHost = /(?:^|\.)(?:federalreserve\.gov|(?:newyork|cleveland|minneapolis|dallas|philadelphia)fed\.org)$/;
+    assert.ok(links.some(link => fedHost.test(link.hostname)), voter.name);
+    for (const link of links) {
+      assert.equal(link.protocol, 'https:');
+      assert.doesNotMatch(link.hostname, /(?:^|\.)notion\.(?:com|so|site)$/);
+    }
+  }
+});
+
 test('clicking a governor tile opens the detail view with contradictions, forces and links', () => {
   const { doc, box } = renderScreen();
   const board = box.withClass('fw-board')[0];
@@ -196,7 +213,6 @@ test('clicking a governor tile opens the detail view with contradictions, forces
   assert.ok(detail.textContent.includes('We will deliver price stability, no ifs ands or buts'));
   assert.ok(detail.textContent.includes('FOMC press conference, 28 Oct 2026'));
   const hrefs = detail.withTag('a').map(a => a.getAttribute('href'));
-  assert.ok(hrefs.includes('https://app.notion.com/p/42f3c519147b81feb281e5f4c07349ef'));
   assert.ok(hrefs.includes('https://www.federalreserve.gov/aboutthefed/bios/board/warsh.htm'));
   for (const a of detail.withTag('a')) assert.equal(a.getAttribute('rel'), 'noopener noreferrer');
 });
@@ -266,7 +282,7 @@ test('text is never markup and non-https links are withheld', () => {
   const c = clone(BOARD);
   c.voters[0].lean = '<img src=x onerror=alert(1)>';
   c.voters[0].links[0].url = 'javascript:alert(1)';
-  c.voters[0].links[1].url = 'http://example.com/plain-http';
+  c.voters[0].links.push({ label: 'Unsafe HTTP fixture', url: 'http://example.com/plain-http' });
   const { parent } = renderBoardOnly(c);
   const board = parent.withClass('fw-board')[0];
   showProfile(board, 'Kevin Warsh');
