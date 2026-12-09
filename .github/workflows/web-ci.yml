@@ -162,6 +162,9 @@ jobs:
         run: python -m unittest discover -s tests -p test_news_checkpoint.py -v
       - name: Fed Watch screen, opened from News (OA-253 I5)
         run: node --test tests/fed_watch.test.js
+      - name: Fed Watch voter board
+        if: hashFiles('tests/fed_board.test.js') != ''
+        run: node --test tests/fed_board.test.js
       - name: News panel dedicated origin and generation contract (MediaFlow)
         run: |
           node tests/news_panel_view.test.js
