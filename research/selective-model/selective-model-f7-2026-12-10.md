@@ -20,10 +20,12 @@ Walk-forward only, five folds. Train/test windows (UTC):
 | fold | train | test | test days |
 |------|-------|------|-----------|
 | A | 2026-09-21 – 2026-10-11 | 2026-10-11 – 2026-10-21 | 10 |
-| B | 2026-09-21 – 2026-10-21 | 2026-10-21 – 2026-11-01 | 10 |
-| FINAL | 2026-09-21 – 2026-10-21 | 2026-11-01 – 2026-11-11 | 10 |
-| FINAL2 | 2026-10-21 – 2026-11-11 | 2026-11-11 – 2026-11-28 | 17 |
+| B | 2026-10-01 – 2026-10-21 | 2026-10-21 – 2026-10-31 | 10 |
+| FINAL | 2026-10-01 – 2026-11-01 | 2026-11-01 – 2026-11-11 | 10 |
+| FINAL2 | 2026-10-01 – 2026-11-11 | 2026-11-11 – 2026-11-28 | 17 |
 | SEPT | 2026-08-01 – 2026-09-01 | 2026-09-01 – 2026-10-01 | 30 |
+
+*Correction 2026-12-10: the B, FINAL and FINAL2 train windows above are the ones `wf_harness5.FOLDS` actually ran. The first version of this table listed different train windows (B 2026-09-21–10-21, FINAL 2026-09-21–10-21, FINAL2 2026-10-21–11-11) and B's test ending 2026-11-01. The numbers in this report are unaffected — the verification replay reproduces them exactly from the code's folds.*
 
 SEPT is new in this study (the published work used only A/B/FINAL/FINAL2). It is the longest test window and the most statistically reliable fold — and the one where every rule scores lowest. That is a finding, not a footnote.
 
