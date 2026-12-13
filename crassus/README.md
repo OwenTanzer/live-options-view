@@ -165,6 +165,15 @@ flat; each proposed order must strictly reduce an existing position without
 flipping it. Pending execution reconciliation precedes the new threshold check.
 The receipt accompanies subsequent ledger decisions. Dry runs do not persist it.
 
+The runner mirrors durable retirement receipts through the operator-authenticated
+`/api/bots/retirement` route and retries missing acknowledgements. Its local
+entry stop stays in effect during an API outage. The API reports a mirrored
+retirement on `/api/me` so a recovering runner can enforce it before replay.
+Completed cycles report which accounts the runner checked to
+`/api/bots/runner-status`. A confirmation expires after 12 minutes. This lets
+the public roster distinguish an active bot from one whose runner status it
+cannot currently confirm.
+
 Release the API before enabling runner retirement checks. The API exposes
 `starting_balance`, `is_bot` and `trade_history_complete` for verified valuation
 and advertises `paper_reduce_only` on `/api/me`. New restricted exits use

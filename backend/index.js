@@ -19,6 +19,8 @@ import { handleOneClockBots,handleOneClockBotRoster } from './one-clock-bots.js'
 import { creditTape } from './credit-tape.js';
 import { BROWSER_DATA_PREFIX, LEGACY_R2_PROXY_PREFIX, handleBrowserData, handleLegacyR2Proxy, handleLiveQuotes } from './browser-data.js';
 import { handleSettle, settleAllBots, settlementPriceServer, validateSettleRequest } from './settlement.js';
+import { handleRunnerStatus } from './bot-runner-status.js';
+import { handleBotRetirement } from './bot-account-summary.js';
 import { handleBotIndexReconcile, handleBotMetadata, handleBots } from './bots.js';
 import { handleLogin, handleLogout, handleMe, handleRegister } from './auth.js';
 import { handlePaperTrade } from './paper-trade.js';
@@ -38,7 +40,7 @@ export { MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, USERNAME_RE, constantTimeEqual, der
 
 const MUTATING_API_PATHS = new Set([
   '/api/strategy-archive', '/api/register', '/api/login', '/api/logout', '/api/paper-trade', '/api/settle',
-  '/api/bot-metadata', '/api/bot-index/reconcile', '/api/trade-journal/sync', '/api/trade-journal/passkey',
+  '/api/bots/runner-status', '/api/bots/retirement', '/api/bot-metadata', '/api/bot-index/reconcile', '/api/trade-journal/sync', '/api/trade-journal/passkey',
   '/api/btc-options/owner-link',
 ]);
 
@@ -103,6 +105,14 @@ export default {
 
     if (request.method === 'GET' && url.pathname === '/api/bots') {
       return handleBots(request, env);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/bots/runner-status') {
+      return handleRunnerStatus(request, env);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/bots/retirement') {
+      return handleBotRetirement(request, env);
     }
 
     if (request.method === 'POST' && url.pathname === '/api/bot-metadata') {

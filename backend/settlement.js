@@ -63,9 +63,9 @@ export function validateSettleRequest(body) {
 // endpoint and the unattended cron sweep (see settleAllBots below) -- a bot
 // account with no human ever opening its dashboard must settle the same way
 // a logged-in user's does, just without a session to key off of.
-async function settleAccount(env, username, as_of, spot_marks) {
+async function settleAccount(env, username, as_of, spot_marks, reconcileClosedBot = false) {
   return withUserRecord(env, username, (record) => {
-    if (record.account_closed) return { result: { settled: [], balance_cash: record.balance_cash,
+    if (record.account_closed && !(record.is_bot && reconcileClosedBot)) return { result: { settled: [], balance_cash: record.balance_cash,
       account_closed: true, liquidated: false } };
     const book = computeBookFromTrades(record.trades);
     const expired = Object.entries(book).filter(([, b]) =>
@@ -98,6 +98,9 @@ async function settleAccount(env, username, as_of, spot_marks) {
       // obligation this book can't meet -- rather than clamp or partially
       // apply it, the whole account is liquidated (see callers below).
       if (balance_cash + cashDelta < 0) {
+        // Closed accounts cannot cover this obligation. Preserve their original
+        // closure evidence and leave the unsettled short visible for review.
+        if (record.account_closed) return { error: 'closed_obligation_unfunded' };
         return { error: 'insolvent' };
       }
       balance_cash += cashDelta;
@@ -154,7 +157,7 @@ async function liquidateAccount(env, username, token) {
 // Cron Triggers use UTC and have no DST awareness, so both the date and cutoff
 // are derived in New York time. The returned date remains compatible with the
 // existing `b.exp < asOf` predicate used by both settlement paths.
-function settlementAsOfNY(now = new Date()) {
+export function settlementAsOfNY(now = new Date()) {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat('en-CA', {
       timeZone: 'America/New_York',
@@ -239,7 +242,7 @@ export async function settleAllBots(env, now = new Date()) {
   const summary = {
     as_of: asOf,
     accounts_indexed: usernames.length,
-    accounts_ineligible: 0,          // not a bot, or already closed
+    accounts_ineligible: 0,          // no longer a bot
     accounts_with_expired: 0,
     expirations_needed: 0,
     marks_resolved: 0,
@@ -271,7 +274,7 @@ export async function settleAllBots(env, now = new Date()) {
   for (const username of usernames) {
     const record = await createStorage(env).users.get(username);
     if (!record) throw new Error('Indexed settlement account unavailable');
-    if (!record.is_bot || record.account_closed) { summary.accounts_ineligible++; continue; }
+    if (!record.is_bot) { summary.accounts_ineligible++; continue; }
     const book = computeBookFromTrades(record.trades);
     const expired = Object.entries(book).filter(([, b]) =>
       b.instrument_type === 'option' && b.pos !== 0 && b.exp && b.exp < asOf);
@@ -298,10 +301,12 @@ export async function settleAllBots(env, now = new Date()) {
   }
 
   for (const username of pendingByUsername.keys()) {
-    const outcome = await settleAccount(env, username, asOf, spotMarks);
+    const outcome = await settleAccount(env, username, asOf, spotMarks, true);
     if (outcome.error === 'insolvent') {
       await liquidateAccount(env, username, null);
       summary.accounts_liquidated++;
+    } else if (outcome.error === 'closed_obligation_unfunded') {
+      summary.accounts_unchanged++;
     } else if (outcome.error) {
       summary.accounts_retry++;
     } else if (outcome.result?.settled?.length) {

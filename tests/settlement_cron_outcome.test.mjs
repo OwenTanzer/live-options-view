@@ -161,12 +161,41 @@ test('legitimate no-op: empty bot index', async () => {
   assert.equal(done.accounts_indexed, 0);
 });
 
-test('legitimate no-op: closed bot accounts are ineligible', async () => {
+test('closed accounts preserve short obligations while their expiration mark is unavailable', async () => {
   const env = await envWith([botRecord([EXPIRED_SHORT], { account_closed: true })]);
-  const { records } = await runScheduled(env);
+  const before = await readRecord(env);
+  const { records } = await withFetch(async () => new Response(null, { status: 404 }), () => runScheduled(env));
   const done = assertEnvelope(records);
-  assert.equal(done.no_op_reason, 'no_expired_positions');
-  assert.equal(done.accounts_ineligible, 1);
+  assert.equal(done.accounts_with_expired, 1);
+  assert.equal(done.marks_missing, 1);
+  assert.deepEqual(await readRecord(env), before);
+});
+
+test('a missed closure is visible before settlement and a later sweep finalizes the same closed bot once', async () => {
+  const closedAt = '2026-09-11T13:37:50Z';
+  const long = { ...EXPIRED_SHORT, side: 'buy', qty: 4 };
+  const env = await envWith([botRecord([long], {
+    account_closed: true, closed_at: closedAt, closure_reason: 'insufficient_balance', balance_cash: 64, starting_balance: 10000,
+  })]);
+  const roster = async () => (await (await worker.fetch(new Request('https://fixture.invalid/api/bots'), env)).json()).bots[0];
+  const before = await roster();
+  assert.equal(before.account_summary.status, 'closed');
+  assert.equal(before.account_summary.settlement_status, 'pending');
+  assert.equal(before.account_summary.return_pct, null);
+  await withFetch(async () => new Response(null, { status: 404 }), () => runScheduled(env));
+  const after = await roster();
+  assert.equal(after.closed_at, closedAt);
+  assert.equal(after.account_summary.status, 'closed');
+  assert.equal(after.account_summary.settlement_status, 'clear');
+  assert.equal(after.account_summary.valuation_status, 'verified');
+  assert.equal(after.account_summary.return_pct, -99.36);
+  assert.equal(after.positions.length, 0);
+  const settled = await readRecord(env);
+  assert.deepEqual(settled.trades[0], long);
+  assert.equal(settled.trades[1].price, 0);
+  assert.equal(settled.trades[1].qty, 4);
+  await runScheduled(env);
+  assert.deepEqual(await readRecord(env), settled);
 });
 
 test('legitimate no-op: same-day expiration before the 16:15 ET cutoff', async () => {
