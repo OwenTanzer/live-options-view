@@ -1917,9 +1917,9 @@ def policy_from(cfg: PilotConfig) -> GenerationPolicy:
                             clock_bound_verified=g["clock_bound_verified"] is True)
 
 
-def bucket_store_from_env(env, prefix: str) -> R2ObjectStore:
+def bucket_store_from_env(env, prefix: str, *, launcher_fence=False) -> R2ObjectStore:
     names = ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME")
-    return R2ObjectStore.from_env({n: env.get(prefix + n, "") for n in names})
+    return R2ObjectStore.from_env({n: env.get(prefix + n, "") for n in names}, launcher_fence=launcher_fence)
 
 
 def view_dates_for(now: datetime, days: int) -> list[str]:
