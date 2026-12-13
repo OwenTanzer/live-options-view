@@ -211,16 +211,17 @@ class R2ObjectStore:
 
     supports_start_after = True
 
-    def __init__(self, client, bucket: str, cas_client=None):
+    def __init__(self, client, bucket: str, cas_client=None, cas_budget=None):
         self.client = client
         self.bucket = bucket
         # A second client that sends exactly one request per call (no SDK retries). Conditional index
         # and head writes go through it only: a silent retry would turn "the first try landed" into a
         # 412. Without it put_if_match refuses, so existing two-argument callers are unchanged.
         self.cas_client = cas_client
+        self.cas_budget = cas_budget
 
     @classmethod
-    def from_env(cls, env=os.environ):
+    def from_env(cls, env=os.environ, *, launcher_fence=False):
         missing = [k for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME") if not env.get(k)]
         if missing:
             raise ArchiveError(f"bucket mode needs {', '.join(missing)}")
@@ -234,11 +235,22 @@ class R2ObjectStore:
         client = boto3.client("s3", **kwargs)
         # ASSUMPTION (SDK, not verified here): total_max_attempts=1 means one HTTP request and no retry.
         cas_client = boto3.client("s3", config=Config(retries={"total_max_attempts": 1}), **kwargs)
+        cas_budget = None
         if budget_path := os.environ.get("NEWS_BUDGET_DB"):
             from .budget import install
             install(client, budget_path)
-            install(cas_client, budget_path)
-        return cls(client, env["R2_BUCKET_NAME"], cas_client=cas_client)
+            reserve = install(cas_client, budget_path,
+                              fence_bucket=env["R2_BUCKET_NAME"] if launcher_fence else None)
+            if launcher_fence:
+                cas_budget = reserve
+        return cls(client, env["R2_BUCKET_NAME"], cas_client=cas_client, cas_budget=cas_budget)
+
+    def reserve_fence_cleanup(self, key: str, owner: str, body: bytes):
+        from contextlib import nullcontext
+
+        if self.cas_budget is None:
+            return lambda claim: nullcontext()
+        return self.cas_budget(key, owner, body)
 
     @staticmethod
     def _code(exc) -> str:
