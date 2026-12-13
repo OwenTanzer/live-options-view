@@ -211,7 +211,7 @@ def main(argv=None) -> int:
     if args.cmd == "sources":
         for s in registry.SOURCES.values():
             print(f"{'ENABLED ' if s.enabled else 'disabled'}  {s.id:40s} {s.kind:16s} {s.via:10s} "
-                  f"{','.join(s.streams):18s} {s.url}")
+                  f"{s.lane:14s} {s.access:14s} {','.join(s.streams):18s} {s.url}")
         print(f"config_digest={config.config_digest()} rules_digest={config.rules_digest()}")
         return 0
 

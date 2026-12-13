@@ -15,12 +15,21 @@ class Source:
     enabled: bool = True
     kind: str = "rss"  # "rss" | "federal_register" | "gdelt" | "ics" | "paid"
     via: str = "direct"  # "direct" | "archiveis"
+    # Expansion provenance (2026-12-13). `lane` groups the free-same-day
+    # catalog; `access` records why a source is or is not switched on.
+    # Neither field is a collection filter: `enabled` alone decides that,
+    # and neither enters config_digest (see config.config_digest).
+    lane: str = "existing"  # "existing" | "official" | "general_media" | "discovery"
+    access: str = "existing"  # "existing" | "enabled" | "pending_reuse" | "unverified"
+    note: str = ""
 
 
 SOURCES: dict[str, Source] = {}
 
 
 def _add(src: Source) -> None:
+    if src.id in SOURCES:
+        raise ValueError(f"duplicate source id {src.id}")
     SOURCES[src.id] = src
 
 
@@ -107,6 +116,228 @@ for _id, _name, _url in _PAID:
             via="archiveis",
         )
     )
+
+
+# (5) Free same-day expansion (2026-12-13).
+#
+# Source list: "Free same-day financial news sites — feed for a qualitative
+# information-processing pipeline for trading" (shared Google Doc, Dec 10
+# checks by Lucian, Musef, Chej, Nova and Gemini), reconciled against this
+# registry and re-verified feed-by-feed on 2026-12-13. Full mapping,
+# verification table, exclusions and activation checklist:
+# MEDIAFLOW_FREE_SOURCES.md.
+#
+# The doc's own guardrail governs activation: "Before automating: confirm
+# reuse and allowed request rates, dedupe by the original reporter or
+# official record, and keep publication, revision and first-observed times
+# separate. No feed has been activated."
+#
+# So this section is tiered, and the tiers are the review decision:
+#
+#   official      Primary-source feeds (central banks, Treasury, exchange
+#                 notices). Enabled: they are the timestamped event clock
+#                 the Fed Watch screen reads against, they need no key,
+#                 and each returned parsable RSS on 2026-12-13.
+#   general_media Free same-day outlets with a feed that returned parsable
+#                 RSS on 2026-12-13. Catalogued but DISABLED
+#                 (access="pending_reuse") until reuse terms and allowed
+#                 request rates are confirmed per outlet. A readable
+#                 article on Dec 10 is not permission to poll it.
+#   discovery     Routes the doc lists that did not verify as a usable
+#                 feed on 2026-12-13 (blocked, empty, or a duplicate
+#                 superset). Catalogued DISABLED (access="unverified")
+#                 with the observed failure, so nobody re-adds them as
+#                 working feeds without re-checking.
+#
+# Not added at all, by the doc's own rules: paywalled/metered outlets
+# (Bloomberg, WSJ, FT, Barron's, Reuters, MarketWatch, Seeking Alpha, IBD),
+# key-required APIs (Finnhub, Marketaux, Alpha Vantage, Massive, FRED, BEA,
+# Census, EIA, NewsData, GNews, FMP, Alpaca), and evaluation-only corpora
+# (FinQA, Financial PhraseBank, Twitter sentiment, FNSPID). The pre-existing
+# paid archive.is wires and the MarketWatch feed above therefore now
+# conflict with the doc's exclusion list; that conflict is flagged for the
+# reviewer in MEDIAFLOW_FREE_SOURCES.md, not silently resolved here.
+#
+# Streams stay ("oil", "ai_buildout") for every expansion source, matching
+# the Federal Register / GDELT / paid-wire precedent: stream membership is
+# keyword-gated enrichment in classify.py, so a general-markets item joins
+# a stream only when its text matches, and is archived either way. Adding
+# a third stream would break the publish/view contracts
+# (publish.py, views.py) and is a separate decision.
+_EXPANSION_STREAMS = ("oil", "ai_buildout")
+
+# (id, name, url, lane, enabled, access, note)
+_EXPANSION = (
+    # ── official: enabled ──────────────────────────────────────────────
+    ("fed_press_monetary", "Federal Reserve — Monetary Policy",
+     "https://www.federalreserve.gov/feeds/press_monetary.xml",
+     "official", True, "enabled",
+     "FOMC statements/projections event clock for Fed Watch; titles+links, "
+     "not full statement text. 15 items 2026-12-13."),
+    ("fed_speeches", "Federal Reserve — Speeches",
+     "https://www.federalreserve.gov/feeds/speeches.xml",
+     "official", True, "enabled", "15 items 2026-12-13."),
+    ("fed_testimony", "Federal Reserve — Testimony",
+     "https://www.federalreserve.gov/feeds/testimony.xml",
+     "official", True, "enabled", "15 items 2026-12-13."),
+    ("boe_news", "Bank of England — News",
+     "https://www.bankofengland.co.uk/rss/news",
+     "official", True, "enabled",
+     "50 items 2026-12-13. Site terms are noncommercial internal use; "
+     "flagged in MEDIAFLOW_FREE_SOURCES.md."),
+    ("boj_whatsnew", "Bank of Japan — What's New",
+     "https://www.boj.or.jp/en/rss/whatsnew.xml",
+     "official", True, "enabled",
+     "43 items 2026-12-13. Alert/index, not full text; credit required, "
+     "commercial reproduction excluded from general permission."),
+    ("ecb_publications", "ECB — Publications",
+     "https://www.ecb.europa.eu/rss/pub.html",
+     "official", True, "enabled",
+     "15 items 2026-12-13. Dedupe speeches against the ECB speeches "
+     "dataset and BIS speeches corpus; count once."),
+    ("treasurydirect_mspd", "TreasuryDirect — Monthly Statement of the Public Debt",
+     "https://www.treasurydirect.gov/rss/mspd.xml",
+     "official", True, "enabled", "138 items 2026-12-13."),
+    ("nasdaq_trader_trade_halts", "Nasdaq Trader — Trade Halts",
+     "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts",
+     "official", True, "enabled", "11 items 2026-12-13."),
+    ("nasdaq_trader_current_headlines", "Nasdaq Trader — Current Headlines",
+     "https://www.nasdaqtrader.com/rss.aspx?categorylist=2%2C6%2C7&feed=currentheadlines",
+     "official", True, "enabled", "35 items 2026-12-13."),
+    # ── general_media: verified feed, disabled pending reuse/rates ─────
+    ("bbc_business", "BBC News — Business",
+     "https://feeds.bbci.co.uk/news/business/rss.xml",
+     "general_media", False, "pending_reuse",
+     "55 items 2026-12-13. Distinct from the existing BBC World feed."),
+    ("guardian_business", "The Guardian — Business",
+     "https://www.theguardian.com/business/rss",
+     "general_media", False, "pending_reuse",
+     "20 items 2026-12-13 (redirects to /us/business/rss). Distinct "
+     "from the existing Guardian World feed."),
+    ("axios_feed", "Axios",
+     "https://api.axios.com/feed/",
+     "general_media", False, "pending_reuse",
+     "100 items, full text in feed (content:encoded), 2026-12-13."),
+    ("investing_stock_market", "Investing.com — Stock Market News",
+     "https://www.investing.com/rss/news_25.rss",
+     "general_media", False, "pending_reuse",
+     "10 items 2026-12-13. High duplicate-wire-rewrite rate; dedupe."),
+    ("benzinga_feed", "Benzinga",
+     "https://www.benzinga.com/feed",
+     "general_media", False, "pending_reuse",
+     "25 items 2026-12-13. feeds.benzinga.com/benzinga (the doc's "
+     "matrix URL) closed the connection the same day; this URL worked."),
+    ("nasdaq_stocks", "Nasdaq — Stocks",
+     "https://www.nasdaq.com/feed/rssoutbound?category=Stocks",
+     "general_media", False, "pending_reuse",
+     "15 items 2026-12-13. Syndicated partner content mixed in."),
+    ("nasdaq_markets", "Nasdaq — Markets",
+     "https://www.nasdaq.com/feed/rssoutbound?category=Markets",
+     "general_media", False, "pending_reuse", "15 items 2026-12-13."),
+    ("investorplace_feed", "InvestorPlace",
+     "https://investorplace.com/feed/",
+     "general_media", False, "pending_reuse",
+     "50 items 2026-12-13 via FeedBurner. Retail-picks angle; label "
+     "opinion/picks separately from news."),
+    ("marketbeat_feed", "MarketBeat",
+     "https://www.marketbeat.com/feed/",
+     "general_media", False, "pending_reuse",
+     "100 items 2026-12-13. The Dec 12-verified /rss.ashx returned "
+     "HTML, not RSS, on 2026-12-13; /feed/ is the working route."),
+    ("yahoo_finance_qqq", "Yahoo Finance — QQQ headlines",
+     "https://feeds.finance.yahoo.com/rss/2.0/headline?s=QQQ&region=US&lang=en-US",
+     "general_media", False, "pending_reuse",
+     "19 items 2026-12-13. Per-ticker route only: the doc's "
+     "finance.yahoo.com/rss/topstories and /news/rssindex both 404."),
+    ("cnbc_top_news", "CNBC — Top News",
+     "https://www.cnbc.com/id/100003114/device/rss/rss.html",
+     "general_media", False, "pending_reuse",
+     "30 items 2026-12-13. Drop /pro/ items at ingest; Pro is paywalled."),
+    ("cnbc_finance", "CNBC — Finance",
+     "https://www.cnbc.com/id/10000664/device/rss/rss.html",
+     "general_media", False, "pending_reuse", "30 items 2026-12-13."),
+    ("cnbc_earnings", "CNBC — Earnings",
+     "https://www.cnbc.com/id/15839135/device/rss/rss.html",
+     "general_media", False, "pending_reuse", "30 items 2026-12-13."),
+    ("globalnews_money", "Global News — Money",
+     "https://globalnews.ca/money/feed/",
+     "general_media", False, "pending_reuse",
+     "10 items 2026-12-13. Original company coverage was a Dec 10 "
+     "verified starting-set outlet."),
+    ("fox_business_markets", "Fox Business — Markets",
+     "https://moxie.foxbusiness.com/google-publisher/markets.xml",
+     "general_media", False, "pending_reuse", "25 items 2026-12-13."),
+    ("nypost_business", "New York Post — Business",
+     "https://nypost.com/business/feed/",
+     "general_media", False, "pending_reuse", "20 items 2026-12-13."),
+    ("business_insider_all", "Business Insider",
+     "https://feeds.businessinsider.com/custom/all",
+     "general_media", False, "pending_reuse",
+     "20 Atom entries 2026-12-13; feed labels itself as excluding "
+     "premium content."),
+    ("tagesschau_finance", "Tagesschau — Finance (German)",
+     "https://www.tagesschau.de/wirtschaft/finanzen/index~rss2.xml",
+     "general_media", False, "pending_reuse",
+     "22 items 2026-12-13. Publisher limits feed content to private "
+     "noncommercial use — do not enable without a reuse decision."),
+    ("google_blog", "Google — Official Blog",
+     "https://blog.google/rss/",
+     "general_media", False, "pending_reuse",
+     "20 items 2026-12-13. Issuer statements; descriptions are "
+     "previews, follow the canonical link for the statement."),
+    # ── discovery: listed in the doc, not a verified feed ──────────────
+    ("fed_press_all", "Federal Reserve — All Press Releases",
+     "https://www.federalreserve.gov/feeds/press_all.xml",
+     "discovery", False, "unverified",
+     "20 items 2026-12-13, but a superset of fed_press_monetary; "
+     "enabling both double-counts FOMC releases. Enable instead of, "
+     "not as well as, the monetary feed."),
+    ("ap_financial_markets_gnews", "AP News — Financial Markets (Google News bridge)",
+     "https://news.google.com/rss/search?q=when:24h+site:apnews.com/hub/financial-markets&hl=en-US&gl=US&ceid=US:en",
+     "discovery", False, "unverified",
+     "AP has no working public RSS. The doc's Google News bridge "
+     "returned 0 items on 2026-12-13. AP originals also arrive via the "
+     "existing paid archive.is route and syndication hosts; count a "
+     "wire dispatch once."),
+    ("globenewswire_public_companies", "GlobeNewswire — Public Companies",
+     "https://www.globenewswire.com/RssFeed/orgclass/1/feedTitle/GlobeNewswire%20-%20News%20about%20Public%20Companies",
+     "discovery", False, "unverified",
+     "403 on 2026-12-13. Issuer releases; quota and reuse unverified."),
+    ("motley_fool_partner", "The Motley Fool — Partner Feed",
+     "https://www.fool.com/a/feeds/partner/googlechromefollow?chan=quimby",
+     "discovery", False, "unverified", "401 on 2026-12-13."),
+    ("sec_edgar_8k_atom", "SEC EDGAR — Current 8-K Atom",
+     "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&company=&dateb=&owner=include&count=100&output=atom",
+     "discovery", False, "unverified",
+     "403 on 2026-12-13 without a fair-access User-Agent identifying "
+     "the requester. Needs that header (and a submissions-JSON "
+     "adapter) before it can be enabled; do not poll anonymously."),
+    ("treasurydirect_announced", "TreasuryDirect — Offering Announcements",
+     "https://www.treasurydirect.gov/TA_WS/securities/announced/rss",
+     "discovery", False, "unverified",
+     "406 on 2026-12-13 (the MSPD feed above worked). Needs an "
+     "Accept-header check before enabling."),
+)
+for _id, _name, _url, _lane, _enabled, _access, _note in _EXPANSION:
+    _add(
+        Source(
+            id=_id,
+            name=_name,
+            url=_url,
+            streams=_EXPANSION_STREAMS,
+            enabled=_enabled,
+            kind="rss",
+            via="direct",
+            lane=_lane,
+            access=_access,
+            note=_note,
+        )
+    )
+
+
+def by_lane(lane: str) -> dict[str, Source]:
+    """Sources matching the given expansion lane."""
+    return {sid: s for sid, s in SOURCES.items() if s.lane == lane}
 
 
 def enabled_sources() -> dict[str, Source]:
