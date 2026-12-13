@@ -11,6 +11,7 @@ import urllib.error
 
 from market_data.news import config, publish
 from market_data.news.adapters import fed_board
+from market_data.news.adapters.rss import parse_feed
 from market_data.news.archive import LocalObjectStore, scan_history
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +30,8 @@ PREFIX = "https://www.federalreserve.gov/newsevents/"
 
 
 def fixture(sid):
-    return (f'''<rss version="2.0"><channel><title>SYNTHETIC Fed fixture</title>
+    return (f'''<rss version="2.0"><channel><title>FRB: SYNTHETIC Fed fixture</title>
+      <link>https://www.federalreserve.gov/feeds/feeds.htm</link>
       <item><title>SYNTHETIC oil prices and AI chip policy — {sid}</title>
       <link>{PREFIX}{PATHS[sid]}</link><pubDate>Wed, 9 Dec 2026 19:00:00 GMT</pubDate>
       <description>DO NOT COPY DESCRIPTION</description>
@@ -122,13 +124,12 @@ class FedProfile(unittest.TestCase):
                     self.assertNotEqual(row["published_at"], row["first_seen_at"])
 
 
-    def test_combined_partial_fed_outage_preserves_legacy_four(self):
+    def combined_rehearsal(self, *, failures):
         legacy = publish.load_pilot_config(LEGACY)
         combined = publish.load_pilot_config(COMBINED)
         self.assertFalse(combined.active)
         self.assertEqual(set(combined["sources"]), set(legacy["sources"]) | IDS)
         self.assertEqual(combined["storage"], legacy["storage"])
-        absent = "fed_testimony"
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             feed_dir = p / "feeds"
@@ -136,8 +137,14 @@ class FedProfile(unittest.TestCase):
             original = ROOT / "tests/fixtures/news/feeds"
             for sid in legacy["sources"]:
                 (feed_dir / f"{sid}.xml").write_bytes((original / f"{sid}.xml").read_bytes())
-            for sid in IDS - {absent}:
-                (feed_dir / f"{sid}.xml").write_bytes(fixture(sid))
+            for sid in IDS:
+                if sid in failures and failures[sid] is None:
+                    continue
+                data = fixture(sid)
+                restriction = failures.get(sid)
+                if restriction:
+                    data = data.replace(b"<channel>", b"<channel>" + restriction)
+                (feed_dir / f"{sid}.xml").write_bytes(data)
             config_15 = p / "rehearse-installed-cadence.json"
             raw = json.loads(COMBINED.read_bytes())
             raw["schedule"].update(interval_s=900, cron="*/15 * * * *")
@@ -150,12 +157,49 @@ class FedProfile(unittest.TestCase):
                                  cwd=ROOT, capture_output=True, text=True, timeout=20)
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual(json.loads(out.stdout.splitlines()[-1])["outcome"], "ok")
-            run = scan_history(LocalObjectStore(private)).runs[0].manifest
-            outcomes = {s["source_id"]: s["status"] for s in run["sources"]}
-            self.assertEqual(outcomes[absent], "http_error")
-            self.assertEqual({sid for sid, value in outcomes.items() if value == "ok"}, set(combined["sources"]) - {absent})
-            self.assertEqual(run["status"], "partial")
+            record = scan_history(LocalObjectStore(private)).runs[0]
+            outcomes = {s["source_id"]: s["status"] for s in record.manifest["sources"]}
+            for sid, restriction in failures.items():
+                self.assertEqual(outcomes[sid], "parse_error" if restriction else "http_error")
+            successful = set(combined["sources"]) - failures.keys()
+            self.assertEqual({sid for sid, value in outcomes.items() if value == "ok"}, successful)
+            self.assertEqual(record.manifest["status"], "partial")
             self.assertTrue((public / publish.PUBLIC_INDEX).is_file())
+            pages = [json.loads(f.read_bytes()) for f in public.rglob("*.json") if f.is_file()]
+            self.assertGreater(len(pages), 1, "exercise the published pages, not just the index")
+            visible = json.dumps(pages, ensure_ascii=False)
+            archived = json.dumps(record.observations, ensure_ascii=False)
+            originals = {item["source_id"] for item in record.observations}
+            self.assertTrue(set(legacy["sources"]).issubset(originals))
+            for sid in failures:
+                title = f"SYNTHETIC oil prices and AI chip policy — {sid}"
+                self.assertNotIn(sid, originals)
+                self.assertNotIn(title, archived)
+                self.assertNotIn(title, visible)
+            self.assertNotIn("Third Party, all rights reserved", visible)
+
+    def test_combined_partial_fed_outage_preserves_legacy_four(self):
+        self.combined_rehearsal(failures={"fed_testimony": None})
+
+    def test_combined_rejects_channel_rights_and_third_party_before_archive(self):
+        self.combined_rehearsal(failures={
+            "fed_press_monetary": b"<copyright>Third Party, all rights reserved</copyright>",
+            "fed_speeches": b'<dc:rights xmlns:dc="urn:fixture">Third Party, all rights reserved</dc:rights>',
+            "fed_testimony": b"<publisher>Third Party Publishing</publisher>",
+        })
+
+    def test_metadata_validation_is_scoped_to_board_channels(self):
+        raw = fixture("fed_testimony")
+        bad = (
+            raw.replace(b"<channel>", b'<channel><link rel="license" href="https://outside.invalid"/>'),
+            raw.replace(b"FRB: SYNTHETIC Fed fixture", b"Third Party Publishing"),
+            raw.replace(b"https://www.federalreserve.gov/feeds/feeds.htm", b"https://outside.invalid/"),
+        )
+        for payload in bad:
+            with self.subTest(payload=payload[:120]):
+                self.assertTrue(parse_feed(payload), "legacy parsing keeps its original behavior")
+                with self.assertRaises(ValueError):
+                    parse_feed(payload, board_only=True)
 
 
 class Response(io.BytesIO):

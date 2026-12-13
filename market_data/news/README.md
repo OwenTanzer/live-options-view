@@ -455,7 +455,9 @@ The [Board notice](https://www.federalreserve.gov/disclaimer.htm) asks users to
 attribute the Board and excludes marked and third-party material from the general
 public-domain permission. The profile explicitly attributes the Board; it
 does not collect linked text, graphics, enclosure content, descriptions, other
-items, or redirected links. Publisher time is retained as provided, not used to
+items, or redirected links. A channel-level rights, copyright, or license
+declaration, or non-Board provenance refuses the entire Board channel before
+normalizing items. Publisher time is retained as provided, not used to
 claim a first-observed time. The legacy adapters have no verified rights-aware
 Board full-text extractor; linked full text is not part of this profile.
 

@@ -111,7 +111,7 @@ def _atom_entry(el) -> dict:
     }
 
 
-def parse_feed(content: bytes) -> list[dict]:
+def parse_feed(content: bytes, *, board_only: bool = False) -> list[dict]:
     """Parse feed bytes into raw entries. Raises ValueError on malformed XML."""
     if b"<!ENTITY" in content[:4096]:
         raise ValueError("feed declares XML entities; refusing to expand")
@@ -120,6 +120,11 @@ def parse_feed(content: bytes) -> list[dict]:
     except ET.ParseError as exc:
         raise ValueError(f"malformed feed XML: {exc}") from None
     kind = _local(root.tag)
+    if board_only:
+        from .fed_board import check_board_channel
+
+        channel = check_board_channel(root)
+        return [_rss_item(e) for e in channel if _local(e.tag) == "item"]
     if kind == "feed":
         return [_atom_entry(e) for e in root if _local(e.tag) == "entry"]
     if kind in ("rss", "RDF"):
@@ -177,7 +182,7 @@ def fetch_source(source, fetch, clock, sleep=time.sleep,
                 result.observed_at = iso(clock())
                 result.bytes = len(resp.body)
                 try:
-                    result.entries = parse_feed(resp.body)
+                    result.entries = parse_feed(resp.body, board_only=board_only)
                     if board_only:
                         from .fed_board import board_entries
 

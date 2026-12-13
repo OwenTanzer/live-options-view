@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from .. import config
 from ..normalize import clean_text, parse_source_time
-from .rss import FetchDeferred, FetchError, FetchResponse, USER_AGENT
+from .rss import FetchDeferred, FetchError, FetchResponse, USER_AGENT, _local
 
 _BOARD = "Board of Governors of the Federal Reserve System"
 _PATHS = {
@@ -23,6 +23,54 @@ _PATHS = {
 }
 _HOLD_PREFIX = "news/v1/_fed_board_poll"
 _HTTP_ACCEPT = "application/rss+xml, application/xml, text/xml"
+
+
+# Refuse a marked channel rather than assigning Board attribution after its
+# provenance or rights envelope has been stripped by item parsing.
+_CHANNEL_RIGHTS = {"rights", "copyright", "license", "licence", "rightsstatement"}
+_BOARD_NAMES = {_BOARD.casefold(), "federal reserve board", "federal reserve board of governors"}
+
+
+def _board_origin(link: str) -> bool:
+    try:
+        u = urlsplit(link)
+    except ValueError:
+        return False
+    return (u.scheme == "https" and u.netloc in ("www.federalreserve.gov", "federalreserve.gov"))
+
+
+def check_board_channel(root):
+    """Admit only unmarked, first-party Board RSS channels, before parsing items."""
+    channels = [c for c in root if _local(c.tag) == "channel"]
+    if _local(root.tag) != "rss" or len(channels) != 1:
+        raise ValueError("expected one official Board RSS channel")
+    channel = channels[0]
+    titles = [(c.text or "").strip().casefold() for c in channel if _local(c.tag) == "title"]
+    if len(titles) != 1 or not titles[0].startswith(("frb:", "federal reserve board")):
+        raise ValueError("RSS channel does not identify Board provenance")
+    origins = [(c.text or "").strip() for c in channel
+               if _local(c.tag) == "link" and (c.text or "").strip()]
+    if not origins or not all(_board_origin(link) for link in origins):
+        raise ValueError("RSS channel does not identify a secure Board origin")
+    # Keep rights metadata at root/channel scope until this check. Item subtrees
+    # are checked by their own stricter metadata-and-original-path policy.
+    metadata = [c for c in root if c is not channel] + [c for c in channel if _local(c.tag) != "item"]
+    nodes = [root, channel]
+    nodes.extend(n for c in metadata for n in c.iter())
+    for n in nodes:
+        tag = _local(n.tag).casefold()
+        attrs = {_local(k).casefold(): v.strip() for k, v in n.attrib.items()}
+        descriptor = (attrs.get("name", "") or attrs.get("property", "")).casefold().rsplit(":", 1)[-1]
+        relations = attrs.get("rel", "").casefold().split()
+        if (tag in _CHANNEL_RIGHTS or _CHANNEL_RIGHTS.intersection(attrs)
+                or descriptor in _CHANNEL_RIGHTS or _CHANNEL_RIGHTS.intersection(relations)):
+            raise ValueError("Board RSS channel declares rights restrictions")
+        if tag in ("source", "publisher", "author"):
+            credited = " ".join(" ".join(n.itertext()).split()).casefold()
+            reference = attrs.get("url") or attrs.get("href")
+            if (credited not in _BOARD_NAMES or (reference and not _board_origin(reference))):
+                raise ValueError("Board RSS channel has non-Board provenance")
+    return channel
 
 
 def board_entries(source_id: str, entries: list[dict]) -> list[dict]:
