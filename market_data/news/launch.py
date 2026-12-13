@@ -43,6 +43,7 @@ Only an observed-empty group is reported as group_terminated: true.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 import signal
@@ -156,10 +157,13 @@ def _claim_fence(store):
         return None
     token = uuid.uuid4().hex
     body = json.dumps({"state": "running", "owner": token, "at": _now()}).encode()
+    idle = json.dumps({"state": "idle", "previous_owner": token}).encode()
+    reserve = getattr(store, "reserve_fence_cleanup", None)
+    cleanup = reserve(FENCE_KEY, idle) if reserve else nullcontext()
     claim = store.put_if_match(FENCE_KEY, body, current[1] if current else None)
     if claim.status != "applied" or not claim.etag:
         return None
-    return claim.etag, token
+    return claim.etag, token, idle, cleanup
 
 
 def launch(config_path: str, cycle_args: list[str], *, monotonic=time.monotonic, cmd_prefix=None) -> dict:
@@ -205,7 +209,7 @@ def launch(config_path: str, cycle_args: list[str], *, monotonic=time.monotonic,
         return finish("fence_unavailable", 126, error=type(exc).__name__)
     if claim is None:
         return finish("fence_held", 126)
-    fence_etag, token = claim
+    fence_etag, token, idle, cleanup = claim
     record["fence_owner"] = token
     stop = {"signal": None}
     previous = {}
@@ -270,9 +274,9 @@ def launch(config_path: str, cycle_args: list[str], *, monotonic=time.monotonic,
                       lease_note=UNCONFIRMED_NOTE)
     finally:
         if record.get("group_terminated") or record.get("outcome") == "spawn_failed":
-            idle = json.dumps({"state": "idle", "previous_owner": token}).encode()
             try:
-                released = store.put_if_match(FENCE_KEY, idle, fence_etag)
+                with cleanup:
+                    released = store.put_if_match(FENCE_KEY, idle, fence_etag)
                 cleared = released.status == "applied"
             except Exception:
                 cleared = False
