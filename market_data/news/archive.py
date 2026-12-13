@@ -221,7 +221,7 @@ class R2ObjectStore:
         self.cas_budget = cas_budget
 
     @classmethod
-    def from_env(cls, env=os.environ):
+    def from_env(cls, env=os.environ, *, launcher_fence=False):
         missing = [k for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET_NAME") if not env.get(k)]
         if missing:
             raise ArchiveError(f"bucket mode needs {', '.join(missing)}")
@@ -239,13 +239,18 @@ class R2ObjectStore:
         if budget_path := os.environ.get("NEWS_BUDGET_DB"):
             from .budget import install
             install(client, budget_path)
-            cas_budget = install(cas_client, budget_path)
+            reserve = install(cas_client, budget_path,
+                              fence_bucket=env["R2_BUCKET_NAME"] if launcher_fence else None)
+            if launcher_fence:
+                cas_budget = reserve
         return cls(client, env["R2_BUCKET_NAME"], cas_client=cas_client, cas_budget=cas_budget)
 
-    def reserve_fence_cleanup(self, key: str, body: bytes):
+    def reserve_fence_cleanup(self, key: str, owner: str, body: bytes):
         from contextlib import nullcontext
 
-        return self.cas_budget(key, len(body)) if self.cas_budget is not None else nullcontext()
+        if self.cas_budget is None:
+            return lambda claim: nullcontext()
+        return self.cas_budget(key, owner, body)
 
     @staticmethod
     def _code(exc) -> str:

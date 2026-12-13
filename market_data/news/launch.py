@@ -159,10 +159,11 @@ def _claim_fence(store):
     body = json.dumps({"state": "running", "owner": token, "at": _now()}).encode()
     idle = json.dumps({"state": "idle", "previous_owner": token}).encode()
     reserve = getattr(store, "reserve_fence_cleanup", None)
-    cleanup = reserve(FENCE_KEY, idle) if reserve else nullcontext()
+    bind_cleanup = reserve(FENCE_KEY, token, idle) if reserve else None
     claim = store.put_if_match(FENCE_KEY, body, current[1] if current else None)
     if claim.status != "applied" or not claim.etag:
         return None
+    cleanup = bind_cleanup(claim) if bind_cleanup else nullcontext()
     return claim.etag, token, idle, cleanup
 
 
@@ -202,7 +203,7 @@ def launch(config_path: str, cycle_args: list[str], *, monotonic=time.monotonic,
     if opts.live and (not cfg.active or os.environ.get("NEWS_ALLOW_BUCKET_WRITES") != "1"):
         return finish("cycle_failed", 2, child_exit=None)
     try:
-        store = (bucket_store_from_env(os.environ, cfg["storage"]["private"]["env_prefix"])
+        store = (bucket_store_from_env(os.environ, cfg["storage"]["private"]["env_prefix"], launcher_fence=True)
                  if opts.live else LocalObjectStore(opts.private))
         claim = _claim_fence(store)
     except Exception as exc:
