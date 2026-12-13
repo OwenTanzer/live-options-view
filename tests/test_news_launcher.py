@@ -8,7 +8,9 @@ observe what an interrupted or killed cycle leaves behind.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 import json
 import os
 import signal
@@ -24,6 +26,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from market_data.news import __main__ as news_cli  # noqa: E402
 from market_data.news import config as news_config  # noqa: E402
 from market_data.news import launch  # noqa: E402
 from market_data.news import publish as pub  # noqa: E402
@@ -89,6 +92,61 @@ FAKE_CHILD = textwrap.dedent(r"""
 
 def bounds(deadline=2, grace=5, kill_wait=5):
     return {"launcher": {"deadline_s": deadline, "interrupt_grace_s": grace, "kill_wait_s": kill_wait}}
+
+
+class SourceCatalogBoundary(unittest.TestCase):
+    def load_catalog(self):
+        stdout = io.StringIO()
+        with (contextlib.redirect_stdout(stdout),
+              mock.patch.object(news_cli, "http_fetch") as fetch,
+              mock.patch.object(news_cli, "build_store") as build_store):
+            self.assertEqual(news_cli.main(["source-catalog"]), 0)
+        fetch.assert_not_called()
+        build_store.assert_not_called()
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["schema"], "mediaflow-source-catalog/v1")
+        return payload["sources"]
+
+    def test_inventory_is_inactive_and_disjoint_from_runtime(self):
+        rows = self.load_catalog()
+        ids = {row["id"] for row in rows}
+        self.assertEqual(len(ids), len(rows))
+        self.assertEqual({lane: sum(row["lane"] == lane for row in rows)
+                          for lane in {row["lane"] for row in rows}},
+                         {"official": 9, "general_media": 19, "discovery": 6, "prior_proposal": 7})
+        self.assertTrue(ids.isdisjoint(news_config.SOURCES))
+        self.assertEqual({s.id for s in news_config.enabled_sources()},
+                         {"ars_technica", "eia_today_in_energy", "oilprice_com", "techcrunch"})
+        for row in rows:
+            self.assertIs(row["enabled"], False, row["id"])
+            self.assertTrue(row["url"].startswith("https://"), row["id"])
+            self.assertNotIn("archive.is", row["url"])
+        for sid in ("boe_news", "boj_whatsnew", "tagesschau_finance"):
+            row = next(row for row in rows if row["id"] == sid)
+            self.assertTrue(row["terms_url"].startswith("https://"), sid)
+            self.assertEqual(row["status"], "pending_reuse_and_rate", sid)
+
+    def test_manual_collection_refuses_catalog_candidate_without_fetching(self):
+        for sid in ("fed_press_monetary", "tagesschau_finance", "globenewswire_public_companies", "reuters"):
+            with (self.subTest(sid=sid), tempfile.TemporaryDirectory() as root,
+                  contextlib.redirect_stderr(io.StringIO()) as stderr,
+                  mock.patch.object(news_cli, "http_fetch") as fetch):
+                self.assertEqual(news_cli.main([
+                    "collect-once", "--network", "--enable-source", sid,
+                    "--store", str(Path(root) / "store"), "--spool", str(Path(root) / "spool"),
+                ]), 2)
+                self.assertIn("unknown source ids", stderr.getvalue())
+                self.assertIn(sid, stderr.getvalue())
+                fetch.assert_not_called()
+
+    def test_pilot_rejects_a_catalog_candidate(self):
+        raw = json.loads(CONFIG.read_bytes())
+        raw["sources"].append("fed_press_monetary")
+        with tempfile.TemporaryDirectory() as root:
+            cfg = Path(root) / "pilot.json"
+            cfg.write_text(json.dumps(raw), encoding="utf-8")
+            with self.assertRaisesRegex(pub.PublishError, "exactly the four enabled sources"):
+                pub.load_pilot_config(cfg)
 
 
 class ConfigBounds(unittest.TestCase):
