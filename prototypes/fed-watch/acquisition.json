@@ -1,0 +1,26 @@
+[
+  {
+    "name": "oct-cpi",
+    "url": "https://www.bls.gov/news.release/archives/cpi_11102026.htm",
+    "status": 200,
+    "bytes": 1366786,
+    "sha256": "f7eb0a8d92b7eb1cb094d8d9fabf863b4f5d566129d3a786264a92411edefdda",
+    "seen_at": "2026-12-07T00:56:15.684535+00:00"
+  },
+  {
+    "name": "oct-pce",
+    "url": "https://www.bea.gov/news/2026/personal-income-and-outlays-October-2026",
+    "status": 200,
+    "bytes": 53235,
+    "sha256": "8d29dc4e0f12956721e36e30306167c0ce8f6764693ac2da7ab73c37cb888725",
+    "seen_at": "2026-12-07T00:56:19.724893+00:00"
+  },
+  {
+    "name": "cpi-notice",
+    "url": "https://www.bls.gov/cpi/notices/2026/12m-changes-202610.htm",
+    "status": 200,
+    "bytes": 57033,
+    "sha256": "93233fd688f356ddcf164affd269b354792e47490f2ce14845763604cca91646",
+    "seen_at": "2026-12-07T00:56:22.920600+00:00"
+  }
+]

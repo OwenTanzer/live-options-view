@@ -1,0 +1,26 @@
+[
+  {
+    "period": "September",
+    "url": "https://www.bls.gov/news.release/archives/empsit_10022026.htm",
+    "status": 200,
+    "retrieved_at": "2026-12-07T00:56:18.779259+00:00",
+    "sha256": "ad54da46c9379120e7e3f7fb3d1b0e11a344b4be95f57b656242de13c475f47d",
+    "file": "empsit_10022026.htm"
+  },
+  {
+    "period": "October",
+    "url": "https://www.bls.gov/news.release/archives/empsit_11062026.htm",
+    "status": 200,
+    "retrieved_at": "2026-12-07T00:56:22.724909+00:00",
+    "sha256": "ca6ae3e9d590183c56ab6040076f0f12c6cd712f8c5416f47c4cbd96df292346",
+    "file": "empsit_11062026.htm"
+  },
+  {
+    "period": "November",
+    "url": "https://www.bls.gov/news.release/archives/empsit_12042026.htm",
+    "status": 200,
+    "retrieved_at": "2026-12-07T00:56:26.637167+00:00",
+    "sha256": "d8afbf10f318a8cef9a048fa240ddf2006fbff2a2252d417041f027f474d8089",
+    "file": "empsit_12042026.htm"
+  }
+]
