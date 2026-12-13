@@ -673,7 +673,7 @@ def _object_meta(prefix: str, name: str, data: bytes, records: int) -> dict:
 
 
 def _draft(run_id, kind, started, finished, sources, counts, enrichment, observations, classifications, status,
-           source_scope=None):
+           source_scope=None, config_digest=None):
     date = started.strftime("%Y-%m-%d")
     prefix = run_prefix(date, run_id)
     blobs = {"observations": encode_jsonl_gz(observations), "classifications": encode_jsonl_gz(classifications)}
@@ -687,7 +687,7 @@ def _draft(run_id, kind, started, finished, sources, counts, enrichment, observa
         "git_revision": os.environ.get("NEWS_GIT_REVISION") or os.environ.get("RAILWAY_GIT_COMMIT_SHA") or None,
         "adapter_version": config.ADAPTER_VERSION,
         "rules_version": config.RULES_VERSION,
-        "config_digest": config.config_digest(),
+        "config_digest": config_digest if config_digest is not None else config.config_digest(),
         "rules_digest": config.rules_digest(),
         "source_baselines": config.SOURCE_BASELINES,
         "started_at": iso(started),
@@ -809,7 +809,7 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
         totals["fetch_workers_busy_at_start"] = busy_at_start
         draft, blobs = _draft(run_id, "collect", started, finished, source_rows, totals,
                               _enrichment_summary(classifications, failed, error),
-                              observations, classifications, status, source_scope)
+                              observations, classifications, status, source_scope, config_digest=digest)
         cleared += [c for c in [_guard_frontier(store, [run_prefix(draft["observation_date"], run_id)])] if c]
         spool_run(spool_root, draft, blobs)
         manifest = commit_spooled(store, spool_root, run_id, commit_clock)
