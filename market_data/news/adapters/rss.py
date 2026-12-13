@@ -21,7 +21,11 @@ from ..normalize import iso
 
 
 class FetchError(Exception):
-    """Transport failure (timeout, connection, TLS). Retried."""
+    """Transport failure (timeout, connection, TLS). Retried by legacy feeds."""
+
+
+class FetchDeferred(FetchError):
+    """An approved cadence or server hold means this source is not due yet."""
 
 
 @dataclass
@@ -40,6 +44,7 @@ class SourceResult:
     observed_at: str | None = None
     entries: list[dict] = field(default_factory=list)
     bytes: int = 0
+    filtered_entries: int = 0
 
 
 # ── parsing ─────────────────────────────────────────────────────────────────
@@ -74,6 +79,7 @@ def _rss_item(el) -> dict:
         "updated_raw": _text(el, "updated") or _text(el, "modified"),
         "outlet": (source.text or "").strip() or None if source is not None else None,
         "categories": [(c.text or "").strip() for c in el if _local(c.tag) in ("category", "subject") and (c.text or "").strip()],
+        "rights_marked": any(_local(c.tag) in ("rights", "copyright", "license") for c in el),
     }
 
 
@@ -101,6 +107,7 @@ def _atom_entry(el) -> dict:
         "updated_raw": _text(el, "updated") or _text(el, "modified"),
         "outlet": _text(source, "title") if source is not None else None,
         "categories": [c.get("term", "") for c in el if _local(c.tag) == "category" and c.get("term")],
+        "rights_marked": any(_local(c.tag) in ("rights", "copyright", "license") for c in el),
     }
 
 
@@ -147,20 +154,40 @@ def fetch_source(source, fetch, clock, sleep=time.sleep,
                  retries: int = config.MAX_RETRIES,
                  backoff: tuple[float, ...] = config.RETRY_BACKOFF_S) -> SourceResult:
     result = SourceResult(source_id=source.id, status="fetch_error")
+    board_only = getattr(source, "kind", "rss") == "fed_board_rss"
+    if board_only:
+        retries = 0  # The Board profile's durable cadence applies to failures, too.
     for attempt in range(retries + 1):
         result.attempts = attempt + 1
         try:
             resp = fetch(source.url, timeout)
+        except FetchDeferred as exc:
+            result.attempts = 0
+            result.status, result.error = "not_selected", str(exc)[:300]
+            return result
         except FetchError as exc:
             result.status, result.error = "fetch_error", str(exc)[:300]
         else:
             result.http_status = resp.status
+            if board_only and resp.status == 304:
+                result.observed_at = iso(clock())
+                result.status, result.error = "ok", ""
+                return result
             if resp.status == 200:
                 result.observed_at = iso(clock())
                 result.bytes = len(resp.body)
                 try:
                     result.entries = parse_feed(resp.body)
+                    if board_only:
+                        from .fed_board import board_entries
+
+                        selected = board_entries(source.id, result.entries)
+                        result.filtered_entries = len(result.entries) - len(selected)
+                        if result.entries and not selected:
+                            raise ValueError("no entries fit the Board metadata-only policy")
+                        result.entries = selected
                 except ValueError as exc:
+                    result.entries = []
                     result.status, result.error = "parse_error", str(exc)[:300]
                     return result
                 result.status, result.error = "ok", ""

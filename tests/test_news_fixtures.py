@@ -79,7 +79,7 @@ class Configuration(unittest.TestCase):
         self.assertEqual(config.SOURCES["ars_technica"].url, "http://feeds.arstechnica.com/arstechnica/index")
         for shared in ("eia_today_in_energy", "eia_press_releases", "reddit_r_energy"):
             self.assertEqual(config.SOURCES[shared].streams, ("oil", "ai_buildout"))
-        self.assertEqual(len(config.SOURCES), 56 + 30 - 3)
+        self.assertEqual(len(config.source_roster()), 56 + 30 - 3)
 
     def test_contract_bounds(self):
         self.assertEqual((config.REQUEST_TIMEOUT_S, config.MAX_RETRIES, config.MAX_CONCURRENT_SOURCES,
