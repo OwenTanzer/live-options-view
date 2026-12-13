@@ -40,7 +40,7 @@ def expansion():
 class RegistryShape(unittest.TestCase):
     def test_counts(self):
         self.assertEqual(len(registry.SOURCES), 124)
-        self.assertEqual(len(registry.enabled_sources()), 99)
+        self.assertEqual(len(registry.enabled_sources()), 114)
         self.assertEqual(len(registry.by_lane("existing")), 90)
         self.assertEqual(len(registry.by_lane("official")), 9)
         self.assertEqual(len(registry.by_lane("general_media")), 19)
@@ -74,10 +74,19 @@ class Tiering(unittest.TestCase):
             self.assertTrue(src.enabled, src.id)
             self.assertEqual(src.access, "enabled", src.id)
 
-    def test_general_media_disabled_pending_reuse(self):
+    def test_general_media_full_article_tiering(self):
+        # 2026-12-13 same-day full-article check: 15 give full text in
+        # the feed or freely at the linked article and are enabled; the
+        # four whose article returned 403 stay held.
+        held = {"investing_stock_market", "nasdaq_stocks",
+                "nasdaq_markets", "marketbeat_feed"}
         for src in registry.by_lane("general_media").values():
-            self.assertFalse(src.enabled, src.id)
-            self.assertEqual(src.access, "pending_reuse", src.id)
+            if src.id in held:
+                self.assertFalse(src.enabled, src.id)
+                self.assertEqual(src.access, "pending_reuse", src.id)
+            else:
+                self.assertTrue(src.enabled, src.id)
+                self.assertEqual(src.access, "enabled", src.id)
 
     def test_discovery_disabled_unverified(self):
         for src in registry.by_lane("discovery").values():
@@ -86,9 +95,8 @@ class Tiering(unittest.TestCase):
 
     def test_enabled_sources_excludes_disabled_lanes(self):
         enabled = registry.enabled_sources()
-        for lane in ("general_media", "discovery"):
-            for sid in registry.by_lane(lane):
-                self.assertNotIn(sid, enabled)
+        for sid in registry.by_lane("discovery"):
+            self.assertNotIn(sid, enabled)
 
     def test_fed_event_clock_present(self):
         for sid in ("fed_press_monetary", "fed_speeches", "fed_testimony"):

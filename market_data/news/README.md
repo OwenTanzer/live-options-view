@@ -27,7 +27,7 @@ tests or by the default commands.
 |---|---|
 | `config.py` | Sources (feed URLs copied verbatim from the pinned prototypes), the `oil` and `ai_buildout` streams, keyword and category rules, contract bounds, digests |
 | `adapters/rss.py` | RSS 2.0, RSS 1.0 (RDF) and Atom parsing with the standard library; bounded fetching (20 s timeout, 2 retries with backoff, 4 fetch workers shared across cycles, 180 s cycle budget). `FetchResponse` carries `via`/`archive_url`/`archived_at`, and `fetch_source` stamps those onto entries fetched via archive.is. |
-| `registry.py` | MediaFlow source catalog: the 83 configured feeds plus Federal Register, GDELT, the BLS release schedule, the four paid wires, and the 2026-12-13 free same-day expansion (9 official feeds enabled, 19 general-media feeds catalogued disabled pending reuse/rate confirmation, 6 discovery routes catalogued disabled unverified; see `MEDIAFLOW_FREE_SOURCES.md` at the repo root). Each source carries `kind`, `via`, `lane` and `access`. `enabled_sources()` returns every enabled source. |
+| `registry.py` | MediaFlow source catalog: the 83 configured feeds plus Federal Register, GDELT, the BLS release schedule, the four paid wires, and the 2026-12-13 free same-day expansion (9 official feeds enabled, 19 general-media feeds (15 enabled on same-day full-article access, 4 held), 6 discovery routes catalogued disabled unverified; see `MEDIAFLOW_FREE_SOURCES.md` at the repo root). Each source carries `kind`, `via`, `lane` and `access`. `enabled_sources()` returns every enabled source. |
 | `cycle.py` | One 15-minute MediaFlow run: resolves the enabled registry, builds a source-aware fetch (direct first, archive.is fallback, paid straight through archive.is), and delegates the lease/spool/commit protocol to `collect_once`. `CYCLE_CRON` is `*/15 * * * *` (defined, NOT installed). |
 | `adapters/archiveis.py` | archive.is fallback helper: HTTP snapshot first (`archive.is/newest/<url>`), KE browser wrapper second; returns the snapshot HTML with its archive.is origin URL and snapshot timestamp (never guessed). |
 | `adapters/paid.py` | Pure parser for the paid wires (Reuters, AP, Bloomberg, Dow Jones): archived front-page HTML -> raw entry dicts. No credential slots, no env config, no keys. Registered as `PARSERS["paid"]` in `adapters/api.py`. |
@@ -53,9 +53,10 @@ registry adds Federal Register, GDELT, the BLS schedule and the paid wires
 (90 enabled), plus the 2026-12-13 free same-day expansion: 9 official
 primary-source feeds enabled (Fed monetary/speeches/testimony, BoE, BoJ,
 ECB, TreasuryDirect MSPD, Nasdaq Trader halts/headlines), 19 general-media
-feeds catalogued **disabled** until reuse terms and allowed request rates
-are confirmed per outlet, and 6 discovery routes catalogued disabled with
-their verification failure noted — 124 sources, 99 enabled. The tiering,
+feeds of which 15 are enabled on same-day full-article access and 4 stay
+**disabled** (summary feed, article 403 on direct fetch), and 6 discovery
+routes catalogued disabled with their verification failure noted —
+124 sources, 114 enabled. The tiering,
 evidence and activation checklist are in `MEDIAFLOW_FREE_SOURCES.md`.
 A run fetches every enabled source. `python -m market_data.news sources`
 lists the registry with kind, via, lane and access.

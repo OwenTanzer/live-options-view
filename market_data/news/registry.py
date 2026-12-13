@@ -139,10 +139,12 @@ for _id, _name, _url in _PAID:
 #                 the Fed Watch screen reads against, they need no key,
 #                 and each returned parsable RSS on 2026-12-13.
 #   general_media Free same-day outlets with a feed that returned parsable
-#                 RSS on 2026-12-13. Catalogued but DISABLED
-#                 (access="pending_reuse") until reuse terms and allowed
-#                 request rates are confirmed per outlet. A readable
-#                 article on Dec 10 is not permission to poll it.
+#                 RSS on 2026-12-13. Enabled where the same-day
+#                 full-article check that day showed full text in the
+#                 feed or freely readable in full at the linked article
+#                 (15 of 19). The other four stay DISABLED
+#                 (access="pending_reuse"): summary-only feed and the
+#                 article itself returned 403 to a direct fetch.
 #   discovery     Routes the doc lists that did not verify as a usable
 #                 feed on 2026-12-13 (blocked, empty, or a duplicate
 #                 superset). Catalogued DISABLED (access="unverified")
@@ -204,85 +206,91 @@ _EXPANSION = (
     ("nasdaq_trader_current_headlines", "Nasdaq Trader — Current Headlines",
      "https://www.nasdaqtrader.com/rss.aspx?categorylist=2%2C6%2C7&feed=currentheadlines",
      "official", True, "enabled", "35 items 2026-12-13."),
-    # ── general_media: verified feed, disabled pending reuse/rates ─────
+    # ── general_media: 15 enabled on full-article access, 4 held ──────
     ("bbc_business", "BBC News — Business",
      "https://feeds.bbci.co.uk/news/business/rss.xml",
-     "general_media", False, "pending_reuse",
+     "general_media", True, "enabled",
      "55 items 2026-12-13. Distinct from the existing BBC World feed."),
     ("guardian_business", "The Guardian — Business",
      "https://www.theguardian.com/business/rss",
-     "general_media", False, "pending_reuse",
+     "general_media", True, "enabled",
      "20 items 2026-12-13 (redirects to /us/business/rss). Distinct "
      "from the existing Guardian World feed."),
     ("axios_feed", "Axios",
      "https://api.axios.com/feed/",
-     "general_media", False, "pending_reuse",
+     "general_media", True, "enabled",
      "100 items, full text in feed (content:encoded), 2026-12-13."),
     ("investing_stock_market", "Investing.com — Stock Market News",
      "https://www.investing.com/rss/news_25.rss",
      "general_media", False, "pending_reuse",
-     "10 items 2026-12-13. High duplicate-wire-rewrite rate; dedupe."),
+     "10 items 2026-12-13. Held: summary-only feed, article 403 on "
+     "direct fetch 2026-12-13. High duplicate-wire-rewrite rate; dedupe."),
     ("benzinga_feed", "Benzinga",
      "https://www.benzinga.com/feed",
-     "general_media", False, "pending_reuse",
+     "general_media", True, "enabled",
      "25 items 2026-12-13. feeds.benzinga.com/benzinga (the doc's "
      "matrix URL) closed the connection the same day; this URL worked."),
     ("nasdaq_stocks", "Nasdaq — Stocks",
      "https://www.nasdaq.com/feed/rssoutbound?category=Stocks",
      "general_media", False, "pending_reuse",
-     "15 items 2026-12-13. Syndicated partner content mixed in."),
+     "15 items 2026-12-13. Held: summary-only feed, article 403 on "
+     "direct fetch 2026-12-13. Syndicated partner content mixed in."),
     ("nasdaq_markets", "Nasdaq — Markets",
      "https://www.nasdaq.com/feed/rssoutbound?category=Markets",
-     "general_media", False, "pending_reuse", "15 items 2026-12-13."),
+     "general_media", False, "pending_reuse",
+     "15 items 2026-12-13. Held: summary-only feed, article 403 on "
+     "direct fetch 2026-12-13."),
     ("investorplace_feed", "InvestorPlace",
      "https://investorplace.com/feed/",
-     "general_media", False, "pending_reuse",
+     "general_media", True, "enabled",
      "50 items 2026-12-13 via FeedBurner. Retail-picks angle; label "
      "opinion/picks separately from news."),
     ("marketbeat_feed", "MarketBeat",
      "https://www.marketbeat.com/feed/",
      "general_media", False, "pending_reuse",
      "100 items 2026-12-13. The Dec 12-verified /rss.ashx returned "
-     "HTML, not RSS, on 2026-12-13; /feed/ is the working route."),
+     "HTML, not RSS, on 2026-12-13; /feed/ is the working route. "
+     "Held: summary-only feed, article 403 on direct fetch 2026-12-13."),
     ("yahoo_finance_qqq", "Yahoo Finance — QQQ headlines",
      "https://feeds.finance.yahoo.com/rss/2.0/headline?s=QQQ&region=US&lang=en-US",
-     "general_media", False, "pending_reuse",
+     "general_media", True, "enabled",
      "19 items 2026-12-13. Per-ticker route only: the doc's "
      "finance.yahoo.com/rss/topstories and /news/rssindex both 404."),
     ("cnbc_top_news", "CNBC — Top News",
      "https://www.cnbc.com/id/100003114/device/rss/rss.html",
-     "general_media", False, "pending_reuse",
+     "general_media", True, "enabled",
      "30 items 2026-12-13. Drop /pro/ items at ingest; Pro is paywalled."),
     ("cnbc_finance", "CNBC — Finance",
      "https://www.cnbc.com/id/10000664/device/rss/rss.html",
-     "general_media", False, "pending_reuse", "30 items 2026-12-13."),
+     "general_media", True, "enabled", "30 items 2026-12-13."),
     ("cnbc_earnings", "CNBC — Earnings",
      "https://www.cnbc.com/id/15839135/device/rss/rss.html",
-     "general_media", False, "pending_reuse", "30 items 2026-12-13."),
+     "general_media", True, "enabled", "30 items 2026-12-13."),
     ("globalnews_money", "Global News — Money",
      "https://globalnews.ca/money/feed/",
-     "general_media", False, "pending_reuse",
+     "general_media", True, "enabled",
      "10 items 2026-12-13. Original company coverage was a Dec 10 "
      "verified starting-set outlet."),
     ("fox_business_markets", "Fox Business — Markets",
      "https://moxie.foxbusiness.com/google-publisher/markets.xml",
-     "general_media", False, "pending_reuse", "25 items 2026-12-13."),
+     "general_media", True, "enabled", "25 items 2026-12-13."),
     ("nypost_business", "New York Post — Business",
      "https://nypost.com/business/feed/",
-     "general_media", False, "pending_reuse", "20 items 2026-12-13."),
+     "general_media", True, "enabled", "20 items 2026-12-13."),
     ("business_insider_all", "Business Insider",
      "https://feeds.businessinsider.com/custom/all",
-     "general_media", False, "pending_reuse",
+     "general_media", True, "enabled",
      "20 Atom entries 2026-12-13; feed labels itself as excluding "
      "premium content."),
     ("tagesschau_finance", "Tagesschau — Finance (German)",
      "https://www.tagesschau.de/wirtschaft/finanzen/index~rss2.xml",
-     "general_media", False, "pending_reuse",
+     "general_media", True, "enabled",
      "22 items 2026-12-13. Publisher limits feed content to private "
-     "noncommercial use — do not enable without a reuse decision."),
+     "noncommercial use; enabled on full-article access 2026-12-13, "
+     "reuse terms still flagged for review."),
     ("google_blog", "Google — Official Blog",
      "https://blog.google/rss/",
-     "general_media", False, "pending_reuse",
+     "general_media", True, "enabled",
      "20 items 2026-12-13. Issuer statements; descriptions are "
      "previews, follow the canonical link for the statement."),
     # ── discovery: listed in the doc, not a verified feed ──────────────

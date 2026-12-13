@@ -94,13 +94,15 @@ automating: confirm reuse and allowed request rates … no feed has been
 activated"). `lane="official"` (9 primary-source feeds: Fed
 monetary/speeches/testimony, BoE, BoJ, ECB, TreasuryDirect MSPD, Nasdaq
 Trader halts/headlines) is enabled. `lane="general_media"` (19 verified
-free feeds) is catalogued disabled with `access="pending_reuse"`.
+free feeds): the 15 giving same-day full text in the feed or at the
+linked article (2026-12-13 check) are enabled; the 4 whose article
+returned 403 stay disabled with `access="pending_reuse"`.
 `lane="discovery"` (6 routes that did not verify as feeds, or duplicate an
 enabled feed) is catalogued disabled with `access="unverified"` and the
 observed failure in `note`. Paywalled outlets, key-required APIs and
 evaluation-only corpora are not registry lines. Full mapping, Dec 13
 verification table, conflicts with the paid lane, and the activation
-checklist: `MEDIAFLOW_FREE_SOURCES.md`. Registry total 124, enabled 99.
+checklist: `MEDIAFLOW_FREE_SOURCES.md`. Registry total 124, enabled 114.
 
 ### 5.2 `archiveis.fetch_archived(url)`
 

@@ -53,10 +53,10 @@ decision:
 | Lane | Count | Enabled | Meaning |
 |---|---:|---|---|
 | `official` | 9 | yes | Primary-source feeds: central banks, Treasury, exchange notices. No key, parsable RSS verified 2026-12-13. The timestamped event clock Fed Watch reads against. |
-| `general_media` | 19 | no (`pending_reuse`) | Free same-day outlets whose feed returned parsable RSS on 2026-12-13. Catalogued with URL and evidence; enabling waits on per-outlet reuse terms and allowed request rates. |
+| `general_media` | 19 | 15 yes, 4 no (`pending_reuse`) | Free same-day outlets whose feed returned parsable RSS on 2026-12-13. The 15 that give same-day full text — in the feed or freely at the linked article — are enabled; the 4 whose article returned 403 stay held. See the full-article check below. |
 | `discovery` | 6 | no (`unverified`) | Routes the doc lists that did not verify as a usable feed on 2026-12-13, or duplicate an enabled feed. Catalogued with the observed failure so they are not re-added as working feeds without re-checking. |
 
-Registry total: 90 → 124 sources, 90 → 99 enabled.
+Registry total: 90 → 124 sources, 90 → 114 enabled.
 
 Each entry carries `lane`, `access` and a `note` with its Dec 13 evidence.
 `enabled` alone decides collection; `lane`/`access` are provenance and do
@@ -303,15 +303,41 @@ What this gives the Fed News Center, concretely:
 5. Watch the first runs for duplicate-wire volume before scoring
    anything from the new lane.
 
+## Same-day full-article check (2026-12-13)
+
+Every registry source was fetched again the same day — feed plus its
+newest linked article — and judged on same-day full-article access:
+full text in the feed itself, or the linked article freely readable in
+full.
+
+- **Enabled on that basis (15):** full text in feed — Axios, Benzinga,
+  Business Insider; full at the linked article — BBC Business, Guardian
+  Business, InvestorPlace, Yahoo Finance QQQ, CNBC Top/Finance/Earnings,
+  Global News Money, Fox Business Markets, NY Post Business, Tagesschau
+  Finance, Google Blog. Tagesschau's private-noncommercial feed terms
+  remain flagged for the reuse review.
+- **Held, returning errors (4):** Investing.com, Nasdaq Stocks, Nasdaq
+  Markets and MarketBeat — summary-only feeds, and the article itself
+  returned **403** to a direct fetch. They need the browser/archive
+  route or a reuse decision before enabling.
+- **Existing enabled sources returning errors the same day:** 12 feeds
+  returned 0 items (Middle East Eye, France24 Middle East, DW World,
+  three Google News queries, all six Reddit feeds) and MarketWatch's
+  article returned **401**. The 51 Google/Bing search-pointer feeds are
+  discovery only — headlines/snippets, no article body until a resolver
+  exists. Nothing existing was disabled in this PR; that is a review
+  decision.
+
 ## Verification
 
 - Feed checks 2026-12-13: direct GET per URL, XML parsed, item counts
   above. Failures recorded with status codes. This verifies the feed
   route that day, not reuse permission or continuing access.
 - `python -m market_data.news sources` lists 124 sources with lane and
-  access; 99 enabled.
+  access; 114 enabled.
 - `tests/test_mediaflow_registry.py` pins the tiering: official enabled,
-  general-media disabled pending reuse, discovery disabled unverified,
+  general-media 15 enabled / 4 held on full-article access, discovery
+  disabled unverified,
   no paywalled or key-required source in the expansion, unique ids and
   URLs, valid streams.
 - Existing news tests unchanged and passing (see PR body for the list).
