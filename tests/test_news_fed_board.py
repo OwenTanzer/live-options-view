@@ -124,7 +124,7 @@ class FedProfile(unittest.TestCase):
                     self.assertNotEqual(row["published_at"], row["first_seen_at"])
 
 
-    def combined_rehearsal(self, *, failures):
+    def combined_rehearsal(self, *, failures, mixed_feed=False):
         legacy = publish.load_pilot_config(LEGACY)
         combined = publish.load_pilot_config(COMBINED)
         self.assertFalse(combined.active)
@@ -144,6 +144,22 @@ class FedProfile(unittest.TestCase):
                 restriction = failures.get(sid)
                 if restriction:
                     data = data.replace(b"<channel>", b"<channel>" + restriction)
+                if mixed_feed and sid == "fed_press_monetary":
+                    extra = []
+                    for label, declaration in (
+                        ("OUTSIDE PUBLISHER", b"<publisher>Other publisher</publisher>"),
+                        ("OUTSIDE SOURCE", b'<source url="https://outside.invalid">Other source</source>'),
+                        ("OUTSIDE AUTHOR", b'<dc:creator xmlns:dc="urn:fixture">Other author</dc:creator>'),
+                    ):
+                        extra.append(
+                            f"<item><title>SYNTHETIC oil prices {label}</title>"
+                            f"<link>{PREFIX}pressreleases/monetary20261209b.htm</link>"
+                            "<pubDate>Wed, 9 Dec 2026 19:00:00 GMT</pubDate>".encode()
+                            + declaration + b"</item>"
+                        )
+                    original = b"<description>DO NOT COPY DESCRIPTION</description>"
+                    data = data.replace(original, original + b"<publisher>Federal Reserve Board</publisher>")
+                    data = data.replace(b"</channel>", b"".join(extra) + b"</channel>")
                 (feed_dir / f"{sid}.xml").write_bytes(data)
             config_15 = p / "rehearse-installed-cadence.json"
             raw = json.loads(COMBINED.read_bytes())
@@ -163,7 +179,7 @@ class FedProfile(unittest.TestCase):
                 self.assertEqual(outcomes[sid], "parse_error" if restriction else "http_error")
             successful = set(combined["sources"]) - failures.keys()
             self.assertEqual({sid for sid, value in outcomes.items() if value == "ok"}, successful)
-            self.assertEqual(record.manifest["status"], "partial")
+            self.assertEqual(record.manifest["status"], "partial" if failures else "complete")
             self.assertTrue((public / publish.PUBLIC_INDEX).is_file())
             pages = [json.loads(f.read_bytes()) for f in public.rglob("*.json") if f.is_file()]
             self.assertGreater(len(pages), 1, "exercise the published pages, not just the index")
@@ -177,6 +193,14 @@ class FedProfile(unittest.TestCase):
                 self.assertNotIn(title, archived)
                 self.assertNotIn(title, visible)
             self.assertNotIn("Third Party, all rights reserved", visible)
+            if mixed_feed:
+                monetary = [x["title"] for x in record.observations if x["source_id"] == "fed_press_monetary"]
+                valid = "SYNTHETIC oil prices and AI chip policy — fed_press_monetary"
+                self.assertEqual(monetary, [valid])
+                self.assertIn(valid, visible)
+                for label in ("OUTSIDE PUBLISHER", "OUTSIDE SOURCE", "OUTSIDE AUTHOR"):
+                    self.assertNotIn(label, archived)
+                    self.assertNotIn(label, visible)
 
     def test_combined_partial_fed_outage_preserves_legacy_four(self):
         self.combined_rehearsal(failures={"fed_testimony": None})
@@ -187,6 +211,9 @@ class FedProfile(unittest.TestCase):
             "fed_speeches": b'<dc:rights xmlns:dc="urn:fixture">Third Party, all rights reserved</dc:rights>',
             "fed_testimony": b"<publisher>Third Party Publishing</publisher>",
         })
+
+    def test_combined_keeps_board_items_but_drops_non_board_items_in_same_channel(self):
+        self.combined_rehearsal(failures={}, mixed_feed=True)
 
     def test_metadata_validation_is_scoped_to_board_channels(self):
         raw = fixture("fed_testimony")

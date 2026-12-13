@@ -57,6 +57,12 @@ def check_board_channel(root):
     metadata = [c for c in root if c is not channel] + [c for c in channel if _local(c.tag) != "item"]
     nodes = [root, channel]
     nodes.extend(n for c in metadata for n in c.iter())
+    check_board_metadata(nodes)
+    return channel
+
+
+def check_board_metadata(nodes) -> None:
+    """Reject marked rights or third-party attribution at the supplied XML scope."""
     for n in nodes:
         tag = _local(n.tag).casefold()
         attrs = {_local(k).casefold(): v.strip() for k, v in n.attrib.items()}
@@ -64,13 +70,12 @@ def check_board_channel(root):
         relations = attrs.get("rel", "").casefold().split()
         if (tag in _CHANNEL_RIGHTS or _CHANNEL_RIGHTS.intersection(attrs)
                 or descriptor in _CHANNEL_RIGHTS or _CHANNEL_RIGHTS.intersection(relations)):
-            raise ValueError("Board RSS channel declares rights restrictions")
-        if tag in ("source", "publisher", "author"):
+            raise ValueError("Board RSS metadata declares rights restrictions")
+        if tag in ("source", "publisher", "author", "creator"):
             credited = " ".join(" ".join(n.itertext()).split()).casefold()
             reference = attrs.get("url") or attrs.get("href")
             if (credited not in _BOARD_NAMES or (reference and not _board_origin(reference))):
-                raise ValueError("Board RSS channel has non-Board provenance")
-    return channel
+                raise ValueError("Board RSS metadata has non-Board provenance")
 
 
 def board_entries(source_id: str, entries: list[dict]) -> list[dict]:
@@ -78,7 +83,9 @@ def board_entries(source_id: str, entries: list[dict]) -> list[dict]:
     pattern = _PATHS[source_id]
     selected = []
     for entry in entries:
-        if entry.get("rights_marked") or entry.get("outlet") not in (None, "", _BOARD):
+        outlet = entry.get("outlet")
+        if (entry.get("board_metadata_blocked") or entry.get("rights_marked")
+                or (outlet and outlet.casefold() not in _BOARD_NAMES)):
             continue
         link = (entry.get("link") or "").strip()
         try:

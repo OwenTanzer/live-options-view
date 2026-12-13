@@ -121,10 +121,20 @@ def parse_feed(content: bytes, *, board_only: bool = False) -> list[dict]:
         raise ValueError(f"malformed feed XML: {exc}") from None
     kind = _local(root.tag)
     if board_only:
-        from .fed_board import check_board_channel
+        from .fed_board import check_board_channel, check_board_metadata
 
         channel = check_board_channel(root)
-        return [_rss_item(e) for e in channel if _local(e.tag) == "item"]
+        entries = []
+        for item in channel:
+            if _local(item.tag) != "item":
+                continue
+            entry = _rss_item(item)
+            try:
+                check_board_metadata(item.iter())
+            except ValueError:
+                entry["board_metadata_blocked"] = True
+            entries.append(entry)
+        return entries
     if kind == "feed":
         return [_atom_entry(e) for e in root if _local(e.tag) == "entry"]
     if kind in ("rss", "RDF"):
