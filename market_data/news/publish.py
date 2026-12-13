@@ -1809,6 +1809,10 @@ class PilotConfig:
     def active(self) -> bool:
         return self.raw["active"] is True
 
+    @property
+    def source_profile(self) -> str:
+        return self.raw.get("source_profile", config.LEGACY_PROFILE)
+
     def __getitem__(self, key):
         return self.raw[key]
 
@@ -1852,10 +1856,20 @@ def load_pilot_config(path) -> PilotConfig:
         problems.append(f"schema_version must be {PILOT_SCHEMA}")
     if cfg.get("active") not in (True, False):
         problems.append("active must be true or false")
+    profile = cfg.get("source_profile", config.LEGACY_PROFILE)
+    if profile != config.LEGACY_PROFILE and profile not in config.FED_BOARD_PROFILES:
+        problems.append("unknown source_profile")
+    combined = profile == config.FED_BOARD_COMBINED_PROFILE
+    fed = profile == config.FED_BOARD_PROFILE
     sched = cfg.get("schedule") or {}
-    if sched.get("interval_s") != config.PILOT_INTERVAL_S or sched.get("cron") != config.PILOT_CRON:
-        problems.append(f"the pilot cadence is 30 minutes (interval_s {config.PILOT_INTERVAL_S}, "
-                        f"cron {config.PILOT_CRON})")
+    interval = config.FED_BOARD_INTERVAL_S if fed else config.PILOT_INTERVAL_S
+    cron = config.FED_BOARD_CRON if fed else config.PILOT_CRON
+    cadences = {(interval, cron)}
+    if combined:
+        cadences.add((900, "*/15 * * * *"))  # Existing Linux timer; the Board fence stays at 30 min.
+    if (sched.get("interval_s"), sched.get("cron")) not in cadences:
+        problems.append(f"the pilot cadence is {interval // 60} minutes (interval_s {interval}, cron {cron})"
+                        + (", or the existing 15 minute Linux timer when combined" if combined else ""))
     if sched.get("timezone") != "UTC":
         problems.append("schedule.timezone must be UTC")
     if sched.get("restart_policy") != "NEVER":
@@ -1863,9 +1877,12 @@ def load_pilot_config(path) -> PilotConfig:
     if not 0 < (cfg.get("cycle_budget_s") or 0) <= config.CYCLE_BUDGET_S:
         problems.append(f"cycle_budget_s must be 1..{config.CYCLE_BUDGET_S}")
     problems += _launcher_problems(cfg)
-    enabled = sorted(s.id for s in config.SOURCES.values() if s.enabled)
+    valid_profile = profile == config.LEGACY_PROFILE or profile in config.FED_BOARD_PROFILES
+    enabled = sorted(s.id for s in config.enabled_sources(profile=profile)) if valid_profile else []
     if sorted(cfg.get("sources") or []) != enabled:
-        problems.append(f"sources must be exactly the four enabled sources {enabled}")
+        scope = ("the existing four and the verified Fed Board tranche" if combined else
+                 "the verified Fed Board tranche" if fed else "the four enabled sources")
+        problems.append(f"sources must be exactly {scope} {enabled}")
     if sorted(cfg.get("streams") or []) != sorted(config.STREAMS):
         problems.append(f"streams must be {sorted(config.STREAMS)}")
     views = cfg.get("views") or {}
@@ -1881,6 +1898,11 @@ def load_pilot_config(path) -> PilotConfig:
     priv, pub = stores.get("private") or {}, stores.get("public") or {}
     if not priv.get("env_prefix") or not pub.get("env_prefix") or priv.get("env_prefix") == pub.get("env_prefix"):
         problems.append("storage.private and storage.public need distinct env_prefix values")
+    prefixes = priv.get("env_prefix"), pub.get("env_prefix")
+    if fed and prefixes != (config.FED_BOARD_PRIVATE_ENV, config.FED_BOARD_PUBLIC_ENV):
+        problems.append("isolated Fed Board profile needs its dedicated News store prefixes")
+    if combined and prefixes != ("NEWS_PRIVATE_", "NEWS_PUBLIC_"):
+        problems.append("combined profile must use the existing News store prefixes")
     if pub.get("prefix") != PUBLIC_PREFIX:
         problems.append(f"storage.public.prefix must be {PUBLIC_PREFIX}")
     if not 1 <= ((cfg.get("retention") or {}).get("snapshots") or 0) <= 10:
@@ -1966,6 +1988,7 @@ def pilot_cycle(private, public, spool, fetch, clock, cfg: PilotConfig, *, commi
         return {"status": "stopped", "stop": marker}
     report = collect_once(private, spool, fetch, clock, streams=list(cfg["streams"]),
                           only_sources=list(cfg["sources"]), budget_s=cfg["cycle_budget_s"],
+                          source_profile=cfg.source_profile,
                           commit_clock=commit_clock, lease_holder=lease_holder,
                           break_stale_lease=break_stale_lease)
     counts = report.manifest["counts"]

@@ -73,6 +73,10 @@ class Source:
     streams: tuple[str, ...]
     enabled: bool = False
     kind: str = "rss"
+    lane: str = "legacy"
+    access: str = "legacy"
+    note: str = ""
+    terms_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -213,6 +217,165 @@ def _build_sources() -> dict[str, Source]:
 
 SOURCES: dict[str, Source] = _build_sources()
 
+# One canonical registry. Research-only entries have no collection route; the
+# three Board entries below are selectable only by the explicit Fed profile.
+LEGACY_PROFILE = "legacy"
+FED_BOARD_PROFILE = "fed-board-rss-v1"
+FED_BOARD_COMBINED_PROFILE = "legacy-plus-fed-board-rss-v1"
+FED_BOARD_PROFILES = frozenset({FED_BOARD_PROFILE, FED_BOARD_COMBINED_PROFILE})
+FED_BOARD_INTERVAL_S = 30 * 60
+FED_BOARD_CRON = "*/30 * * * *"
+FED_BOARD_PRIVATE_ENV = "NEWS_FED_PRIVATE_"
+FED_BOARD_PUBLIC_ENV = "NEWS_FED_PUBLIC_"
+
+_CANDIDATES = (
+    ('fed_press_monetary', 'Federal Reserve — Monetary Policy',
+     'https://www.federalreserve.gov/feeds/press_monetary.xml',
+     'official', 'fed_board_staged', 'Board RSS title, first-party canonical release link, and publisher timestamp only; no description or linked content.', 'https://www.federalreserve.gov/disclaimer.htm'),
+    ('fed_speeches', 'Federal Reserve — Speeches',
+     'https://www.federalreserve.gov/feeds/speeches.xml',
+     'official', 'fed_board_staged', 'Board RSS title, first-party canonical release link, and publisher timestamp only; no description or linked content.', 'https://www.federalreserve.gov/disclaimer.htm'),
+    ('fed_testimony', 'Federal Reserve — Testimony',
+     'https://www.federalreserve.gov/feeds/testimony.xml',
+     'official', 'fed_board_staged', 'Board RSS title, first-party canonical release link, and publisher timestamp only; no description or linked content.', 'https://www.federalreserve.gov/disclaimer.htm'),
+    ('boe_news', 'Bank of England — News',
+     'https://www.bankofengland.co.uk/rss/news',
+     'official', 'pending_reuse_and_rate', 'Reported 50 items. Site terms generally limit default copying to noncommercial personal/internal use.', 'https://www.bankofengland.co.uk/legal/'),
+    ('boj_whatsnew', "Bank of Japan — What's New",
+     'https://www.boj.or.jp/en/rss/whatsnew.xml',
+     'official', 'pending_reuse_and_rate', 'Reported 43 alert/index entries, not full text. Attribution applies and commercial reproduction needs advance permission.', 'https://www.boj.or.jp/en/copyright.htm'),
+    ('ecb_publications', 'ECB — Publications',
+     'https://www.ecb.europa.eu/rss/pub.html',
+     'official', 'pending_reuse_and_rate', '15 items 2026-12-13. Dedupe speeches against the ECB speeches dataset and BIS speeches corpus; count once.', None),
+    ('treasurydirect_mspd', 'TreasuryDirect — Monthly Statement of the Public Debt',
+     'https://www.treasurydirect.gov/rss/mspd.xml',
+     'official', 'pending_reuse_and_rate', '138 items 2026-12-13.', None),
+    ('nasdaq_trader_trade_halts', 'Nasdaq Trader — Trade Halts',
+     'https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts',
+     'official', 'pending_reuse_and_rate', '11 items 2026-12-13.', None),
+    ('nasdaq_trader_current_headlines', 'Nasdaq Trader — Current Headlines',
+     'https://www.nasdaqtrader.com/rss.aspx?categorylist=2%2C6%2C7&feed=currentheadlines',
+     'official', 'pending_reuse_and_rate', '35 items 2026-12-13.', None),
+    ('bbc_business', 'BBC News — Business',
+     'https://feeds.bbci.co.uk/news/business/rss.xml',
+     'general_media', 'pending_reuse_and_rate', '55 items 2026-12-13. Distinct from the existing BBC World feed.', None),
+    ('guardian_business', 'The Guardian — Business',
+     'https://www.theguardian.com/business/rss',
+     'general_media', 'pending_reuse_and_rate', '20 items 2026-12-13 (redirects to /us/business/rss). Distinct from the existing Guardian World feed.', None),
+    ('axios_feed', 'Axios',
+     'https://api.axios.com/feed/',
+     'general_media', 'pending_reuse_and_rate', '100 items, full text in feed (content:encoded), 2026-12-13.', None),
+    ('investing_stock_market', 'Investing.com — Stock Market News',
+     'https://www.investing.com/rss/news_25.rss',
+     'general_media', 'pending_reuse_and_rate', '10 items 2026-12-13. Held: summary-only feed, article 403 on direct fetch 2026-12-13. High duplicate-wire-rewrite rate; dedupe.', None),
+    ('benzinga_feed', 'Benzinga',
+     'https://www.benzinga.com/feed',
+     'general_media', 'pending_reuse_and_rate', "25 items 2026-12-13. feeds.benzinga.com/benzinga (the doc's matrix URL) closed the connection the same day; this URL worked.", None),
+    ('nasdaq_stocks', 'Nasdaq — Stocks',
+     'https://www.nasdaq.com/feed/rssoutbound?category=Stocks',
+     'general_media', 'pending_reuse_and_rate', '15 items 2026-12-13. Held: summary-only feed, article 403 on direct fetch 2026-12-13. Syndicated partner content mixed in.', None),
+    ('nasdaq_markets', 'Nasdaq — Markets',
+     'https://www.nasdaq.com/feed/rssoutbound?category=Markets',
+     'general_media', 'pending_reuse_and_rate', '15 items 2026-12-13. Held: summary-only feed, article 403 on direct fetch 2026-12-13.', None),
+    ('investorplace_feed', 'InvestorPlace',
+     'https://investorplace.com/feed/',
+     'general_media', 'pending_reuse_and_rate', '50 items 2026-12-13 via FeedBurner. Retail-picks angle; label opinion/picks separately from news.', None),
+    ('marketbeat_feed', 'MarketBeat',
+     'https://www.marketbeat.com/feed/',
+     'general_media', 'pending_reuse_and_rate', '100 items 2026-12-13. The Dec 12-verified /rss.ashx returned HTML, not RSS, on 2026-12-13; /feed/ is the working route. Held: summary-only feed, article 403 on direct fetch 2026-12-13.', None),
+    ('yahoo_finance_qqq', 'Yahoo Finance — QQQ headlines',
+     'https://feeds.finance.yahoo.com/rss/2.0/headline?s=QQQ&region=US&lang=en-US',
+     'general_media', 'pending_reuse_and_rate', "19 items 2026-12-13. Per-ticker route only: the doc's finance.yahoo.com/rss/topstories and /news/rssindex both 404.", None),
+    ('cnbc_top_news', 'CNBC — Top News',
+     'https://www.cnbc.com/id/100003114/device/rss/rss.html',
+     'general_media', 'pending_reuse_and_rate', 'Reported 30 items. CNBC Pro articles are excluded, not alternative retrieval targets.', None),
+    ('cnbc_finance', 'CNBC — Finance',
+     'https://www.cnbc.com/id/10000664/device/rss/rss.html',
+     'general_media', 'pending_reuse_and_rate', '30 items 2026-12-13.', None),
+    ('cnbc_earnings', 'CNBC — Earnings',
+     'https://www.cnbc.com/id/15839135/device/rss/rss.html',
+     'general_media', 'pending_reuse_and_rate', '30 items 2026-12-13.', None),
+    ('globalnews_money', 'Global News — Money',
+     'https://globalnews.ca/money/feed/',
+     'general_media', 'pending_reuse_and_rate', '10 items 2026-12-13. Original company coverage was a Dec 10 verified starting-set outlet.', None),
+    ('fox_business_markets', 'Fox Business — Markets',
+     'https://moxie.foxbusiness.com/google-publisher/markets.xml',
+     'general_media', 'pending_reuse_and_rate', '25 items 2026-12-13.', None),
+    ('nypost_business', 'New York Post — Business',
+     'https://nypost.com/business/feed/',
+     'general_media', 'pending_reuse_and_rate', '20 items 2026-12-13.', None),
+    ('business_insider_all', 'Business Insider',
+     'https://feeds.businessinsider.com/custom/all',
+     'general_media', 'pending_reuse_and_rate', '20 Atom entries 2026-12-13; feed labels itself as excluding premium content.', None),
+    ('tagesschau_finance', 'Tagesschau — Finance (German)',
+     'https://www.tagesschau.de/wirtschaft/finanzen/index~rss2.xml',
+     'general_media', 'pending_reuse_and_rate', 'Reported 22 items. Publisher limits use to private, noncommercial use and generally prohibits publication except explicit CC material.', 'https://www.tagesschau.de/mehr/rss-feeds/index.html'),
+    ('google_blog', 'Google — Official Blog',
+     'https://blog.google/rss/',
+     'general_media', 'pending_reuse_and_rate', '20 items 2026-12-13. Issuer statements; descriptions are previews, follow the canonical link for the statement.', None),
+    ('fed_press_all', 'Federal Reserve — All Press Releases',
+     'https://www.federalreserve.gov/feeds/press_all.xml',
+     'discovery', 'unverified_route', 'Reported 20 items. Overlaps the monetary-policy feed; a future review must select one or deduplicate by original release.', None),
+    ('ap_financial_markets_gnews', 'AP News — Financial Markets (Google News bridge)',
+     'https://news.google.com/rss/search?q=when:24h+site:apnews.com/hub/financial-markets&hl=en-US&gl=US&ceid=US:en',
+     'discovery', 'unverified_route', 'The Google News bridge reportedly returned zero items. Discovery only; count syndicated copies once against the original wire.', None),
+    ('globenewswire_public_companies', 'GlobeNewswire — Public Companies',
+     'https://www.globenewswire.com/RssFeed/orgclass/1/feedTitle/GlobeNewswire%20-%20News%20about%20Public%20Companies',
+     'discovery', 'unverified_route', '403 on 2026-12-13. Issuer releases; quota and reuse unverified.', None),
+    ('motley_fool_partner', 'The Motley Fool — Partner Feed',
+     'https://www.fool.com/a/feeds/partner/googlechromefollow?chan=quimby',
+     'discovery', 'unverified_route', '401 on 2026-12-13.', None),
+    ('sec_edgar_8k_atom', 'SEC EDGAR — Current 8-K Atom',
+     'https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K&company=&dateb=&owner=include&count=100&output=atom',
+     'discovery', 'unverified_route', 'Reported HTTP 403; no retry or alternative access route is part of this release.', None),
+    ('treasurydirect_announced', 'TreasuryDirect — Offering Announcements',
+     'https://www.treasurydirect.gov/TA_WS/securities/announced/rss',
+     'discovery', 'unverified_route', 'Reported HTTP 406; the distinct MSPD feed returned data.', None),
+    ('federal_register', 'Federal Register',
+     'https://www.federalregister.gov/',
+     'prior_proposal', 'excluded_from_collection', 'Carried from #468 for inventory only. This is a public reference page, not an enabled collection or fallback route.', None),
+    ('gdelt', 'GDELT DOC 2.0',
+     'https://www.gdeltproject.org/',
+     'prior_proposal', 'excluded_from_collection', 'Carried from #468 for inventory only. This is a public reference page, not an enabled collection or fallback route.', None),
+    ('bls_release_schedule', 'BLS Release Schedule',
+     'https://www.bls.gov/schedule/',
+     'prior_proposal', 'excluded_from_collection', 'Carried from #468 for inventory only. This is a public reference page, not an enabled collection or fallback route.', None),
+    ('reuters', 'Reuters',
+     'https://www.reuters.com/',
+     'prior_proposal', 'excluded_from_collection', 'Carried from #468 for inventory only. This is a public reference page, not an enabled collection or fallback route.', None),
+    ('ap', 'AP',
+     'https://apnews.com/',
+     'prior_proposal', 'excluded_from_collection', 'Carried from #468 for inventory only. This is a public reference page, not an enabled collection or fallback route.', None),
+    ('bloomberg', 'Bloomberg',
+     'https://www.bloomberg.com/',
+     'prior_proposal', 'excluded_from_collection', 'Carried from #468 for inventory only. This is a public reference page, not an enabled collection or fallback route.', None),
+    ('dow_jones', 'Dow Jones',
+     'https://www.dowjones.com/',
+     'prior_proposal', 'excluded_from_collection', 'Carried from #468 for inventory only. This is a public reference page, not an enabled collection or fallback route.', None),
+)
+for _id, _name, _url, _lane, _access, _note, _terms in _CANDIDATES:
+    if _id in SOURCES:
+        raise ValueError(f"duplicate source id {_id}")
+    SOURCES[_id] = Source(_id, _name, _url, ("oil", "ai_buildout"),
+                          kind="fed_board_rss" if _access == "fed_board_staged" else "rss",
+                          lane=_lane, access=_access, note=_note, terms_url=_terms)
+
+FED_BOARD_SOURCE_IDS = frozenset(s.id for s in SOURCES.values() if s.access == "fed_board_staged")
+
+
+def source_roster(profile: str = LEGACY_PROFILE, sources=None) -> dict[str, Source]:
+    access = {
+        LEGACY_PROFILE: {"legacy"},
+        FED_BOARD_PROFILE: {"fed_board_staged"},
+        FED_BOARD_COMBINED_PROFILE: {"legacy", "fed_board_staged"},
+    }.get(profile)
+    if access is None:
+        raise ValueError(f"unknown source profile: {profile}")
+    if sources is None:
+        sources = SOURCES
+    return {sid: s for sid, s in sources.items() if s.access in access}
+
+
 # ── Streams: keywords/exclusions from rss_collect.py, rules from mediaflow_classify.py ──
 OIL = Stream(
     id="oil",
@@ -283,7 +446,9 @@ def rules_digest(streams: dict[str, Stream] = STREAMS) -> str:
     })
 
 
-def config_digest(sources: dict[str, Source] = SOURCES, streams: dict[str, Stream] = STREAMS) -> str:
+def config_digest(sources: dict[str, Source] | None = None, streams: dict[str, Stream] = STREAMS) -> str:
+    if sources is None:
+        sources = source_roster()
     return _digest({
         "schema": SCHEMA_VERSION, "adapter": ADAPTER_VERSION, "rules": rules_digest(streams),
         "sources": {s.id: [s.name, s.url, list(s.streams), s.enabled] for s in sources.values()},
@@ -293,11 +458,17 @@ def config_digest(sources: dict[str, Source] = SOURCES, streams: dict[str, Strea
 
 
 def enabled_sources(sources: dict[str, Source] = SOURCES, streams=None,
-                    extra: tuple[str, ...] = ()) -> list[Source]:
-    """Enabled sources for the selected streams; `extra` enables named source ids explicitly."""
+                    extra: tuple[str, ...] = (), profile: str = LEGACY_PROFILE) -> list[Source]:
+    """Manual overrides keep the legacy roster; only the named profile admits Board RSS."""
     wanted = set(streams or STREAMS)
-    unknown = set(extra) - set(sources)
+    roster = source_roster(profile, sources)
+    unknown = set(extra) - set(roster)
     if unknown:
-        raise ValueError(f"unknown source ids: {sorted(unknown)}")
-    return [s for s in sources.values()
+        raise ValueError(f"unknown source ids or source not cleared for this profile: {sorted(unknown)}")
+    if profile in FED_BOARD_PROFILES:
+        if extra:
+            raise ValueError("Fed Board profiles do not accept manual source overrides")
+        return [s for s in roster.values() if (s.enabled or s.access == "fed_board_staged")
+                and wanted.intersection(s.streams)]
+    return [s for s in roster.values()
             if (s.enabled or s.id in extra) and wanted.intersection(s.streams)]
