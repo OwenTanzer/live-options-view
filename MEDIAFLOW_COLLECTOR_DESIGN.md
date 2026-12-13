@@ -72,6 +72,9 @@ class Source:
     enabled: bool = True            # all 83 enabled (decision 1)
     kind: str = "rss"               # see kind values below
     via: str = "direct"             # "direct" | "archiveis"
+    lane: str = "existing"          # "existing" | "official" | "general_media" | "discovery"
+    access: str = "existing"        # "existing" | "enabled" | "pending_reuse" | "unverified"
+    note: str = ""                  # verification evidence / activation condition
 
 SOURCES: dict[str, Source]  # id -> Source; a dict, because archive.collect_once(source_set=...)
                          # passes the catalog to config.enabled_sources / config_digest, which call .values() on it
@@ -84,6 +87,22 @@ def enabled_sources() -> dict[str, Source]:
 - `"rss"` / `"federal_register"` / `"gdelt"` / `"ics"` route to existing `rss.fetch_source` / `api.PARSERS` (pure parsers, no network/clock).
 - `"paid"` routes to `adapters/paid.py`, which retrieves via `archiveis.fetch_archived` and returns raw entries.
 - `"bluesky"` is intentionally absent (social, out of scope).
+
+**Free same-day expansion (2026-12-13):** 34 sources from the shared
+free-same-day-sites doc, tiered by that doc's guardrail ("before
+automating: confirm reuse and allowed request rates … no feed has been
+activated"). `lane="official"` (9 primary-source feeds: Fed
+monetary/speeches/testimony, BoE, BoJ, ECB, TreasuryDirect MSPD, Nasdaq
+Trader halts/headlines) is enabled. `lane="general_media"` (19 verified
+free feeds): the 15 giving same-day full text in the feed or at the
+linked article (2026-12-13 check) are enabled; the 4 whose article
+returned 403 stay disabled with `access="pending_reuse"`.
+`lane="discovery"` (6 routes that did not verify as feeds, or duplicate an
+enabled feed) is catalogued disabled with `access="unverified"` and the
+observed failure in `note`. Paywalled outlets, key-required APIs and
+evaluation-only corpora are not registry lines. Full mapping, Dec 13
+verification table, conflicts with the paid lane, and the activation
+checklist: `MEDIAFLOW_FREE_SOURCES.md`. Registry total 124, enabled 114.
 
 ### 5.2 `archiveis.fetch_archived(url)`
 
