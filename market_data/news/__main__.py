@@ -14,6 +14,7 @@
                                   [--prices FILE] [--instrument etf.qqq] [--series ...] [--date YYYY-MM-DD]
                                   [--rows-per-page N] [--page-bytes N] [--max-pages N] (limits only lower the defaults)
   python -m market_data.news sources
+  python -m market_data.news source-catalog  # report-only candidate inventory
   python -m market_data.news prices-from-sidecars (--dir MIRROR | --date YYYYMMDD) --out FILE
       read-only: collector provenance sidecars -> last-trade underlying_quote records (midpoints excluded);
       --date lists/reads intraday/YYYYMMDD/ only, with PRICE_SIDECAR_R2_* read/list credentials.
@@ -150,6 +151,7 @@ def main(argv=None) -> int:
     for flag in ("rows-per-page", "page-bytes", "max-pages", "segments-per-page", "index-views", "index-bytes"):
         bv.add_argument(f"--{flag}", type=int)
     sub.add_parser("sources", help="list configured sources and streams")
+    sub.add_parser("source-catalog", help="show the offline inventory of inactive source candidates")
     sp = sub.add_parser("prices-from-sidecars", help="last-trade price records from collector provenance "
                                                    "sidecars (read-only, intraday/ only)")
     src = sp.add_mutually_exclusive_group(required=True)
@@ -198,6 +200,10 @@ def main(argv=None) -> int:
     rv.add_argument("--observations-store", help="local news archive whose collected revisions annotations may target")
     rv.add_argument("--out", required=True)
     args = p.parse_args(argv)
+
+    if args.cmd == "source-catalog":
+        print(Path(__file__).with_name("source-catalog.json").read_text(encoding="utf-8"), end="")
+        return 0
 
     if args.cmd == "sources":
         for s in config.SOURCES.values():

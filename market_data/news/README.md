@@ -433,3 +433,27 @@ and what activation still needs. Tests (authored, NOT RUN): `tests/test_news_gen
 ## P1: research captures and annotations (local, inactive)
 
 `research.py` keeps a separate research ledger (`news/v1/research/`) of prepared research captures and versioned annotations (positioning / institutional pressure), with collector, archive, publication (hindsight) and research visibility. `research-import`, `research-settle` and `research-view` work on local stores only. The view module `site/js/news-research.js` is not loaded by the site. See [RESEARCH.md](RESEARCH.md).
+
+## MediaFlow candidate source catalog
+
+`python -m market_data.news source-catalog` reads a local JSON inventory. It
+does not fetch a feed, write an archive, or configure a collection job.
+The inventory preserves 34 candidates from [#476][candidate-expansion] and
+seven proposals from [#468][candidate-base]. All are inactive and absent from
+the runtime source map: neither the existing `collect-once --enable-source`
+override nor the pilot configuration can select them. The current pilot,
+source digest, schedules, and collection/publish paths are unchanged.
+
+Access observations in the catalog are reported research, not reusable-content
+or rate approval. Before enabling a candidate, record applicable terms for the
+specific endpoint and intended use (including storage and any display or
+redistribution), the provider's permitted automated rate and cadence, permitted
+fields, and attribution. Verify canonical/duplicate handling and keep publisher,
+revision, and first-observed timestamps distinct. An accessible RSS feed or
+article is not sufficient. Tagesschau, Bank of England, and Bank of Japan have
+publisher-specific restrictions documented in the catalog. Blocked routes,
+paid wires, archive fallbacks, and additional adapters are not part of this
+release.
+
+[candidate-expansion]: https://github.com/OwenTanzer/live-options-view/pull/476
+[candidate-base]: https://github.com/OwenTanzer/live-options-view/pull/468
