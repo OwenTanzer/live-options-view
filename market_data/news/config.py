@@ -1,11 +1,11 @@
 """Sources, topic streams and deterministic rules for the news archive.
 
 Feed URLs, relevance keywords, exclusions and category rules are copied
-verbatim from the pinned prototypes (see SOURCE_BASELINES). Only the four
-fixture-backed sources are enabled; every other source is configured but
-disabled until a release step enables it. Relevance and categories are
-versioned enrichment (classify.py), not collection filters: every entry of an
-enabled source is archived as an observation.
+verbatim from the pinned prototypes (see SOURCE_BASELINES). All 83 configured
+sources are enabled (MediaFlow enable-all, 2026-12-05); a run fetches every
+enabled source, with no clearance check. Relevance and
+categories are versioned enrichment (classify.py), not collection filters:
+every entry of an enabled source is archived as an observation.
 """
 
 from __future__ import annotations
@@ -34,6 +34,14 @@ SOURCE_BASELINES = {
 REQUEST_TIMEOUT_S = 20
 MAX_RETRIES = 2
 RETRY_BACKOFF_S = (2.0, 4.0)
+# archive.is close-and-reopen retry (2026-12-07): each attempt is a fresh
+# browser; a challenge page counts as a failed attempt, not a snapshot. Five
+# attempts per cycle, then the next 15-minute cycle retries again — so an
+# article is retried until it lands, without one cycle hanging on it.
+# Proven 2026-12-07: a fresh attempt captured the Bloomberg Hochul article
+# (archive.li/pv8Pa) after earlier attempts drew image challenges.
+ARCHIVE_MAX_ATTEMPTS = 5
+ARCHIVE_RETRY_BACKOFF_S = (2.0, 4.0, 8.0, 16.0)
 MAX_CONCURRENT_SOURCES = 4
 CYCLE_BUDGET_S = 180
 INTERVAL_S = 900
@@ -188,8 +196,10 @@ AI_FEEDS = {
     "Reddit r/artificial": "https://www.reddit.com/r/artificial/.rss",
 }
 
-# The fixture-backed first slice. Everything else stays disabled.
-ENABLED_SOURCE_NAMES = frozenset({"OilPrice.com", "EIA Today in Energy", "TechCrunch", "Ars Technica"})
+# MediaFlow enable-all (2026-12-05): every configured source is enabled and
+# a run fetches every enabled source, with no clearance check. Derived from
+# the feed dicts so the set cannot drift.
+ENABLED_SOURCE_NAMES = frozenset(OIL_FEEDS) | frozenset(AI_FEEDS)
 
 
 def _build_sources() -> dict[str, Source]:
@@ -286,9 +296,12 @@ def rules_digest(streams: dict[str, Stream] = STREAMS) -> str:
 def config_digest(sources: dict[str, Source] = SOURCES, streams: dict[str, Stream] = STREAMS) -> str:
     return _digest({
         "schema": SCHEMA_VERSION, "adapter": ADAPTER_VERSION, "rules": rules_digest(streams),
-        "sources": {s.id: [s.name, s.url, list(s.streams), s.enabled] for s in sources.values()},
+        # kind joins the row only for non-RSS sources, so the pilot's digest is unchanged.
+        "sources": {s.id: [s.name, s.url, list(s.streams), s.enabled] + ([s.kind] if s.kind != "rss" else [])
+                    for s in sources.values()},
         "bounds": [REQUEST_TIMEOUT_S, MAX_RETRIES, list(RETRY_BACKOFF_S), MAX_CONCURRENT_SOURCES,
-                   CYCLE_BUDGET_S, MAX_RESPONSE_BYTES, MAX_EXCERPT_CHARS],
+                   CYCLE_BUDGET_S, MAX_RESPONSE_BYTES, MAX_EXCERPT_CHARS,
+                   ARCHIVE_MAX_ATTEMPTS, list(ARCHIVE_RETRY_BACKOFF_S)],
     })
 
 
