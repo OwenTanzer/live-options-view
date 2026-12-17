@@ -6,6 +6,10 @@
       sources (direct first, archive.is fallback; paid wires via archive.is).
       Runs ONE cycle; no schedule is installed — the 15-minute cadence comes
       from an external timer.
+      --backend annas_archive runs the parallel Anna's Archive pipeline
+      instead: paid wires become Anna's Archive magazine searches
+      (metadata only, issue date unverified), direct sources stay direct
+      with no Anna's fallback. See MEDIAFLOW_ANNAS_ARCHIVE.md.
   python -m market_data.news enrich       [--store DIR] [--spool DIR]
   python -m market_data.news verify       [--store DIR]
   python -m market_data.news replay       [--store DIR]
@@ -120,6 +124,8 @@ def main(argv=None) -> int:
     c.add_argument("--full-replay", action="store_true", help="read every committed run; do not use or save the checkpoint")
     mc = sub.add_parser("mediaflow-cycle", help="one MediaFlow 15-minute collection cycle (no schedule installed)")
     common(mc, writes=True)
+    mc.add_argument("--backend", choices=cycle.BACKENDS, default="archiveis",
+                    help="archiveis (original) or annas_archive (parallel Anna's Archive pipeline)")
     hc = sub.add_parser("checkpoint", help="history checkpoint: status, compare with full replay, or rebuild")
     common(hc, writes=True)
     hc.add_argument("action", choices=("status", "compare", "rebuild"))
@@ -158,7 +164,9 @@ def main(argv=None) -> int:
     bv.add_argument("--date", action="append", help="UTC date (repeatable; default: every date up to --as-of)")
     for flag in ("rows-per-page", "page-bytes", "max-pages", "segments-per-page", "index-views", "index-bytes"):
         bv.add_argument(f"--{flag}", type=int)
-    sub.add_parser("sources", help="list configured sources and streams")
+    srcs = sub.add_parser("sources", help="list configured sources and streams")
+    srcs.add_argument("--backend", choices=cycle.BACKENDS, default="archiveis",
+                      help="annas_archive lists the parallel pipeline's catalog")
     sp = sub.add_parser("prices-from-sidecars", help="last-trade price records from collector provenance "
                                                    "sidecars (read-only, intraday/ only)")
     src = sp.add_mutually_exclusive_group(required=True)
@@ -209,7 +217,9 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
 
     if args.cmd == "sources":
-        for s in registry.SOURCES.values():
+        catalog = (registry.annas_archive_sources()
+                   if args.backend == "annas_archive" else registry.SOURCES)
+        for s in catalog.values():
             print(f"{'ENABLED ' if s.enabled else 'disabled'}  {s.id:40s} {s.kind:16s} {s.via:10s} "
                   f"{s.lane:14s} {s.access:14s} {','.join(s.streams):18s} {s.url}")
         print(f"config_digest={config.config_digest()} rules_digest={config.rules_digest()}")
@@ -257,7 +267,8 @@ def main(argv=None) -> int:
             # external timer. cycle.run raises ValueError when the registry
             # is empty — that is the safe default, not a crash.
             report = cycle.run(store, args.spool, fixed_or_real_clock(args.clock),
-                               break_stale_lease=args.break_stale_lease)
+                               break_stale_lease=args.break_stale_lease,
+                               backend=args.backend)
             m = report.manifest
             print(json.dumps({"run_id": report.run_id, "status": m["status"], "committed_at": m["committed_at"],
                               "counts": m["counts"], "enrichment": {k: m["enrichment"][k] for k in ("status", "classified", "failed")},

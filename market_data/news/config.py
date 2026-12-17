@@ -42,6 +42,11 @@ RETRY_BACKOFF_S = (2.0, 4.0)
 # (archive.li/pv8Pa) after earlier attempts drew image challenges.
 ARCHIVE_MAX_ATTEMPTS = 5
 ARCHIVE_RETRY_BACKOFF_S = (2.0, 4.0, 8.0, 16.0)
+# Anna's Archive parallel pipeline (2026-12-17, adapters/annas_archive.py):
+# search-and-metadata only. A browser check is not re-drawn by reopening the
+# way archive.is challenges are, so attempts stay low and the next cycle is
+# the real retry.
+ANNAS_MAX_ATTEMPTS = 2
 MAX_CONCURRENT_SOURCES = 4
 CYCLE_BUDGET_S = 180
 INTERVAL_S = 900
