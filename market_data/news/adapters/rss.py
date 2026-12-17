@@ -28,8 +28,10 @@ class FetchError(Exception):
 class FetchResponse:
     status: int
     body: bytes
-    # Provenance for archive.is fallback retrieval (see adapters/archiveis.py).
-    # "direct" for a direct fetch; "archiveis" when the body came from a snapshot.
+    # Provenance for archive retrieval (adapters/archiveis.py, and the
+    # parallel Anna's Archive pipeline in adapters/annas_archive.py).
+    # "direct" for a direct fetch; "archiveis" when the body came from a
+    # snapshot; "annas_archive" when it is a search-results page.
     via: str = "direct"
     archive_url: str | None = None
     archived_at: str | None = None
@@ -131,6 +133,11 @@ def parser_for(source):
     kind = getattr(source, "kind", "rss")
     if kind == "rss":
         return parse_feed
+    if kind == "annas_archive":
+        # Local import: annas_archive.py also holds the fetch helper, and
+        # api.py's parser registry must stay pure (no fetch dependency).
+        from .annas_archive import parse_search_results
+        return parse_search_results
     from .api import PARSERS  # local import: api.py must not depend on fetching
     try:
         return PARSERS[kind]
@@ -180,11 +187,11 @@ def fetch_source(source, fetch, clock, sleep=time.sleep,
                 except ValueError as exc:
                     result.status, result.error = "parse_error", str(exc)[:300]
                     return result
-                if getattr(resp, "via", "direct") == "archiveis":
+                if getattr(resp, "via", "direct") in ("archiveis", "annas_archive"):
                     # Provenance survives normalization into the observation.
                     for entry in result.entries:
                         cats = list(entry.get("categories") or [])
-                        cats.append("via:archiveis")
+                        cats.append(f"via:{resp.via}")
                         if resp.archive_url:
                             cats.append(f"archive_url:{resp.archive_url}")
                         if resp.archived_at:

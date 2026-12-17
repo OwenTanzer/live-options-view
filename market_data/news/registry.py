@@ -13,8 +13,8 @@ class Source:
     url: str
     streams: tuple[str, ...]
     enabled: bool = True
-    kind: str = "rss"  # "rss" | "federal_register" | "gdelt" | "ics" | "paid"
-    via: str = "direct"  # "direct" | "archiveis"
+    kind: str = "rss"  # "rss" | "federal_register" | "gdelt" | "ics" | "paid" | "annas_archive"
+    via: str = "direct"  # "direct" | "archiveis" | "annas_archive"
     # Expansion provenance (2026-12-13). `lane` groups the free-same-day
     # catalog; `access` records why a source is or is not switched on.
     # Neither field is a collection filter: `enabled` alone decides that,
@@ -356,3 +356,61 @@ def enabled_sources() -> dict[str, Source]:
 def by_kind(kind: str) -> dict[str, Source]:
     """Sources matching the given kind."""
     return {sid: s for sid, s in SOURCES.items() if s.kind == kind}
+
+
+# ── Anna's Archive parallel pipeline (2026-12-17) ──────────────────────────
+#
+# A second catalog for the second pipeline, deliberately NOT merged into
+# SOURCES above: the archive.is pipeline's registry, counts, and digest are
+# unchanged, and this catalog runs only when a cycle is explicitly started
+# with backend="annas_archive".
+#
+# The swap is exactly where archive.is was load-bearing: the four paid
+# wires (kind="paid", via="archiveis") become Anna's Archive magazine
+# searches (kind="annas_archive", via="annas_archive"). Every direct source
+# carries over unchanged. There is no Anna's fallback for a failed direct
+# fetch: search results are not feed/listing HTML, and substituting stale
+# magazine records for a failed feed would pollute the archive.
+#
+# Queries are the literal outlet names (AP expanded). They are the tuning
+# surface for whoever works the sources next: e.g. Bloomberg's magazine is
+# Businessweek, Dow Jones coverage may want a Wall Street Journal query —
+# change the query here, in one place, and the source id stays stable.
+_ANNAS_QUERIES = {
+    "reuters": "Reuters",
+    "ap": "Associated Press",
+    "bloomberg": "Bloomberg",
+    "dow_jones": "Dow Jones",
+}
+
+
+def annas_archive_sources() -> dict[str, Source]:
+    """Enabled catalog for the Anna's Archive pipeline.
+
+    Same enabled set as enabled_sources(), with the paid archive.is wires
+    replaced by Anna's Archive searches. Ids gain an _annas suffix so
+    observations from the two pipelines can never be confused.
+    """
+    from dataclasses import replace
+
+    from .adapters.annas_archive import search_url
+
+    out: dict[str, Source] = {}
+    for src in enabled_sources().values():
+        if src.kind == "paid":
+            query = _ANNAS_QUERIES.get(src.id, src.name)
+            swapped = replace(
+                src,
+                id=f"{src.id}_annas",
+                name=f"{src.name} (Anna's Archive)",
+                url=search_url(query),
+                kind="annas_archive",
+                via="annas_archive",
+                note=(f"Anna's Archive magazine search for {query!r}, "
+                      "metadata only; issue date unverified. Replaces the "
+                      "archive.is paid-wire route in this pipeline only."),
+            )
+            out[swapped.id] = swapped
+        else:
+            out[src.id] = src
+    return out
