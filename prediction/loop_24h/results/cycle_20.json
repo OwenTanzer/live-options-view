@@ -1,0 +1,10 @@
+{
+ "cycle": 20,
+ "ran_at_utc": "2026-11-29T20:04:34Z",
+ "variant_id": "AC-c1c4-30m",
+ "script": "test_c1c4_30m.py",
+ "exit": 0,
+ "stdout": "train rows 32290, weights [ 0.0029  0.0172 -0.0175 -0.0059  0.0116  0.0011], intercept -0.0107; coins with 30m presence>=0.9: 21/29 (dropped: ['AAVE', 'ASTER', 'BNB', 'CRO', 'PEPE', 'SHIB', 'VVV', 'WLFI'])\n  FINAL: ungated n=10087 dir 50.28% MAE 0.391 vs zero 0.3911 | gated n=4334 dir 48.57% MAE 0.3794 vs zero 0.3789\n  FINAL2: ungated n=20900 dir 50.51% MAE 0.464 vs zero 0.4644 | gated n=8686 dir 52.3% MAE 0.4479 vs zero 0.4487\nwrote /home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_c1c4_30m_20261128.json\n/home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/direct_horizons.py:49: RuntimeWarning: Mean of empty slice\n  board = np.nanmean(np.where(np.isfinite(rets), rets, np.nan), axis=1)\n/home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/direct_horizons.py:61: RuntimeWarning: All-NaN slice encountered\n  med = np.nanmedian(vols[lo:i + 1], axis=0)\n/home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_c1c4_30m.py:41: RuntimeWarning: Mean of empty slice\n  board = np.nanmean(np.where(np.isfinite(rets), rets, np.nan), axis=1)\n",
+ "result_file": "test_c1c4_30m_20261128.json",
+ "note": null
+}

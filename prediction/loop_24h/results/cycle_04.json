@@ -1,0 +1,10 @@
+{
+ "cycle": 4,
+ "ran_at_utc": "2026-11-29T04:04:38Z",
+ "variant_id": "D-board-reversal-skip",
+ "script": "test_board_reversal_skip.py",
+ "exit": 0,
+ "stdout": "FINAL: all n=17639 dir 52.33% | no-reversal n=9957 dir 52.52% | C1C4 n=10206 dir 54.61% | C1C4+no-rev n=6085 dir 54.25%\nFINAL2: all n=35123 dir 51.08% | no-reversal n=20047 dir 50.65% | C1C4 n=17829 dir 51.78% | C1C4+no-rev n=10769 dir 50.76%\nwrote /home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_board_reversal_skip_20261128.json\n/home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_board_reversal_skip.py:34: RuntimeWarning: Mean of empty slice\n  board1 = np.nanmean(np.where(np.isfinite(rets1), rets1, np.nan), axis=1)\n",
+ "result_file": "test_board_reversal_skip_20261128.json",
+ "note": null
+}

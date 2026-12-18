@@ -1,0 +1,101 @@
+{
+ "generated_at_utc": "2026-11-28T19:23:37.836519+00:00",
+ "results": [
+  {
+   "check": "tail_vs_full",
+   "pass": true,
+   "max_abs_diff": 0.0,
+   "full_s": 68.9,
+   "tail_s": 18.1,
+   "worst_features": [
+    [
+     "r1",
+     0.0
+    ],
+    [
+     "r3",
+     0.0
+    ],
+    [
+     "r6",
+     0.0
+    ],
+    [
+     "r12",
+     0.0
+    ],
+    [
+     "r24",
+     0.0
+    ]
+   ]
+  },
+  {
+   "check": "hour_forecast",
+   "pass": true,
+   "step1_max_abs_diff": 0.0,
+   "sum60_signols_max_abs_diff": 0.0,
+   "sum60_ols_max_abs_diff": 0.0,
+   "rank_order_identical": true,
+   "top_pick": "HYPE",
+   "selective_F7": [
+    "LINK"
+   ],
+   "runtime_s": 17.4
+  },
+  {
+   "check": "heldout_final2",
+   "pass": true,
+   "denom": 622605,
+   "ref_denom": 622593,
+   "full": {
+    "n": 494779,
+    "direction_pct": 52.37,
+    "direction_cond_pct": 55.25,
+    "mae_pp": 0.1296,
+    "zero_mae_pp": 0.0931,
+    "beats_zero_mae": false,
+    "corr": 0.1083,
+    "pred_pos_pct": 46.7,
+    "act_pos_pct": 46.9,
+    "mean_pred_pp": -0.0108,
+    "mean_actual_pp": -0.0009,
+    "se_dir_pp": 0.07,
+    "coverage_pct": 79.47
+   },
+   "base": {
+    "n": 20664,
+    "direction_pct": 61.57,
+    "direction_cond_pct": 64.65,
+    "mae_pp": 0.2095,
+    "zero_mae_pp": 0.1,
+    "beats_zero_mae": false,
+    "corr": 0.2484,
+    "pred_pos_pct": 45.8,
+    "act_pos_pct": 46.6,
+    "mean_pred_pp": -0.0207,
+    "mean_actual_pp": -0.0018,
+    "se_dir_pp": 0.34,
+    "coverage_pct": 3.32
+   },
+   "f7": {
+    "n": 7945,
+    "direction_pct": 63.8,
+    "direction_cond_pct": 66.43,
+    "mae_pp": 0.2,
+    "zero_mae_pp": 0.0853,
+    "beats_zero_mae": false,
+    "corr": 0.2974,
+    "pred_pos_pct": 45.8,
+    "act_pos_pct": 46.5,
+    "mean_pred_pp": -0.0195,
+    "mean_actual_pp": -0.0016,
+    "se_dir_pp": 0.54,
+    "coverage_pct": 1.28
+   },
+   "f7_calibrated_mae_pp": 0.0802,
+   "f7_zero_mae_pp": 0.0853,
+   "q90_used": 0.18170618414878847
+  }
+ ]
+}

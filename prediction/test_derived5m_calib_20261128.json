@@ -1,0 +1,56 @@
+{
+ "variant": "derived-5m-calibration",
+ "method": "calibration slope b (through-origin) fitted on FINAL, applied to FINAL2; chain weights overlap FINAL, the slope itself is out-of-sample on FINAL2",
+ "horizons": {
+  "5m_SIGNOLS": {
+   "slope_b_fit_on_FINAL": 0.0355206684723788,
+   "FINAL2_raw": {
+    "n": 35074,
+    "direction_pct": 49.82,
+    "cond_direction_pct": 50.76,
+    "mae_pp": 0.334,
+    "mae_zero_pp": 0.2058,
+    "mae_vs_zero_pct": -62.27,
+    "mean_pred_pp": -0.0976,
+    "mean_actual_pp": 0.0033
+   },
+   "FINAL2_calibrated": {
+    "n": 35074,
+    "direction_pct": 49.82,
+    "cond_direction_pct": 50.76,
+    "mae_pp": 0.2059,
+    "mae_zero_pp": 0.2058,
+    "mae_vs_zero_pct": -0.05,
+    "mean_pred_pp": -0.0035,
+    "mean_actual_pp": 0.0033
+   },
+   "FINAL_n": 18059,
+   "FINAL2_n": 35479
+  },
+  "5m_OLS": {
+   "slope_b_fit_on_FINAL": 0.20017964233468433,
+   "FINAL2_raw": {
+    "n": 35074,
+    "direction_pct": 49.63,
+    "cond_direction_pct": 50.56,
+    "mae_pp": 0.2095,
+    "mae_zero_pp": 0.2058,
+    "mae_vs_zero_pct": -1.8,
+    "mean_pred_pp": -0.0067,
+    "mean_actual_pp": 0.0033
+   },
+   "FINAL2_calibrated": {
+    "n": 35074,
+    "direction_pct": 49.63,
+    "cond_direction_pct": 50.56,
+    "mae_pp": 0.2059,
+    "mae_zero_pp": 0.2058,
+    "mae_vs_zero_pct": -0.05,
+    "mean_pred_pp": -0.0013,
+    "mean_actual_pp": 0.0033
+   },
+   "FINAL_n": 18059,
+   "FINAL2_n": 35479
+  }
+ }
+}

@@ -1,0 +1,10 @@
+{
+ "cycle": 6,
+ "ran_at_utc": "2026-11-29T06:04:39Z",
+ "variant_id": "H-down-fade-1min",
+ "script": "test_fade_1min.py",
+ "exit": 0,
+ "stdout": "1-min down-fade (train m_down=+0.0128pp, m_up=-0.0021pp; grid bars 315360)\n  FINAL_down_all: n=8341 dir 52.19% (cond 53.73%) MAE 0.1484 vs zero 0.1487 (+0.2%) cov 1.86%\n  FINAL_down_liquid: n=6780 dir 52.57% (cond 53.52%) MAE 0.143 vs zero 0.1433 (+0.2%) cov 2.15%\n  FINAL_up_all: n=8641 dir 51.53% (cond 53.02%) MAE 0.1459 vs zero 0.146 (+0.0%) cov 1.93%\n  FINAL_up_liquid: n=7083 dir 52.21% (cond 53.14%) MAE 0.141 vs zero 0.1411 (+0.1%) cov 2.25%\n  FINAL2_down_all: n=19761 dir 51.42% (cond 53.54%) MAE 0.1705 vs zero 0.1707 (+0.1%) cov 2.67%\n  FINAL2_down_liquid: n=15720 dir 51.67% (cond 52.9%) MAE 0.1517 vs zero 0.1519 (+0.1%) cov 3.04%\n  FINAL2_up_all: n=19741 dir 53.27% (cond 55.5%) MAE 0.1715 vs zero 0.1717 (+0.1%) cov 2.66%\n  FINAL2_up_liquid: n=15667 dir 53.87% (cond 55.11%) MAE 0.1564 vs zero 0.1566 (+0.1%) cov 3.03%\nwrote /home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_fade_1min_20261128.json\n",
+ "result_file": "test_fade_1min_20261128.json",
+ "note": null
+}

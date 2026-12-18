@@ -1,0 +1,589 @@
+{
+ "method": "direct H=60 OLS_pat4 + SIGNOLS_pat4, ridge lam=10, 53 PAT4 features, harness build_hbars/compute_features, fitted on FINAL2 train 2026-10-01..2026-11-11; bar k = hour bar 17:00->18:00 UTC (same start as the chain)",
+ "generated_at_utc": "2026-11-28T19:33:01.042177+00:00",
+ "forecast_bar_k_utc": "2026-11-28T17:00:00+00:00",
+ "forecast_bar_k_cst": "2026-11-28 11:00:00 CST",
+ "forecast_window_utc": [
+  "2026-11-28T17:00:00+00:00",
+  "2026-11-28T18:00:00+00:00"
+ ],
+ "forecast_window_cst": [
+  "2026-11-28 12:00:00 CST",
+  "2026-11-28 13:00:00 CST"
+ ],
+ "train_n_finite": 27896,
+ "backtest_sanity_FINAL2_test": {
+  "test_window": "2026-11-11T00:00:00Z..2026-11-28T00:00:00Z (FINAL2)",
+  "n_scored": 11832,
+  "direction_pct": 51.64,
+  "mae_pp": 0.6731,
+  "zero_change_mae_pp": 0.6631,
+  "beats_zero_mae": false,
+  "pred_actual_corr": 0.0521,
+  "mean_pred_pp": -0.0006,
+  "mean_actual_pp": -0.0463
+ },
+ "ranked_direct_60min_OLS": [
+  {
+   "coin": "WLFI",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": 1.6135,
+   "direct_60min_pred_SIGNOLS": 1.125
+  },
+  {
+   "coin": "QNT",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": 0.0408,
+   "direct_60min_pred_SIGNOLS": -0.0108
+  },
+  {
+   "coin": "SHIB",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": 0.0332,
+   "direct_60min_pred_SIGNOLS": -0.0154
+  },
+  {
+   "coin": "NEAR",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0017,
+   "direct_60min_pred_SIGNOLS": -0.0058
+  },
+  {
+   "coin": "ENA",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0148,
+   "direct_60min_pred_SIGNOLS": -0.0802
+  },
+  {
+   "coin": "AVAX",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0221,
+   "direct_60min_pred_SIGNOLS": -0.0449
+  },
+  {
+   "coin": "ASTER",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0356,
+   "direct_60min_pred_SIGNOLS": -0.0131
+  },
+  {
+   "coin": "PEPE",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0357,
+   "direct_60min_pred_SIGNOLS": -0.0786
+  },
+  {
+   "coin": "HBAR",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0364,
+   "direct_60min_pred_SIGNOLS": -0.0578
+  },
+  {
+   "coin": "BCH",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0441,
+   "direct_60min_pred_SIGNOLS": -0.1086
+  },
+  {
+   "coin": "ZEC",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0489,
+   "direct_60min_pred_SIGNOLS": -0.0711
+  },
+  {
+   "coin": "SUI",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0533,
+   "direct_60min_pred_SIGNOLS": -0.0613
+  },
+  {
+   "coin": "ONDO",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0542,
+   "direct_60min_pred_SIGNOLS": -0.0555
+  },
+  {
+   "coin": "ETH",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0601,
+   "direct_60min_pred_SIGNOLS": -0.0627
+  },
+  {
+   "coin": "AAVE",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0676,
+   "direct_60min_pred_SIGNOLS": -0.0484
+  },
+  {
+   "coin": "ADA",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0693,
+   "direct_60min_pred_SIGNOLS": -0.0733
+  },
+  {
+   "coin": "XLM",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.073,
+   "direct_60min_pred_SIGNOLS": -0.0666
+  },
+  {
+   "coin": "TAO",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.077,
+   "direct_60min_pred_SIGNOLS": -0.086
+  },
+  {
+   "coin": "UNI",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0774,
+   "direct_60min_pred_SIGNOLS": -0.0709
+  },
+  {
+   "coin": "SOL",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0825,
+   "direct_60min_pred_SIGNOLS": -0.0878
+  },
+  {
+   "coin": "XRP",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0847,
+   "direct_60min_pred_SIGNOLS": -0.1005
+  },
+  {
+   "coin": "DOGE",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0866,
+   "direct_60min_pred_SIGNOLS": -0.0991
+  },
+  {
+   "coin": "LTC",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0869,
+   "direct_60min_pred_SIGNOLS": -0.1126
+  },
+  {
+   "coin": "BNB",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0998,
+   "direct_60min_pred_SIGNOLS": -0.1167
+  },
+  {
+   "coin": "CRO",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.1033,
+   "direct_60min_pred_SIGNOLS": -0.1256
+  },
+  {
+   "coin": "BTC",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.1039,
+   "direct_60min_pred_SIGNOLS": -0.111
+  },
+  {
+   "coin": "HYPE",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.1054,
+   "direct_60min_pred_SIGNOLS": -0.1143
+  },
+  {
+   "coin": "LINK",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.1168,
+   "direct_60min_pred_SIGNOLS": -0.1373
+  },
+  {
+   "coin": "VVV",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.1746,
+   "direct_60min_pred_SIGNOLS": -0.1324
+  }
+ ],
+ "all_coins": [
+  {
+   "coin": "AAVE",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0676,
+   "direct_60min_pred_SIGNOLS": -0.0484
+  },
+  {
+   "coin": "ADA",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0693,
+   "direct_60min_pred_SIGNOLS": -0.0733
+  },
+  {
+   "coin": "ASTER",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0356,
+   "direct_60min_pred_SIGNOLS": -0.0131
+  },
+  {
+   "coin": "AVAX",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0221,
+   "direct_60min_pred_SIGNOLS": -0.0449
+  },
+  {
+   "coin": "BCH",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0441,
+   "direct_60min_pred_SIGNOLS": -0.1086
+  },
+  {
+   "coin": "BNB",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0998,
+   "direct_60min_pred_SIGNOLS": -0.1167
+  },
+  {
+   "coin": "BTC",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.1039,
+   "direct_60min_pred_SIGNOLS": -0.111
+  },
+  {
+   "coin": "CRO",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.1033,
+   "direct_60min_pred_SIGNOLS": -0.1256
+  },
+  {
+   "coin": "DOGE",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0866,
+   "direct_60min_pred_SIGNOLS": -0.0991
+  },
+  {
+   "coin": "ENA",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0148,
+   "direct_60min_pred_SIGNOLS": -0.0802
+  },
+  {
+   "coin": "ETH",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0601,
+   "direct_60min_pred_SIGNOLS": -0.0627
+  },
+  {
+   "coin": "HBAR",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0364,
+   "direct_60min_pred_SIGNOLS": -0.0578
+  },
+  {
+   "coin": "HYPE",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.1054,
+   "direct_60min_pred_SIGNOLS": -0.1143
+  },
+  {
+   "coin": "LINK",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.1168,
+   "direct_60min_pred_SIGNOLS": -0.1373
+  },
+  {
+   "coin": "LTC",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0869,
+   "direct_60min_pred_SIGNOLS": -0.1126
+  },
+  {
+   "coin": "NEAR",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0017,
+   "direct_60min_pred_SIGNOLS": -0.0058
+  },
+  {
+   "coin": "ONDO",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0542,
+   "direct_60min_pred_SIGNOLS": -0.0555
+  },
+  {
+   "coin": "PEPE",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0357,
+   "direct_60min_pred_SIGNOLS": -0.0786
+  },
+  {
+   "coin": "QNT",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": 0.0408,
+   "direct_60min_pred_SIGNOLS": -0.0108
+  },
+  {
+   "coin": "SHIB",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": 0.0332,
+   "direct_60min_pred_SIGNOLS": -0.0154
+  },
+  {
+   "coin": "SOL",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0825,
+   "direct_60min_pred_SIGNOLS": -0.0878
+  },
+  {
+   "coin": "SUI",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0533,
+   "direct_60min_pred_SIGNOLS": -0.0613
+  },
+  {
+   "coin": "TAO",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.077,
+   "direct_60min_pred_SIGNOLS": -0.086
+  },
+  {
+   "coin": "UNI",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0774,
+   "direct_60min_pred_SIGNOLS": -0.0709
+  },
+  {
+   "coin": "VVV",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.1746,
+   "direct_60min_pred_SIGNOLS": -0.1324
+  },
+  {
+   "coin": "WLFI",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": 1.6135,
+   "direct_60min_pred_SIGNOLS": 1.125
+  },
+  {
+   "coin": "XLM",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.073,
+   "direct_60min_pred_SIGNOLS": -0.0666
+  },
+  {
+   "coin": "XRP",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0847,
+   "direct_60min_pred_SIGNOLS": -0.1005
+  },
+  {
+   "coin": "ZEC",
+   "included_at_k": true,
+   "direct_60min_pred_pp_OLS": -0.0489,
+   "direct_60min_pred_SIGNOLS": -0.0711
+  }
+ ],
+ "head_to_head_vs_chain": {
+  "window": "2026-11-28 18:00->19:00 UTC (12:01-13:00 CST)",
+  "n_coins": 21,
+  "chain_SIGNOLS": {
+   "n": 21,
+   "direction": "8/21 = 0.381",
+   "direction_pct": 38.1,
+   "mae_pp": 0.7072,
+   "zero_change_mae_pp": 0.3052,
+   "beats_zero_mae": false,
+   "spearman": 0.334
+  },
+  "chain_OLS": {
+   "n": 21,
+   "direction": "18/21 = 0.857",
+   "direction_pct": 85.7,
+   "mae_pp": 1.9735,
+   "zero_change_mae_pp": 0.3052,
+   "beats_zero_mae": false,
+   "spearman": -0.349
+  },
+  "direct_SIGNOLS": {
+   "n": 21,
+   "direction": "3/21 = 0.143",
+   "direction_pct": 14.3,
+   "mae_pp": 0.3684,
+   "zero_change_mae_pp": 0.3052,
+   "beats_zero_mae": false,
+   "spearman": -0.17
+  },
+  "direct_OLS": {
+   "n": 21,
+   "direction": "3/21 = 0.143",
+   "direction_pct": 14.3,
+   "mae_pp": 0.3587,
+   "zero_change_mae_pp": 0.3052,
+   "beats_zero_mae": false,
+   "spearman": 0.032
+  },
+  "per_coin": [
+   {
+    "coin": "AAVE",
+    "actual_60min_pp": -0.152,
+    "chain_pred_SIGNOLS": 0.7775,
+    "chain_pred_pp_OLS": 2.0718,
+    "direct_pred_SIGNOLS": -0.0484,
+    "direct_pred_pp_OLS": -0.0676
+   },
+   {
+    "coin": "ADA",
+    "actual_60min_pp": -0.0276,
+    "chain_pred_SIGNOLS": 0.1376,
+    "chain_pred_pp_OLS": 1.8449,
+    "direct_pred_SIGNOLS": -0.0733,
+    "direct_pred_pp_OLS": -0.0693
+   },
+   {
+    "coin": "AVAX",
+    "actual_60min_pp": 0.2021,
+    "chain_pred_SIGNOLS": -0.6045,
+    "chain_pred_pp_OLS": 2.5428,
+    "direct_pred_SIGNOLS": -0.0449,
+    "direct_pred_pp_OLS": -0.0221
+   },
+   {
+    "coin": "BCH",
+    "actual_60min_pp": 1.323,
+    "chain_pred_SIGNOLS": 0.3221,
+    "chain_pred_pp_OLS": 1.9877,
+    "direct_pred_SIGNOLS": -0.1086,
+    "direct_pred_pp_OLS": -0.0441
+   },
+   {
+    "coin": "BNB",
+    "actual_60min_pp": 0.2357,
+    "chain_pred_SIGNOLS": -0.6999,
+    "chain_pred_pp_OLS": 2.6035,
+    "direct_pred_SIGNOLS": -0.1167,
+    "direct_pred_pp_OLS": -0.0998
+   },
+   {
+    "coin": "BTC",
+    "actual_60min_pp": 0.1365,
+    "chain_pred_SIGNOLS": -1.3304,
+    "chain_pred_pp_OLS": 2.6206,
+    "direct_pred_SIGNOLS": -0.111,
+    "direct_pred_pp_OLS": -0.1039
+   },
+   {
+    "coin": "DOGE",
+    "actual_60min_pp": 0.2484,
+    "chain_pred_SIGNOLS": 0.1927,
+    "chain_pred_pp_OLS": 2.0092,
+    "direct_pred_SIGNOLS": -0.0991,
+    "direct_pred_pp_OLS": -0.0866
+   },
+   {
+    "coin": "ETH",
+    "actual_60min_pp": 0.2079,
+    "chain_pred_SIGNOLS": 0.1666,
+    "chain_pred_pp_OLS": 2.1356,
+    "direct_pred_SIGNOLS": -0.0627,
+    "direct_pred_pp_OLS": -0.0601
+   },
+   {
+    "coin": "HBAR",
+    "actual_60min_pp": 0.0384,
+    "chain_pred_SIGNOLS": -1.0093,
+    "chain_pred_pp_OLS": 2.4208,
+    "direct_pred_SIGNOLS": -0.0578,
+    "direct_pred_pp_OLS": -0.0364
+   },
+   {
+    "coin": "HYPE",
+    "actual_60min_pp": 0.6267,
+    "chain_pred_SIGNOLS": 1.0058,
+    "chain_pred_pp_OLS": 1.4471,
+    "direct_pred_SIGNOLS": -0.1143,
+    "direct_pred_pp_OLS": -0.1054
+   },
+   {
+    "coin": "LINK",
+    "actual_60min_pp": -0.451,
+    "chain_pred_SIGNOLS": -1.0278,
+    "chain_pred_pp_OLS": 2.4727,
+    "direct_pred_SIGNOLS": -0.1373,
+    "direct_pred_pp_OLS": -0.1168
+   },
+   {
+    "coin": "LTC",
+    "actual_60min_pp": 0.0962,
+    "chain_pred_SIGNOLS": -1.2598,
+    "chain_pred_pp_OLS": 2.5533,
+    "direct_pred_SIGNOLS": -0.1126,
+    "direct_pred_pp_OLS": -0.0869
+   },
+   {
+    "coin": "NEAR",
+    "actual_60min_pp": 0.474,
+    "chain_pred_SIGNOLS": 0.441,
+    "chain_pred_pp_OLS": 1.6956,
+    "direct_pred_SIGNOLS": -0.0058,
+    "direct_pred_pp_OLS": -0.0017
+   },
+   {
+    "coin": "ONDO",
+    "actual_60min_pp": 0.2262,
+    "chain_pred_SIGNOLS": -0.2576,
+    "chain_pred_pp_OLS": 2.51,
+    "direct_pred_SIGNOLS": -0.0555,
+    "direct_pred_pp_OLS": -0.0542
+   },
+   {
+    "coin": "SOL",
+    "actual_60min_pp": 0.2417,
+    "chain_pred_SIGNOLS": -1.1476,
+    "chain_pred_pp_OLS": 2.4889,
+    "direct_pred_SIGNOLS": -0.0878,
+    "direct_pred_pp_OLS": -0.0825
+   },
+   {
+    "coin": "SUI",
+    "actual_60min_pp": 0.0762,
+    "chain_pred_SIGNOLS": -0.355,
+    "chain_pred_pp_OLS": 2.5229,
+    "direct_pred_SIGNOLS": -0.0613,
+    "direct_pred_pp_OLS": -0.0533
+   },
+   {
+    "coin": "TAO",
+    "actual_60min_pp": 0.2212,
+    "chain_pred_SIGNOLS": 0.6781,
+    "chain_pred_pp_OLS": 1.9855,
+    "direct_pred_SIGNOLS": -0.086,
+    "direct_pred_pp_OLS": -0.077
+   },
+   {
+    "coin": "VVV",
+    "actual_60min_pp": 0.4708,
+    "chain_pred_SIGNOLS": 0.7012,
+    "chain_pred_pp_OLS": 1.3978,
+    "direct_pred_SIGNOLS": -0.1324,
+    "direct_pred_pp_OLS": -0.1746
+   },
+   {
+    "coin": "XLM",
+    "actual_60min_pp": 0.1654,
+    "chain_pred_SIGNOLS": -0.0224,
+    "chain_pred_pp_OLS": 2.3059,
+    "direct_pred_SIGNOLS": -0.0666,
+    "direct_pred_pp_OLS": -0.073
+   },
+   {
+    "coin": "XRP",
+    "actual_60min_pp": 0.2242,
+    "chain_pred_SIGNOLS": -1.1441,
+    "chain_pred_pp_OLS": 2.5115,
+    "direct_pred_SIGNOLS": -0.1005,
+    "direct_pred_pp_OLS": -0.0847
+   },
+   {
+    "coin": "ZEC",
+    "actual_60min_pp": 0.5633,
+    "chain_pred_SIGNOLS": -0.9462,
+    "chain_pred_pp_OLS": 2.4624,
+    "direct_pred_SIGNOLS": -0.0711,
+    "direct_pred_pp_OLS": -0.0489
+   }
+  ]
+ },
+ "caveat": "Direct H=60 OLS_pat4 fitted on FINAL2 train; no variant robustly beats predicting no change in the backtest. n=21, one hour, a single draw. This 60-min number is the model's output, not a reliable prediction. SIGNOLS values are sign-scale units, not pp."
+}

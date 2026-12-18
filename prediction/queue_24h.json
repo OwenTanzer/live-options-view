@@ -1,0 +1,295 @@
+{
+ "best_verified_before_loop": {
+  "down_fade_45m": "63.67% / 62.98% direction, MAE +2.4% / +2.26%",
+  "full_coverage_1m": "52.8% direction",
+  "selective_F7": "66.25% / 63.85% held-out at ~1.3% coverage",
+  "step1_C1C4": "54.53% / 54.55% direction, MAE beats zero both windows"
+ },
+ "cycle": 25,
+ "ends_at_cst": "2026-11-29 19:35 CST",
+ "harness": "Strict walk-forward: past-only features, thresholds fitted on train only (October / May-October), both legs (plain-sign direction vs 50% AND MAE vs predicting no change) on held-out FINAL (Nov 1-11) and FINAL2 (Nov 11-28). A fix counts only if it passes both legs on held-out windows. Fixes are applied to the record (Log Book + lessons) only when they pass; refuted variants are logged as refuted.",
+ "last_ran_at_utc": "2026-11-30T01:05:01Z",
+ "ordered_by": "Cian, 2026-11-28 19:35 CST",
+ "program": "24-hour continuous backtest loop",
+ "started_at_cst": "2026-11-28 19:35 CST",
+ "timeframes": [
+  "1-minute (direct, from the compiled 1-min cache)",
+  "1-hour (derived 60-min bars from bars_multi.npz \u2014 the adjusted 1-hour, derived from 1-min history, more trustworthy than the stale backend 1hour files)"
+ ],
+ "variants": [
+  {
+   "description": "Derived-5m calibration (the round-7 lead): fit a calibration slope b on FINAL, apply to FINAL2, score both legs for the 5m chain-sum predictions (SIGNOLS and OLS). A size fix for the one replicating lead.",
+   "id": "A-derived-5m-calib",
+   "result_file": "test_derived5m_calib_20261128.json",
+   "script": "test_derived5m_calib.py",
+   "status": "done",
+   "cycle": 1,
+   "ran_at_utc": "2026-11-29T01:38:14Z"
+  },
+  {
+   "description": "C1+C4 filter at the derived 60-min horizon: direct 60-min ridge gated by sign(OLS)==sign(boardR_60m) AND train bar-presence>=0.9. Tests whether the only passing call rule transfers to the 1-hour timeframe.",
+   "id": "B-c1c4-60m",
+   "result_file": "test_c1c4_60m_20261128.json",
+   "script": "test_c1c4_60m.py",
+   "status": "done",
+   "cycle": 2,
+   "ran_at_utc": "2026-11-29T02:04:36Z"
+  },
+  {
+   "description": "Down-fade at 3 sigma (stricter than the verified 2-sigma rule) at 5/15/30/45/60m, same harness (m fitted May-October, FINAL/FINAL2, both legs, liquid-only split).",
+   "id": "C-fade-3sigma",
+   "result_file": "test_fade_3sigma_20261128.json",
+   "script": "test_fade_3sigma.py",
+   "status": "done",
+   "cycle": 3,
+   "ran_at_utc": "2026-11-29T03:04:39Z"
+  },
+  {
+   "id": "D-board-reversal-skip",
+   "script": "test_board_reversal_skip.py",
+   "result_file": "test_board_reversal_skip_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m"
+   ],
+   "description": "Board-reversal skip on step-1 calls: skip a call when the 1-min board reversed at bar k (sign(boardR[k]) != sign(boardR[k-1])). Tested on all step-1 rows and on the C1+C4-gated calls, FINAL/FINAL2, both legs.",
+   "cycle": 4,
+   "ran_at_utc": "2026-11-29T04:04:38Z"
+  },
+  {
+   "id": "G-60m-continuation-2bar",
+   "script": "test_60m_continuation.py",
+   "result_file": "test_60m_continuation_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1h-derived"
+   ],
+   "description": "60-min continuation after a 2-bar run on the derived 60-min bars (the 1-hour analogue of round 8): predict the next bar continues with magnitude m (October train). Fade scored as a comparison. FINAL/FINAL2, both legs, all + liquid.",
+   "cycle": 5,
+   "ran_at_utc": "2026-11-29T05:04:41Z"
+  },
+  {
+   "id": "H-down-fade-1min",
+   "script": "test_fade_1min.py",
+   "result_file": "test_fade_1min_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m"
+   ],
+   "description": "Down-fade at the 1-minute scale (the primary timeframe): after a >2-sigma down 1-min bar (trailing-30d sigma, past-only), predict the next 1-min bar up by m (fitted May-October). FINAL/FINAL2, both legs, all + liquid. UP side is the negative control.",
+   "cycle": 6,
+   "ran_at_utc": "2026-11-29T06:04:39Z"
+  },
+  {
+   "id": "I-down-fade-1p5sigma",
+   "script": "test_fade_1p5sigma.py",
+   "result_file": "test_fade_1p5sigma_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m",
+    "1h-derived"
+   ],
+   "description": "Down-fade at 1.5 sigma (finer threshold than the verified 2-sigma rule) at 5/15/30/45/60m. Same harness (past-only trailing-30d sigma, m fitted May-October, FINAL/FINAL2, both legs, liquid-only split).",
+   "cycle": 7,
+   "ran_at_utc": "2026-11-29T07:04:29Z"
+  },
+  {
+   "id": "J-down-fade-7d-sigma",
+   "script": "test_fade_7d_sigma.py",
+   "result_file": "test_fade_7d_sigma_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m",
+    "1h-derived"
+   ],
+   "description": "Down-fade with a 7-day trailing sigma (shorter window than the verified 30-day sigma) at 5/15/30/45/60m. Same harness (past-only, m fitted May-October, FINAL/FINAL2, both legs, liquid-only split).",
+   "cycle": 8,
+   "ran_at_utc": "2026-11-29T08:05:01Z"
+  },
+  {
+   "id": "P-c1c4-5m",
+   "script": "test_c1c4_5m.py",
+   "result_file": "test_c1c4_5m_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1h-derived"
+   ],
+   "description": "C1+C4 filter at the derived 5-min horizon: direct 5-min ridge (6 past-only features, train October 2026) gated by sign(OLS)==sign(boardR_5m) AND train bar-presence>=0.9. Tests whether the only passing call rule transfers to 5-min.",
+   "cycle": 10,
+   "ran_at_utc": "2026-11-29T10:04:55Z"
+  },
+  {
+   "id": "L-down-fade-board-agree",
+   "script": "test_fade_board_agree.py",
+   "result_file": "test_fade_board_agree_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m",
+    "1h-derived"
+   ],
+   "description": "Down-fade gated by board agreement: fire the 2-sigma down-fade only when the board return at bar k is also negative. Same harness (past-only trailing-30d sigma, m fitted May-October, FINAL/FINAL2, both legs, liquid-only split).",
+   "cycle": 11,
+   "ran_at_utc": "2026-11-29T11:04:42Z"
+  },
+  {
+   "id": "N-down-fade-14d-sigma",
+   "script": "test_fade_14d_sigma.py",
+   "result_file": "test_fade_14d_sigma_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m",
+    "1h-derived"
+   ],
+   "description": "Down-fade with a 14-day trailing sigma (between the verified 30-day and the 7-day sigma, both NO GAIN as refinements) at 5/15/30/45/60m. Same harness (past-only, m fitted May-October, FINAL/FINAL2, both legs, liquid-only split).",
+   "cycle": 12,
+   "ran_at_utc": "2026-11-29T12:04:32Z"
+  },
+  {
+   "id": "R-c1c4-presence-0.95",
+   "script": "test_c1c4_presence095.py",
+   "result_file": "test_c1c4_presence095_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m"
+   ],
+   "description": "Step-1 C1+C4 with a stricter train bar-presence threshold (0.95 vs the verified 0.9), scored on the same stride-15 batch rows, FINAL/FINAL2, both legs. Tests whether a stricter presence gate lifts the only passing call rule.",
+   "cycle": 13,
+   "ran_at_utc": "2026-11-29T13:04:42Z"
+  },
+  {
+   "id": "K-c1c4-september",
+   "script": "test_c1c4_september.py",
+   "result_file": "test_c1c4_september_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m"
+   ],
+   "description": "September confirmation of the step-1 C1+C4 filter: score the C1+C4 calls on September 2026 (a third, earlier window) from a fresh stride-15 batch, both legs. Tests whether the only passing call rule holds outside the November regime.",
+   "cycle": 14,
+   "ran_at_utc": "2026-11-29T14:04:47Z"
+  },
+  {
+   "id": "T-c1c4-board-move",
+   "script": "test_c1c4_board_move.py",
+   "result_file": "test_c1c4_board_move_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m"
+   ],
+   "description": "Step-1 C1+C4 with a minimum board-move threshold: emit a call only when sign(OLS)==sign(boardR) AND presence>=0.9 AND |boardR| >= 0.05pp (and 0.10pp as a second cut). Tests whether requiring a clearly-moving board lifts the only passing call rule.",
+   "cycle": 15,
+   "ran_at_utc": "2026-11-29T15:04:44Z"
+  },
+  {
+   "id": "U-fade-board-agree-1p5sigma",
+   "script": "test_fade_board_agree_1p5sigma.py",
+   "result_file": "test_fade_board_agree_1p5sigma_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m",
+    "1h-derived"
+   ],
+   "description": "Down-fade combining board agreement + 1.5-sigma threshold: fire the 1.5-sigma down-fade only when the board return at bar k is also negative. Same harness (past-only trailing-30d sigma, m fitted May-October, FINAL/FINAL2, both legs, liquid-only split).",
+   "cycle": 16,
+   "ran_at_utc": "2026-11-29T16:04:29Z"
+  },
+  {
+   "id": "V-c1c4-15m",
+   "script": "test_c1c4_15m.py",
+   "result_file": "test_c1c4_15m_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1h-derived"
+   ],
+   "description": "C1+C4 filter at the derived 15-min horizon: direct 15-min ridge (6 past-only features, train October 2026) gated by sign(OLS)==sign(boardR_15m) AND train bar-presence>=0.9. Tests whether the only passing call rule transfers to 15-min.",
+   "cycle": 17,
+   "ran_at_utc": "2026-11-29T17:04:51Z"
+  },
+  {
+   "id": "X-fade-highvol",
+   "script": "test_fade_highvol.py",
+   "result_file": "test_fade_highvol_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m",
+    "1h-derived"
+   ],
+   "description": "Down-fade gated by high volume: fire only after a >2-sigma down bar that is also high-volume (vol ratio > 1.5 vs the trailing-20-bar median). Volume predicts size, never direction \u2014 this tests whether high volume sharpens the fade. Same harness (past-only trailing-30d sigma, m fitted May-October, FINAL/FINAL2, both legs, liquid-only split).",
+   "cycle": 18,
+   "ran_at_utc": "2026-11-29T18:04:39Z"
+  },
+  {
+   "id": "Z-c1c4-presence-0.85",
+   "script": "test_c1c4_presence085.py",
+   "result_file": "test_c1c4_presence085_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m"
+   ],
+   "description": "Step-1 C1+C4 with a looser train bar-presence threshold (0.85 vs the verified 0.9), scored on the same stride-15 batch rows, FINAL/FINAL2, both legs. Tests whether a looser gate (more coverage, BCH back in) still passes.",
+   "cycle": 19,
+   "ran_at_utc": "2026-11-29T19:04:31Z"
+  },
+  {
+   "id": "AC-c1c4-30m",
+   "script": "test_c1c4_30m.py",
+   "result_file": "test_c1c4_30m_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1h-derived"
+   ],
+   "description": "C1+C4 filter at the derived 30-min horizon: direct 30-min ridge (6 past-only features, train October 2026) gated by sign(OLS)==sign(boardR_30m) AND train bar-presence>=0.9. Completes the C1+C4 transfer series (1m passes, 5m/15m/60m refuted).",
+   "cycle": 20,
+   "ran_at_utc": "2026-11-29T20:04:34Z"
+  },
+  {
+   "id": "AB-fade-multi-confirm",
+   "script": "test_fade_multi_confirm.py",
+   "result_file": "test_fade_multi_confirm_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m",
+    "1h-derived"
+   ],
+   "description": "Multi-horizon down-fade confirmation: fire the 45m down-fade only when the 15m down-fade also fired within the same 45m window (any of the three 15m bars inside it). Tests whether cross-horizon confirmation sharpens the verified 2-sigma down-fade. Same harness (past-only trailing-30d sigma, m fitted May-October, FINAL/FINAL2, both legs, liquid-only split).",
+   "cycle": 21,
+   "ran_at_utc": "2026-11-29T21:04:31Z"
+  },
+  {
+   "id": "AE-c1c4-strongest",
+   "script": "test_c1c4_strongest.py",
+   "result_file": "test_c1c4_strongest_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m"
+   ],
+   "description": "Step-1 C1+C4 with a minimum |pred| threshold (strongest calls only): emit a call only when sign(OLS)==sign(boardR) AND presence>=0.9 AND |pred| >= 0.05pp (and 0.10pp as a second cut). Tests whether selecting the strongest calls lifts the only passing call rule. Scored on the same stride-15 batch rows, FINAL/FINAL2, both legs.",
+   "cycle": 22,
+   "ran_at_utc": "2026-11-29T22:04:34Z"
+  },
+  {
+   "id": "AG-c1c4-liquid-board",
+   "script": "test_c1c4_liquid_board.py",
+   "result_file": "test_c1c4_liquid_board_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m"
+   ],
+   "description": "Step-1 C1+C4 with the board return recomputed from the 20 liquid coins only (instead of all 29), gated by sign(OLS)==sign(boardR_liquid) AND presence>=0.9. Tests whether a liquid-only board sharpens the only passing call rule. Scored on the stride-15 batch rows, FINAL/FINAL2, both legs, against the plain all-coin board on the same rows.",
+   "cycle": 23,
+   "ran_at_utc": "2026-11-29T23:04:39Z"
+  },
+  {
+   "id": "AI-c1c4-september-0.95",
+   "script": "test_c1c4_september_095.py",
+   "result_file": "test_c1c4_september_095_20261128.json",
+   "status": "done",
+   "timeframes": [
+    "1m"
+   ],
+   "description": "September confirmation of the step-1 C1+C4 filter with the stricter 0.95 presence threshold (variant R): score the C1+C4 calls with presence>=0.95 and >=0.9 on September 2026 (a third, earlier window) from the fresh stride-15 batch, both legs. Tests whether the stricter gate also holds outside the November regime.",
+   "cycle": 24,
+   "ran_at_utc": "2026-11-30T00:04:33Z"
+  }
+ ]
+}

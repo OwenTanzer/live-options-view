@@ -1,0 +1,213 @@
+{
+ "question": "fraction of 2-hour windows (starts every 15 min, last 30d before 2026-11-28T19:16:00Z) whose max close inside the window is >= +2.5% (log pp) above the window-start close",
+ "window_starts": 2872,
+ "min_finite_bars_in_window": 60,
+ "at_least_one_coin_hit_rate_pct": 37.57,
+ "at_least_one_coin_n_windows": 2872,
+ "at_least_one_coin_n_hit": 1079,
+ "per_coin": [
+  {
+   "coin": "VVV",
+   "n_windows": 2432,
+   "n_hit_ge_2_5pp": 463,
+   "hit_rate_pct": 19.04,
+   "median_max_excursion_pp": 1.166
+  },
+  {
+   "coin": "PEPE",
+   "n_windows": 2109,
+   "n_hit_ge_2_5pp": 301,
+   "hit_rate_pct": 14.27,
+   "median_max_excursion_pp": 0.846
+  },
+  {
+   "coin": "ZEC",
+   "n_windows": 2868,
+   "n_hit_ge_2_5pp": 380,
+   "hit_rate_pct": 13.25,
+   "median_max_excursion_pp": 0.855
+  },
+  {
+   "coin": "ENA",
+   "n_windows": 2501,
+   "n_hit_ge_2_5pp": 274,
+   "hit_rate_pct": 10.96,
+   "median_max_excursion_pp": 0.821
+  },
+  {
+   "coin": "NEAR",
+   "n_windows": 2851,
+   "n_hit_ge_2_5pp": 305,
+   "hit_rate_pct": 10.7,
+   "median_max_excursion_pp": 0.802
+  },
+  {
+   "coin": "ASTER",
+   "n_windows": 959,
+   "n_hit_ge_2_5pp": 89,
+   "hit_rate_pct": 9.28,
+   "median_max_excursion_pp": 0.602
+  },
+  {
+   "coin": "QNT",
+   "n_windows": 2676,
+   "n_hit_ge_2_5pp": 238,
+   "hit_rate_pct": 8.89,
+   "median_max_excursion_pp": 0.754
+  },
+  {
+   "coin": "UNI",
+   "n_windows": 2809,
+   "n_hit_ge_2_5pp": 222,
+   "hit_rate_pct": 7.9,
+   "median_max_excursion_pp": 0.71
+  },
+  {
+   "coin": "WLFI",
+   "n_windows": 989,
+   "n_hit_ge_2_5pp": 64,
+   "hit_rate_pct": 6.47,
+   "median_max_excursion_pp": 0.484
+  },
+  {
+   "coin": "AAVE",
+   "n_windows": 2549,
+   "n_hit_ge_2_5pp": 156,
+   "hit_rate_pct": 6.12,
+   "median_max_excursion_pp": 0.652
+  },
+  {
+   "coin": "HYPE",
+   "n_windows": 2841,
+   "n_hit_ge_2_5pp": 169,
+   "hit_rate_pct": 5.95,
+   "median_max_excursion_pp": 0.592
+  },
+  {
+   "coin": "ONDO",
+   "n_windows": 2766,
+   "n_hit_ge_2_5pp": 158,
+   "hit_rate_pct": 5.71,
+   "median_max_excursion_pp": 0.612
+  },
+  {
+   "coin": "SUI",
+   "n_windows": 2827,
+   "n_hit_ge_2_5pp": 133,
+   "hit_rate_pct": 4.7,
+   "median_max_excursion_pp": 0.528
+  },
+  {
+   "coin": "TAO",
+   "n_windows": 2698,
+   "n_hit_ge_2_5pp": 124,
+   "hit_rate_pct": 4.6,
+   "median_max_excursion_pp": 0.571
+  },
+  {
+   "coin": "BCH",
+   "n_windows": 2712,
+   "n_hit_ge_2_5pp": 109,
+   "hit_rate_pct": 4.02,
+   "median_max_excursion_pp": 0.513
+  },
+  {
+   "coin": "AVAX",
+   "n_windows": 2798,
+   "n_hit_ge_2_5pp": 112,
+   "hit_rate_pct": 4.0,
+   "median_max_excursion_pp": 0.525
+  },
+  {
+   "coin": "CRO",
+   "n_windows": 1226,
+   "n_hit_ge_2_5pp": 44,
+   "hit_rate_pct": 3.59,
+   "median_max_excursion_pp": 0.491
+  },
+  {
+   "coin": "LINK",
+   "n_windows": 2841,
+   "n_hit_ge_2_5pp": 97,
+   "hit_rate_pct": 3.41,
+   "median_max_excursion_pp": 0.526
+  },
+  {
+   "coin": "ADA",
+   "n_windows": 2860,
+   "n_hit_ge_2_5pp": 81,
+   "hit_rate_pct": 2.83,
+   "median_max_excursion_pp": 0.498
+  },
+  {
+   "coin": "XRP",
+   "n_windows": 2872,
+   "n_hit_ge_2_5pp": 78,
+   "hit_rate_pct": 2.72,
+   "median_max_excursion_pp": 0.447
+  },
+  {
+   "coin": "HBAR",
+   "n_windows": 2771,
+   "n_hit_ge_2_5pp": 74,
+   "hit_rate_pct": 2.67,
+   "median_max_excursion_pp": 0.493
+  },
+  {
+   "coin": "SHIB",
+   "n_windows": 1217,
+   "n_hit_ge_2_5pp": 32,
+   "hit_rate_pct": 2.63,
+   "median_max_excursion_pp": 0.462
+  },
+  {
+   "coin": "SOL",
+   "n_windows": 2872,
+   "n_hit_ge_2_5pp": 74,
+   "hit_rate_pct": 2.58,
+   "median_max_excursion_pp": 0.461
+  },
+  {
+   "coin": "XLM",
+   "n_windows": 2831,
+   "n_hit_ge_2_5pp": 71,
+   "hit_rate_pct": 2.51,
+   "median_max_excursion_pp": 0.484
+  },
+  {
+   "coin": "DOGE",
+   "n_windows": 2741,
+   "n_hit_ge_2_5pp": 62,
+   "hit_rate_pct": 2.26,
+   "median_max_excursion_pp": 0.428
+  },
+  {
+   "coin": "ETH",
+   "n_windows": 2872,
+   "n_hit_ge_2_5pp": 56,
+   "hit_rate_pct": 1.95,
+   "median_max_excursion_pp": 0.35
+  },
+  {
+   "coin": "LTC",
+   "n_windows": 2871,
+   "n_hit_ge_2_5pp": 56,
+   "hit_rate_pct": 1.95,
+   "median_max_excursion_pp": 0.452
+  },
+  {
+   "coin": "BTC",
+   "n_windows": 2872,
+   "n_hit_ge_2_5pp": 50,
+   "hit_rate_pct": 1.74,
+   "median_max_excursion_pp": 0.281
+  },
+  {
+   "coin": "BNB",
+   "n_windows": 2541,
+   "n_hit_ge_2_5pp": 41,
+   "hit_rate_pct": 1.61,
+   "median_max_excursion_pp": 0.31
+  }
+ ]
+}
