@@ -249,6 +249,10 @@ def test_publish_writes_snapshot_then_sidecar_keys():
     assert [key for _, key, _ in fake.puts] == result["keys"]
     assert fake.puts[0][2]["dataset"] == "nasdaq_snapshot"
     assert fake.puts[1][2]["schema"] == "snapshot_provenance.v1"
+    # The host launcher verifies exact receipt equality after publication.
+    assert fake.puts[1][2] == prov
+    assert prov["latest_published_at"] is not None
+    assert prov["publication"]["status"] == "published"
 
 
 # ------------------------------------------------------- candles: 9m et al
@@ -746,6 +750,8 @@ def test_cli_publication_time_follows_snapshot_ack(monkeypatch, failure):
             if Key == failure:
                 raise OSError("write failed")
 
+    local_receipt = build_provenance(snapshot)
+    monkeypatch.setattr(cli, "build_provenance", lambda *args, **kwargs: local_receipt)
     monkeypatch.setattr(cli, "collect", lambda **kwargs: (snapshot, {}))
     monkeypatch.setattr(cli, "read_config", lambda: {"NASDAQ_R2_BUCKET": "offline"})
     monkeypatch.setattr(publish, "make_client", lambda config: Store())
@@ -754,7 +760,10 @@ def test_cli_publication_time_follows_snapshot_ack(monkeypatch, failure):
         with pytest.raises(OSError, match="write failed"):
             cli.main(["collect", "--publish"])
         assert puts[-1][0] == failure
+        assert local_receipt["publication"]["status"] == "not_published"
+        assert local_receipt["latest_published_at"] is None
     else:
         assert cli.main(["collect", "--publish"]) == 0
+        assert puts[1][1] == local_receipt
         assert puts[1][1]["latest_published_at"] == ack.isoformat()
         assert puts[1][1]["publication"] == {"status": "published", "reason": None}

@@ -53,7 +53,8 @@ def publish_snapshot(snapshot, provenance, config=None, client=None):
     ``config`` defaults to ``read_config()``; ``client`` may be injected
     (tests pass a fake). The snapshot is uploaded first, then the sidecar;
     the two writes are not atomic. A failed sidecar write propagates to
-    the caller. Never infer availability from the start of the first PUT.
+    the caller. Update the supplied receipt only after both writes succeed
+    so launchers comparing it with the stored sidecar see the same stamp.
     """
     config = config or read_config()
     client = client or make_client(config)
@@ -66,4 +67,7 @@ def publish_snapshot(snapshot, provenance, config=None, client=None):
     sidecar_body = json.dumps(confirmed, separators=(",", ":")).encode()
     client.put_object(Bucket=bucket, Key=SIDECAR_KEY, Body=sidecar_body,
                       ContentType="application/json")
+    # The installed hourly launcher verifies the sidecar by exact equality
+    # with its in-memory receipt before promoting the local minute baseline.
+    provenance.update(confirmed)
     return {"bucket": bucket, "keys": [ARTIFACT_KEY, SIDECAR_KEY]}
