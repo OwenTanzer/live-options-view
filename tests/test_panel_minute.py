@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
+import sys
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -81,6 +83,71 @@ def test_future_msi_completion_logs_source_cost_without_publishing(capsys):
     for key in ("started_at", "completed_at", "calls", "failures", "retry_after"):
         assert report[key] == candidate[key]
     assert not client.mock_calls
+
+
+@pytest.mark.parametrize("lead,elapsed,advance,wait,accepted", [
+    (0, 10, 0, False, True),
+    (-0.3, 10, 0, False, True),
+    (0.620282, 10, 0.620282, True, True),
+    (2, 10, 2, True, True),
+    (2.000001, 10, 0, False, False),
+    (0.6, 10, 0, True, False),       # frozen Linux clock
+    (0.6, 10, -1, True, False),      # backwards step
+    (0.6, 54.5, 0, False, False),    # insufficient budget
+    (0.6, 54, 1.1, True, False),     # late wake-up
+    (0.6, 10, 60, True, False),      # wall-clock expiry
+])
+def test_crypto_cli_rechecks_real_time_without_retiming_events(
+        tmp_path, monkeypatch, capsys, lead, elapsed, advance, wait, accepted):
+    from test_crypto_collector import FakeObjectStore
+    from market_data import panel_minute
+
+    store = FakeObjectStore()
+    (tmp_path / "msi-command.txt").write_text("remote-fixture")
+    completed = NOW + timedelta(seconds=lead)
+    candidate = doc("coinbase", NOW - timedelta(seconds=1))
+    candidate.update(feed="crypto", completed_at=completed.isoformat(), failures={}, retry_after={})
+    candidate["prices"]["X"]["received_at"] = completed.isoformat()
+    # This event might look valid after waiting. It was impossible at arrival.
+    candidate["prices"]["Y"] = mark("coinbase", 124, NOW + timedelta(milliseconds=100), completed)
+    remote = Mock(return_value=SimpleNamespace(stdout=json.dumps(candidate).encode()))
+    monkeypatch.setattr(panel_minute, "subprocess", SimpleNamespace(run=remote))
+    clock = Mock()
+    def monotonic():
+        if clock.monotonic.call_count == 1:
+            return 0
+        return elapsed + max(0, advance) if clock.sleep.called else elapsed
+
+    clock.monotonic.side_effect = monotonic
+    monkeypatch.setattr(panel_minute, "time", clock)
+    monkeypatch.setattr(panel_minute, "utcnow",
+                        lambda: NOW + timedelta(seconds=advance if clock.sleep.called else 0))
+    monkeypatch.setitem(sys.modules, "boto3", SimpleNamespace(client=Mock(return_value=store)))
+    monkeypatch.setitem(sys.modules, "botocore.config", SimpleNamespace(Config=Mock()))
+    for key in ("R2_ENDPOINT_URL", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "NASDAQ_R2_BUCKET"):
+        monkeypatch.setenv(key, "fixture")
+    monkeypatch.setattr(sys, "argv", ["panel_minute", "publish", "crypto", "--root", str(tmp_path)])
+    if accepted:
+        panel_minute.main()
+        assert store.writes == [("crypto/prices.json", None, "*")]
+        result = json.loads(store.objects["crypto/prices.json"][0])
+        assert result["completed_at"] == completed.isoformat()
+        assert result["prices"]["X"]["price_usd"] == 123
+        for key in ("received_at", "provider_observed_at"):
+            assert result["prices"]["X"][key] == candidate["prices"]["X"][key]
+        assert result["prices"]["Y"]["price_usd"] is None
+        report = json.loads(capsys.readouterr().out)
+        assert report["linux_received_at"] == NOW.isoformat()
+        assert report["linux_checked_at"] == (NOW + timedelta(seconds=advance)).isoformat()
+    else:
+        with pytest.raises(ValueError, match="Expired or future|deadline elapsed"):
+            panel_minute.main()
+        assert not store.writes and not (tmp_path / "private").exists()
+    remote.assert_called_once()
+    if wait:
+        clock.sleep.assert_called_once_with(lead)
+    else:
+        clock.sleep.assert_not_called()
 
 
 def test_future_provider_stamp_and_prior_future_watermark_cannot_hide_valid_quote():
