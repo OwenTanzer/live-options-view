@@ -89,6 +89,10 @@ HOLIDAYS_2026 = frozenset({
 })
 
 
+# Nasdaq 2026 exchange calendar. Both dates close at 13:00 Eastern.
+EARLY_CLOSES_2026 = frozenset({date(2026, 11, 27), date(2026, 12, 24)})
+
+
 def market_status(now=None):
     """Equity session state for ``now`` (aware datetime, default UTC now).
 
@@ -105,7 +109,8 @@ def market_status(now=None):
         return {"status": "closed", "reason": "weekend"}
     if day.year == 2026 and day in HOLIDAYS_2026:
         return {"status": "closed", "reason": "holiday_2026"}
-    if time(9, 30) <= et_now.time() < time(16, 0):
+    close = time(13) if day in EARLY_CLOSES_2026 else time(16)
+    if time(9, 30) <= et_now.time() < close:
         reason = "in_session"
         if day.year != 2026:
             reason = "outside_hours_holiday_calendar_unverified"
@@ -320,8 +325,14 @@ def _freshness(fetched_at, now, observed_at=None):
         except ValueError:
             observed = None
     anchor = observed or fetched_at
-    age = max(0.0, (now - anchor).total_seconds()) if anchor else None
-    return {"status": "fresh" if age is not None and age <= STALE_AFTER_SECONDS else "stale",
+    # A future input is evidence of clock skew, never a zero-age trade.
+    age = (now - anchor).total_seconds() if anchor and anchor.tzinfo else None
+    if age is None or age < 0:
+        age = None
+        status = "unknown"
+    else:
+        status = "fresh" if age <= STALE_AFTER_SECONDS else "stale"
+    return {"status": status,
             "observed_at": anchor.isoformat() if anchor else None,
             "age_seconds": age,
             "stale_after_seconds": STALE_AFTER_SECONDS,
@@ -393,6 +404,7 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
                 "status": "source_unavailable",
                 "price_basis": PRICE_BASIS,
                 "provider_observed_at": None,
+                "collector_received_at": None,
                 "freshness": {"status": "unknown", "observed_at": None,
                               "age_seconds": None,
                               "stale_after_seconds": STALE_AFTER_SECONDS,
@@ -420,6 +432,7 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
             "status": "available",
             "price_basis": PRICE_BASIS,
             "provider_observed_at": quote.get("provider_observed_at"),
+            "collector_received_at": fetched_at.isoformat() if fetched_at else None,
             "freshness": _freshness(fetched_at, now,
                                     observed_at=quote.get("provider_observed_at")),
         })
@@ -446,6 +459,7 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
              "market_status": market_status(now),
              "price_basis": PRICE_BASIS,
              "provider_observed_at": index_quote.get("provider_observed_at") if index_quote else None,
+             "collector_received_at": index_quote.get("fetched_at") if index_quote else None,
              "freshness": _freshness(
                  datetime.fromisoformat(index_quote["fetched_at"])
                  if index_quote and index_quote.get("fetched_at") else None, now,
@@ -495,7 +509,7 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
             "news": "Google News RSS (news.google.com)",
             "index": "Nasdaq official quote API (NDX)",
         },
-        "session": {"model": "US equity session, weekdays 09:30-16:00 America/New_York",
+        "session": {"model": "US equity session, weekdays 09:30-16:00 America/New_York (13:00 on 2026 early closes)",
                     "holiday_calendar": "NYSE holidays, 2026 only; other years not asserted",
                     "status": index["market_status"]},
         "notes": [
@@ -530,6 +544,9 @@ def collect(symbols=None, include_news=True, include_candles=True,
     garbled list fetch falls back to the embedded universe and records
     that fallback in the snapshot and in ``stats["membership"]``.
     """
+    # Resolve membership at run start. An injected now freezes both clocks
+    # for offline replay, while a live run assesses age after all requests.
+    fixed_now = now
     now = now or datetime.now(UTC)
     explicit = list(symbols) if symbols else None
     own_session = session is None
@@ -610,7 +627,7 @@ def collect(symbols=None, include_news=True, include_candles=True,
             if quote is not None:
                 quote["market_cap"] = caps.get(quote["symbol"])
         snapshot = build_snapshot(quotes, index_quote, news_by_symbol,
-                                  candles_by_symbol, now=now,
+                                  candles_by_symbol, now=fixed_now or datetime.now(UTC),
                                   universe=universe, membership=membership)
         return snapshot, stats
     finally:

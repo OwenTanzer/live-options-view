@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
@@ -129,10 +128,6 @@ def main(argv=None) -> int:
         except RuntimeError as exc:
             print(f"publish refused: {exc}", file=sys.stderr)
             return 2
-        published_at = datetime.now(timezone.utc).isoformat()
-        provenance = build_provenance(
-            snapshot, publication_status="published",
-            publication_reason=None, latest_published_at=published_at)
         result = publish_snapshot(snapshot, provenance, config=config)
         print(f"published to R2 bucket {result['bucket']}: "
               f"{', '.join(result['keys'])}")
