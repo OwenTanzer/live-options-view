@@ -65,6 +65,14 @@ Crassus is a separate deployable with its own dependencies and strategy state.
 - Live bid/ask requests use the in-memory quote server through the Worker's
   `/api/live-quotes` route. That transport does not write an R2 object. Stored
   snapshots support other readings and recovery; they are not the live quote feed.
+  The ticker's quote_ts and collector_received_at follow its selected input.
+  Last trades keep their own receipt. A midpoint requires both receipts and
+  uses the older one. observed_at stays null without the provider time for
+  that input. An old or future clock sets stale on the response copy. Its
+  absence does not certify freshness. Ticker fallback and the option session
+  remain independent. Price health counts the rows in the last published
+  payload, including missing prices. Only provider-timed DXLink crypto
+  observations can seed new rolling reference samples.
 - Weekly archives produced here are separate from Historical's daily archive
   pipeline. Updating weekly manifest metadata does not advance its `dates` list.
 - The weekly archive (`raw/weekly/<EXPIRY>/qqq_chain_<TRADE>_<HHMMSSffffff>.csv`)

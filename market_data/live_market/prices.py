@@ -449,10 +449,12 @@ def _attach_lane_observations(prices, lane_context, rolling_store, now):
         if asset_class == "crypto":
             reference = None
             if rolling_store is not None:
+                # Rolling samples are advertised as provider-event buckets.
+                # A receipt or cycle time cannot establish such a sample.
+                observed = _parse_instant(row.get("observed_at"))
                 if (row.get("price") is not None and row.get("source") == "dxlink"
-                        and not row.get("stale")):
-                    rolling_store.observe(label, row["price"],
-                                          row.get("observed_at") or row.get("quote_ts"))
+                        and not row.get("stale") and observed is not None):
+                    rolling_store.observe(label, row["price"], observed)
                 reference = rolling_store.reference(
                     label, now, instrument_id=row.get("instrument_id"),
                     source_symbol=row.get("source_symbol") or instrument.get("dxlink_symbol"))
@@ -575,6 +577,7 @@ def push_prices(s3, feed: DXLinkFeed, counters: Counters,
         s3.put_object(Bucket=R2_BUCKET, Key="intraday/prices.json", Body=payload.encode(),
                       ContentType="application/json", CacheControl="no-cache, max-age=0")
         counters.inc_prices(ts_utc.isoformat())
+        return len(prices)
     except Exception:
         counters.inc_failure()
         raise

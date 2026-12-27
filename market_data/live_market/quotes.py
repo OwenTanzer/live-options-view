@@ -52,6 +52,59 @@ def _collected(root: str) -> bool:
 MAX_REQUESTED_CONTRACTS = 100
 
 
+def _ticker_time(stamp: str | None) -> datetime | None:
+    try:
+        instant = datetime.fromisoformat(stamp)
+        return instant if instant.tzinfo is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _ticker_input(symbol: str, raw: dict):
+    """Preserve SPY's midpoint preference and every other ticker's last-first rule."""
+    if symbol == "SPY":
+        price, receipt, basis = _observed_spy_price_with_basis(raw)
+    elif raw.get("last") is not None:
+        price, receipt, basis = raw["last"], raw.get("last_ts"), "last_trade"
+    else:
+        bid, ask = raw.get("bid"), raw.get("ask")
+        if bid is None or ask is None:
+            return None
+        price = (bid + ask) / 2
+        receipt = _older_ticker_time(raw.get("bid_ts"), raw.get("ask_ts"))
+        basis = "bid_ask_midpoint"
+
+    if price is None or _ticker_time(receipt) is None:
+        return None
+    if basis == "last_trade":
+        stamp = raw.get("last_observed_at")
+        event = stamp if _ticker_time(stamp) else None
+    else:
+        event = _older_ticker_time(raw.get("bid_observed_at"), raw.get("ask_observed_at"))
+    return {"price": price, "price_basis": basis, "quote_ts": receipt,
+            "collector_received_at": receipt, "observed_at": event}
+
+
+def _older_ticker_time(left, right):
+    a, b = _ticker_time(left), _ticker_time(right)
+    if a is None or b is None:
+        return None
+    return left if a <= b else right
+
+
+def _flag_stale_ticker(row: dict, now: datetime) -> None:
+    # The option session, continuous price lane and individual ticker have
+    # independent lifetimes. Never clear a carry-forward flag or promote a
+    # daily observation to live. Only flag stale evidence on the response copy.
+    for key in ("quote_ts", "observed_at"):
+        if row.get(key) is None:
+            continue
+        instant = _ticker_time(row[key])
+        if instant is None or not 0 <= (now - instant).total_seconds() <= STALE_FEED_SECS:
+            row["stale"] = True
+            return
+
+
 class LiveQuoteRegistry:
     """Thread-safe session pointer behind the process-lifetime HTTP server."""
 
@@ -190,8 +243,9 @@ class LiveQuoteRegistry:
             feed = self._feed
             contracts = dict(self._contracts)
             ticker_fallbacks = dict(self._ticker_fallbacks)
-        health = self.health()
         state = feed.get_state() if feed is not None else {}
+        health = self.health()
+        now = datetime.fromisoformat(health["server_ts"])
         quotes = []
         unavailable: dict[str, str] = {}
         for symbol in symbols:
@@ -206,32 +260,23 @@ class LiveQuoteRegistry:
                     unavailable[symbol] = "ticker_unavailable"
                     continue
                 raw = state.get(PRICE_TICKERS.get(symbol, symbol), {})
-                bid, ask, last = raw.get("bid"), raw.get("ask"), raw.get("last")
-                mid = (bid + ask) / 2 if bid is not None and ask is not None else None
-                if symbol == "SPY":
-                    price, spy_ts = _observed_spy_price(raw)
-                    observed = [spy_ts] if spy_ts else []
-                else:
-                    price = last if last is not None else mid
-                    observed = [ts for ts in (raw.get("last_ts"), raw.get("bid_ts"), raw.get("ask_ts")) if ts]
-                if price is not None and observed:
+                selected = _ticker_input(symbol, raw)
+                if selected:
                     prev = raw.get("prev_close")
-                    quotes.append({
-                        "kind": "ticker", "symbol": symbol, "price": price,
-                        "bid": bid, "ask": ask, "prev_close": prev,
-                        "chg_pct": round((price - prev) / prev * 100, 2) if prev else None,
-                        "quote_ts": max(observed),
+                    row = {
+                        **selected, "source": "dxlink",
+                        "bid": raw.get("bid"), "ask": raw.get("ask"), "prev_close": prev,
+                        "chg_pct": round((selected["price"] - prev) / prev * 100, 2) if prev else None,
                         "bid_ts": raw.get("bid_ts"), "ask_ts": raw.get("ask_ts"),
-                        "source": "dxlink",
-                        "instrument_class": instrument_class,
-                    })
+                    }
                 elif ticker_fallbacks.get(symbol, {}).get("price") is not None:
-                    quotes.append({
-                        **ticker_fallbacks[symbol], "kind": "ticker", "symbol": symbol,
-                        "instrument_class": instrument_class,
-                    })
+                    row = dict(ticker_fallbacks[symbol])
                 else:
                     unavailable[symbol] = "ticker_unavailable"
+                    continue
+                _flag_stale_ticker(row, now)
+                quotes.append({**row, "kind": "ticker", "symbol": symbol,
+                               "instrument_class": instrument_class})
                 continue
             contract = contracts.get(symbol)
             if not contract:

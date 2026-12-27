@@ -294,6 +294,22 @@ class LanePayload(unittest.TestCase):
                                now_utc=datetime(2026, 11, 9, 15, 0, tzinfo=UTC))
         return sink.payload
 
+    def test_receipt_only_crypto_does_not_seed_provider_history(self):
+        now = datetime(2026, 11, 9, 15, 0, tzinfo=UTC)
+        store = price_history.RollingReferenceStore(clock=lambda: now)
+        symbol = prices.PRICE_TICKERS["BTC/USD"]
+        raw = {"last": 100, "last_ts": now.isoformat()}
+        sink = Sink()
+        with patch.object(entry, "fetch_yf_prices_bounded", return_value={}):
+            for event in (None, "invalid", now.isoformat()):
+                raw["last_observed_at"] = event
+                prices.push_prices(sink, FakeFeed({symbol: raw}), entry.Counters(),
+                                   lane_context={}, rolling_store=store, now_utc=now)
+                btc = sink.payload["prices"]["BTC/USD"]
+                self.assertEqual(btc["price"], 100)
+                self.assertEqual(btc["collector_received_at"], now.isoformat())
+                self.assertEqual(store.sample_count("BTC/USD"), int(event == now.isoformat()))
+
     def test_legacy_payload_keeps_its_exact_fields(self):
         payload = self.publish()
         self.assertNotIn("price_lane", payload)
@@ -394,6 +410,17 @@ class LaneRuntime(unittest.TestCase):
         self.assertEqual(health["state"], "streaming")
         self.assertEqual(health["option_symbols_subscribed"], 0)
         self.assertEqual(health["feed"]["connected"], True)
+
+    def test_health_counts_the_actual_payload_including_spy_and_missing_rows(self):
+        lane = self.make_lane(publish=prices.push_prices)
+        with patch.object(entry, "fetch_yf_prices_bounded", return_value={}), \
+                patch.dict(prices._last_prices, clear=True):
+            lane.cycle()
+        rows = self.sink.read("intraday/prices.json")["prices"]
+        self.assertIn("SPY", rows)
+        self.assertIsNone(rows["SPY"]["price"])
+        health = self.sink.read(entry.PRICE_LANE_HEALTH_KEY)
+        self.assertEqual(health["published_rows"], len(rows))
 
     def test_auth_failure_backs_off_and_respects_the_cycle_budget(self):
         frozen = [datetime(2026, 11, 9, 15, 0, tzinfo=UTC)]
