@@ -16,7 +16,7 @@ const MINUTE = 60000;
 const chain = archivedChainSource();
 const squeeze = squeezeSource();
 const sources = {
-  price: {adapter:chain, measure:'Underlying midpoint', units:{spot:'USD/share'},
+  price: {adapter:chain, measure:'Underlying spot', units:{spot:'USD/share'},
     window:'Chain snapshot · provider event time unknown', cadence:'Snapshot · nominally every minute'},
   skew: {adapter:chain, measure:'Reference OI skew', units:{imbalance:'ratio',strikes:'strikes',callOI:'contracts',putOI:'contracts'},
     window:'Near-money band · settled OI as of unknown provider time', cadence:'Per chain snapshot'},
@@ -124,6 +124,8 @@ function project(row,through) {
   return {
     identity:observationKey(row),id:row.id,revision:row.revision,source:row.source,session:row.session,
     instrument:row.instrument,origin:row.origin,kind:'derived',measure:spec.measure,units:spec.units,
+    // The native v1 price projection retains spot but drops the collector's selection basis.
+    ...(row.source==='price'?{priceBasis:'unknown'}:{}),
     window:spec.window,value,eventAt:row.eventAt,valueAt:row.valueAt??null,
     eventBasis:row.source==='shortlist'?'proven-publication-state':row.source==='regime-flow'?'sample-capture':'snapshot',
     availableAt:row.availableAt,receivedAt:row.receivedAt??null,

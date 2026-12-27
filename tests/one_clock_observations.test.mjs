@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {archive,connect,qqq,xrx} from './helpers/observation_window.mjs';
+import {addSpotCases,archive,connect,qqq,xrx} from './helpers/observation_window.mjs';
 import {ROUTE} from '../site/shared/one-clock-observation-query.js';
 import {API_PATHS} from '../frontend/preview-policy.mjs';
 import api from '../backend/index.js';
@@ -47,6 +47,7 @@ test('One Clock · API and MCP share eligibility, tie-breaks and original units'
   assert.ok(late.eventAt<flow.eventAt);
   assert.equal(flow.value.bullish,1330000);
   assert.equal(flow.receivedAt,null);
+  assert.ok([skew,flow,shortlist].every(r=>!('priceBasis' in r)));
   assert.equal(skew.id,late.id);
   assert.notEqual(skew.identity,late.identity);
   assert.equal(skew.value.imbalance.toFixed(3),'-0.416');
@@ -55,6 +56,19 @@ test('One Clock · API and MCP share eligibility, tie-breaks and original units'
   const atFlow = await both({...qqq,through:flow.availableAt});
   assert.deepEqual(atFlow.rows.map(r=>r.publication.sequence??r.source),[12479,'regime-flow']);
   assert.equal((await both({...qqq,from:late.availableAt,through:late.availableAt})).rows.length,2);
+});
+
+test('Last-only, midpoint and remembered spot have indistinguishable native prices in API and MCP',async t=>{
+  const a = await setup(t);
+  const page = await a.both(addSpotCases(a));
+  assert.equal(page.rows.length,3);
+  for (const row of page.rows) {
+    assert.equal(row.measure,'Underlying spot');
+    assert.equal(row.priceBasis,'unknown');
+    assert.deepEqual(row.value,{spot:101});
+    assert.equal(row.freshness.basis,'snapshot');
+    assert.equal(row.publication.basis,'immutable-publication-upload');
+  }
 });
 
 test('XRX · unresolved at .941, eligible at .942, never backdate to the pointer',async t=>{

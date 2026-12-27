@@ -205,11 +205,24 @@ last, at the close), with a warning.
 
 ## Producer boundaries
 
-#107 owns shared-reading publication. Merged #116 preserves Crassus lineage;
-it does not publish additional readings for this consumer. Shared PCR/max-pain/reference OI skew,
-historical VWAP/RVOL, account trading momentum and buy-only Black-Scholes are
-explicitly unsupported. OI lag/zero-versus-missing, approximate VWAP, missing
-Greeks/quote observation times and historical/sampled coverage travel with results.
+Shared reference OI skew (formerly listed as `shared_reference_OI_skew` in
+`unsupported`) is available through `one_clock_observations` as `source: "skew"`
+for QQQ, SPY and IBIT when a retained native chain publication contains a
+qualified reading. Check the value and source coverage for gaps. The latest
+`market_context` snapshot does not expose this reading.
+
+For replay, use `availableAt`. The latest `market_context` snapshot timestamp
+records collection. For the last successful run in `squeeze_results`,
+`producer_times.publication` and candidate `first_seen_at` reflect pointer
+write attempts. Neither establishes replay eligibility. Shortlist changes
+qualify only once the successful publication receipt, commit marker, manifest
+and results are all available.
+
+#107 owns shared-reading publication. Merged #116 preserves Crassus lineage.
+Shared PCR/max-pain, historical VWAP/RVOL, account trading momentum and
+buy-only Black-Scholes are explicitly unsupported. Results describe OI lag,
+ambiguity between zero and missing values, approximate VWAP, missing Greek
+and quote timestamps, and historical or sampled coverage.
 
 Source contracts: [inventory](../site/plans/2026-09-market-reading-inventory.md),
 [ownership](../site/plans/2026-09-market-reading-ownership.md),

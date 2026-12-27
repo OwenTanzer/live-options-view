@@ -7,7 +7,7 @@ const time = new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hourCy
 const clock = ms=>ms==null?'Unknown':time.format(ms);
 const seconds = ms=>(ms/1000).toFixed(3)+' s';
 const comma = n=>n==null?'Unknown':n.toLocaleString('en-US');
-const names = {price:'Midpoint',skew:'Reference OI','regime-flow':'Flow',shortlist:'Shortlist'};
+const names = {price:'Underlying spot',skew:'Reference OI','regime-flow':'Flow',shortlist:'Shortlist'};
 const noon = {session:'2026-12-22',instrument:'QQQ',from:1797958800000,through:1797958881171};
 const xrx = {session:'2026-12-24',instrument:'XRX',from:1798131600000,through:1798131671942};
 let page, selected = 0, pending, download, requestQuery;
@@ -42,7 +42,7 @@ function describe(row) {
     case 'skew': return comma(row.value.callOI)+' calls · '+comma(row.value.putOI)+' puts · settled OI';
     case 'regime-flow': return comma(row.value.unclassified)+' unclassified · cumulative contracts';
     case 'shortlist': return 'Scan finished '+clock(row.publication.finishedAt)+' ET';
-    case 'price': return 'Chain '+row.publication.sequence+' · snapshot midpoint';
+    case 'price': return 'Chain '+row.publication.sequence+' · price basis '+row.priceBasis;
   }
 }
 function renderRow(row,i) {
@@ -97,6 +97,7 @@ function select(i,focus=false) {
   $('context').textContent = row ? row.origin+' · '+row.kind+' · revision '+row.revision+' · '+row.state : 'No eligible observations.';
   const pair = (name,value)=>$('times').append(node('dt',name),node('dd',value));
   if (row) {
+    if (row.source==='price') pair('Price basis',row.priceBasis);
     if (row.source==='shortlist') pair('Scan finish',clock(row.publication.finishedAt));
     if (row.valueAt!=null) pair('Last print',clock(row.valueAt));
     pair('Event · ET',clock(row.eventAt));

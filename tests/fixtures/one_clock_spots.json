@@ -1,0 +1,14 @@
+{
+  "last_trade": {
+    "quote": {"last": 101, "last_ts": "2026-12-22T17:07:59.500Z"},
+    "value": {"spot": 101}
+  },
+  "bid_ask_midpoint": {
+    "quote": {"bid": 100, "ask": 102, "bid_ts": "2026-12-22T17:07:59.500Z", "ask_ts": "2026-12-22T17:07:59.500Z"},
+    "value": {"spot": 101}
+  },
+  "remembered_spot": {
+    "quote": {}, "last_spot_price": 101, "last_spot_ts": "2026-12-22T17:07:59.500Z",
+    "value": {"spot": 101}
+  }
+}

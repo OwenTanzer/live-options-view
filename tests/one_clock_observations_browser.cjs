@@ -5,8 +5,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 
 (async()=>{
-  const {archive,connect,qqq,xrx} = await import('./helpers/observation_window.mjs');
+  const {addSpotCases,archive,connect,qqq,xrx} = await import('./helpers/observation_window.mjs');
   const source = await archive();
+  const spots = addSpotCases(source);
   const mcp = await connect(source.fetchPage);
   const browser = await chromium.launch({headless:true,...(process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{channel:'chromium'})});
   try {
@@ -100,6 +101,21 @@ const fs = require('node:fs');
       await page.locator('#through').fill('12:06:00');
       await page.locator('.apply').click();
       await page.getByText(/Stale at cutoff/).first().waitFor();
+      await fit();
+      await page.goto(origin+'/one-clock-timeline.html?'+new URLSearchParams(spots));
+      await rows.nth(2).waitFor();
+      const {result} = await mcp.call(spots);
+      assert.deepEqual(JSON.parse(result.content[0].text),result.structuredContent);
+      assert.equal(result.structuredContent.rows.length,3);
+      for (const [i,record] of result.structuredContent.rows.entries()) {
+        await rows.nth(i).click();
+        assert.match(await rows.nth(i).innerText(),/price basis unknown/i);
+        assert.equal(await page.locator('#name').textContent(),'Underlying spot');
+        assert.match(await page.locator('#times').innerText(),/Price basis\s+unknown/i);
+        assert.deepEqual(await content(),record);
+        assert.equal(record.priceBasis,'unknown');
+      }
+      assert.doesNotMatch(await page.locator('#results').innerText(),/midpoint/i);
       await fit();
       unavailable = true;
       await page.locator('#noon').click();

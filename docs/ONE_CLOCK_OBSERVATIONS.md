@@ -52,8 +52,13 @@ GET /api/one-clock/observations/v1?session=2026-12-22&instrument=QQQ&from=179795
 * The inclusive endpoints are UTC epoch milliseconds in one New York calendar
   day. Maximum span 600,000 ms. Use 1–20 rows per page (default 20). Only
   recorded public evidence is eligible. Derived measures retain their units,
-  computation window and producer. No reconstruction, synthetic supplementation
-  or carry-forward is used. A price is the collector's midpoint, not a last trade.
+  computation window and producer. The query never reconstructs, synthesizes
+  or carries a value forward to fill a gap.
+* **Underlying spot** is the collector's selected price in USD per share. A
+  last trade, bid/ask midpoint or remembered spot can yield the same native
+  v1 `value.spot`. The projection omits the selection basis, so price rows
+  report `priceBasis: "unknown"`. Freshness uses the snapshot timestamp.
+  The provider's observation time remains unknown.
 * Rows meet both event and source availability cutoffs. Order is availability,
   event time, source-qualified identity, then revision. Identity includes source,
   session, instrument, origin and source ID. Distinct revisions remain visible,

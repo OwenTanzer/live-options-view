@@ -16,6 +16,17 @@ const noon = 1797958800000;
 export const qqq = {session:'2026-12-22',instrument:'QQQ',from:noon,through:noon+81171};
 export const xrx = {session:'2026-12-24',instrument:'XRX',from:1798131600000,through:1798131671942};
 
+// Only the native projection reaches the reader. The Python publisher test
+// checks these values against last-only, midpoint and remembered inputs.
+export function addSpotCases({native}) {
+  const cases = JSON.parse(fs.readFileSync(new URL('../fixtures/one_clock_spots.json',import.meta.url),'utf8'));
+  const from = Date.parse('2026-12-22T17:08:00Z');
+  Object.values(cases).forEach(({value},i)=>{
+    native(12481+i,from,from+500+i,{price:value},{receivedAt:from+1000});
+  });
+  return {...qqq,from,through:from+1000};
+}
+
 export async function archive() {
   const DB = makeStorage(), objects = new Map();
   await DB.exec(fs.readFileSync(new URL('../../backend/migrations/0011_one_clock_publications.sql',import.meta.url),'utf8'));
