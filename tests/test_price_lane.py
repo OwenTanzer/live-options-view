@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import market_data.live_market as entry
-from market_data.live_market import price_history, price_lane, price_sessions, prices
+from market_data.live_market import feed, price_history, price_lane, price_sessions, prices, quotes
 from market_data.live_market.oauth import TastyAuthError
 from market_data.overview import INSTRUMENTS
 
@@ -309,6 +309,75 @@ class LanePayload(unittest.TestCase):
                 self.assertEqual(btc["price"], 100)
                 self.assertEqual(btc["collector_received_at"], now.isoformat())
                 self.assertEqual(store.sample_count("BTC/USD"), int(event == now.isoformat()))
+
+    def test_selected_midpoint_clocks_through_ingestion_cache_and_rolling_history(self):
+        now = datetime(2026, 11, 23, 15, tzinfo=UTC)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz)
+
+        def millis(offset):
+            return None if offset is None else int((now.timestamp() + offset) * 1000)
+
+        labels = ("QQQ", "SPY", "BTC/USD")
+        # Both provider orders, incomplete clocks, invalid receipts and a trade
+        # which must not inherit a warning from an unselected quote.
+        for left, right, receipt, trade, stale, sample in (
+                (-1, 3600, 0, False, True, False),
+                (-121, None, 0, False, True, False),
+                (-119, None, 0, False, False, False),
+                (-1, -2, 1, False, True, False),
+                (-1, -2, 0, False, False, True),
+                (-1, 3600, 0, True, False, True)):
+            for swap in (False, True):
+                with self.subTest(left=left, right=right, receipt=receipt, trade=trade, swap=swap), \
+                        patch.object(feed, "datetime", Clock), patch.object(quotes, "datetime", Clock), \
+                        patch.object(prices, "COLLECT_SPY", True), \
+                        patch.object(entry, "fetch_yf_prices_bounded", return_value={}):
+                    stream = feed.DXLinkFeed("unused", "unused")
+                    bid, ask = (right, left) if swap else (left, right)
+                    for label in labels:
+                        symbol = prices.PRICE_TICKERS.get(label, label)
+                        stream._ingest([dict(eventType="Quote", eventSymbol=symbol,
+                                             bidPrice=100, askPrice=102,
+                                             bidTime=millis(bid), askTime=millis(ask))])
+                        if trade:
+                            stream._ingest([dict(eventType="Trade", eventSymbol=symbol,
+                                                 price=99, time=millis(-1))])
+                    if receipt:
+                        side = "bid_ts" if swap else "ask_ts"
+                        for raw in stream._state.values():
+                            raw[side] = (now + timedelta(seconds=receipt)).isoformat()
+                    registry = quotes.LiveQuoteRegistry()
+                    registry.set_session(stream, {})
+                    direct = registry.quote_payload(labels)["quotes"]
+                    store = price_history.RollingReferenceStore(clock=lambda: now)
+                    sink = Sink()
+                    prices.push_prices(sink, stream, entry.Counters(), registry, lane_context={},
+                                       rolling_store=store, now_utc=now)
+                    registry.clear_session("session_failed")
+                    cached = registry.quote_payload(labels)["quotes"]
+                    self.assertEqual(store.sample_count("BTC/USD"), int(sample))
+                    self.assertEqual(len(direct), len(labels))
+                    self.assertEqual(len(cached), len(labels))
+                    for rows in (direct, cached, [sink.payload["prices"][s] for s in labels]):
+                        for label, row in zip(labels, rows):
+                            last = trade and label != "SPY"
+                            self.assertEqual(row["price"], 99 if last else 101)
+                            self.assertEqual(bool(row.get("stale")), stale or (trade and label == "SPY"))
+                            self.assertNotIn("_midpoint_clocks", row)
+                            if right is None:
+                                self.assertIsNone(row["observed_at"])
+                    if left == -119:
+                        now += timedelta(seconds=2)
+                        try:
+                            aged = registry.quote_payload(labels)["quotes"]
+                            self.assertTrue(all(row.get("stale") for row in aged))
+                            self.assertFalse(any(row.get("stale") for row in cached))
+                        finally:
+                            now -= timedelta(seconds=2)
 
     def test_legacy_payload_keeps_its_exact_fields(self):
         payload = self.publish()

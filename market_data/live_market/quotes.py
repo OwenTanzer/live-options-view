@@ -92,14 +92,23 @@ def _older_ticker_time(left, right):
     return left if a <= b else right
 
 
-def _flag_stale_ticker(row: dict, now: datetime) -> None:
+def _midpoint_clocks(raw: dict) -> tuple:
+    """Keep the contributing clocks even if the displayed pair has no event time."""
+    return tuple(raw.get(key) for key in
+                 ("bid_ts", "ask_ts", "bid_observed_at", "ask_observed_at"))
+
+
+def _flag_stale_ticker(row: dict, now: datetime, midpoint_clocks=()) -> None:
     # The option session, continuous price lane and individual ticker have
     # independent lifetimes. Never clear a carry-forward flag or promote a
-    # daily observation to live. Only flag stale evidence on the response copy.
-    for key in ("quote_ts", "observed_at"):
-        if row.get(key) is None:
+    # daily observation to live. Caller supplies a new row or response copy.
+    clocks = (row.get("quote_ts"), row.get("observed_at"))
+    if row.get("price_basis") == "bid_ask_midpoint":
+        clocks += midpoint_clocks or _midpoint_clocks(row)
+    for stamp in clocks:
+        if stamp is None:
             continue
-        instant = _ticker_time(row[key])
+        instant = _ticker_time(stamp)
         if instant is None or not 0 <= (now - instant).total_seconds() <= STALE_FEED_SECS:
             row["stale"] = True
             return
@@ -163,10 +172,13 @@ class LiveQuoteRegistry:
         with self._lock:
             return self._session
 
-    def update_ticker_fallbacks(self, prices: dict[str, dict], observed_at: str):
+    def update_ticker_fallbacks(self, prices: dict[str, dict], observed_at: str, *, midpoint_clocks=None):
+        # Private evidence for rechecking ages at read time. In particular, a
+        # single known leg can age out while the aggregate event stays unknown.
         with self._lock:
             self._ticker_fallbacks = {
-                symbol: {**quote, "quote_ts": quote.get("quote_ts")}
+                symbol: {**quote, "quote_ts": quote.get("quote_ts"),
+                         "_midpoint_clocks": (midpoint_clocks or {}).get(symbol, ())}
                 for symbol, quote in prices.items()
             }
 
@@ -263,6 +275,7 @@ class LiveQuoteRegistry:
                 selected = _ticker_input(symbol, raw)
                 if selected:
                     prev = raw.get("prev_close")
+                    clocks = _midpoint_clocks(raw) if selected["price_basis"] == "bid_ask_midpoint" else ()
                     row = {
                         **selected, "source": "dxlink",
                         "bid": raw.get("bid"), "ask": raw.get("ask"), "prev_close": prev,
@@ -271,10 +284,11 @@ class LiveQuoteRegistry:
                     }
                 elif ticker_fallbacks.get(symbol, {}).get("price") is not None:
                     row = dict(ticker_fallbacks[symbol])
+                    clocks = row.pop("_midpoint_clocks", ())
                 else:
                     unavailable[symbol] = "ticker_unavailable"
                     continue
-                _flag_stale_ticker(row, now)
+                _flag_stale_ticker(row, now, clocks)
                 quotes.append({**row, "kind": "ticker", "symbol": symbol,
                                "instrument_class": instrument_class})
                 continue
