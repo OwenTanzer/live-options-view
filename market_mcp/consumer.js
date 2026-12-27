@@ -310,6 +310,10 @@ class Consumer {
     source_mode: this.source.mode, retrieval_time: new Date(this.now()).toISOString(), producer_times: { observation: null, acquisition_start: null, acquisition_end: null, publication: null },
     status: 'missing', freshness: { status: 'unknown' }, coverage: null, units: units[dataset] || {}, warnings: [...(warnings[dataset] || [])], sources: q.evidence, pagination: null, errors: [] }; }
   async call(name, a = {}) {
+    if (name === 'one_clock_observations') {
+      try { return await this.source.observations(a); }
+      catch (e) { return {schema:'one-clock.observations.v1',status:'failed',errors:[errorRecord(e)]}; }
+    }
     const q = this.source.query();
     const marketDataset = supportedUnderlying(underlyingOf(a)) ? UNDERLYINGS[underlyingOf(a)].dataset : 'unsupported_underlying';
     const dataset = ({market_context:marketDataset, squeeze_results:'scheduled_squeeze', return_rankings:'options_returns', active_rankings:'options_returns', window_rankings:'options_windows', market_overview:'cross_market_overview', crypto_snapshot:'crypto_snapshot', nasdaq_snapshot:'nasdaq_snapshot'})[name] || (name === 'discover_sources' ? 'source_catalog' : 'detail');
@@ -436,7 +440,9 @@ class Consumer {
       historical_index:'explicit retained sweep only; no broad history listing'});
     out.underlyings = out.capabilities.filter(c => c.underlying).map(c => ({ symbol: c.underlying, dataset: c.dataset,
       availability: c.availability, default: c.underlying === 'QQQ', selector: 'market_context.underlying' }));
-    out.unsupported = ['shared_PCR','shared_max_pain','shared_reference_OI_skew','historical_VWAP_RVOL','account_trading_momentum','buy_only_Black_Scholes','private_accounts_positions_orders'];
+    out.observation_window = {tool:'one_clock_observations',schema:'one-clock.observations.v1',
+      measures:['price','skew','regime-flow','shortlist'],availability:'query required',max_window_ms:600000};
+    out.unsupported = ['shared_PCR','shared_max_pain','historical_VWAP_RVOL','account_trading_momentum','buy_only_Black_Scholes','private_accounts_positions_orders'];
     out.limits = LIMITS; out.status = out.capabilities.some(c => ['missing_publication','failed'].includes(c.availability)) ? 'partial' : 'available'; return out;
   }
   // Field ages are measured at retrieval, so a detail call reports the same

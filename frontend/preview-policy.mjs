@@ -1,5 +1,6 @@
 // No backend imports or configurable network destinations in the asset gateway.
 export const API_PATHS = new Set([
+  '/api/one-clock/observations/v1',
   '/api/one-clock/chain',
   '/api/one-clock/regime-flow',
   '/api/one-clock/intraminute',

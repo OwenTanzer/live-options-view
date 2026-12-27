@@ -319,7 +319,7 @@ test('window discovery advertises the fixed contract without an index', async ()
 
 test('MCP window_rankings and pinned detail use read-only bounded schemas', async () => {
   const f = setup(), p = new Protocol(f.consumer);
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 11);
   const tool = tools.find(t => t.name === 'window_rankings');
   assert.ok(tool.annotations.readOnlyHint);
   assert.equal(tool.inputSchema.additionalProperties, false);
