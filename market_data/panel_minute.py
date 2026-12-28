@@ -140,6 +140,8 @@ def crypto_freshness(prices, assessed_at):
             bucket = row["freshness"] = "unknown_time"
         else:
             age = (assessed_at - observed).total_seconds()
+            if age < 0:
+                raise ValueError("Crypto assessment predates provider event")
             row["freshness"] = "fresh" if age <= 60 else "stale"
             bucket = "fresh" if age <= 60 else "stale_to_5m" if age <= 300 else "stale_over_5m"
             if stats["oldest_age_seconds"] is None or age > stats["oldest_age_seconds"]:
@@ -184,6 +186,18 @@ def publish(client, bucket, feed, candidate, now, *, crypto_receipts=None, recei
         raise ValueError("Bad coverage")
     # Waiting for the remote clock must never admit a post-arrival market event.
     observed_by = received_at or now
+    previous_time = now
+
+    def publication_time(stage):
+        # Every sample is evidence, including the post-PUT acknowledgement.
+        # Never turn a clock regression into a fabricated availability time.
+        nonlocal previous_time
+        current = utcnow()
+        if current < previous_time:
+            raise ValueError(f"Crypto minute UTC regressed at {stage}")
+        previous_time = current
+        return current
+
     protect_observations(candidate, {"prices": {}}, feed, observed_by)
     if not any(v["price_usd"] is not None for v in candidate["prices"].values()):
         raise ValueError("No priced rows")
@@ -203,7 +217,7 @@ def publish(client, bucket, feed, candidate, now, *, crypto_receipts=None, recei
     if previous:
         raw, etag = previous
         if feed == "crypto" and crypto_receipts is not None:
-            spot_receipts.reconcile(crypto_receipts, "minute", raw, utcnow())
+            spot_receipts.reconcile(crypto_receipts, "minute", raw, publication_time("readback"))
         prior = json.loads(raw)
         if crypto_time(prior["started_at"]) >= stamp:
             return "superseded"
@@ -212,16 +226,18 @@ def publish(client, bucket, feed, candidate, now, *, crypto_receipts=None, recei
         condition = {"IfMatch": etag}
         protect_observations(candidate, prior, feed, observed_by)
     if feed == "crypto":
-        candidate["freshness_summary"] = crypto_freshness(candidate["prices"], utcnow())
+        candidate["freshness_summary"] = crypto_freshness(candidate["prices"], publication_time("assessment"))
     candidate["coverage"] = dict(Counter(v["freshness"] for v in candidate["prices"].values()))
     body = encode(candidate)
     attempt = None
     if feed == "crypto" and crypto_receipts is not None:
-        attempt = spot_receipts.prepare(crypto_receipts, "minute", body, utcnow())
+        attempt = spot_receipts.prepare(crypto_receipts, "minute", body, publication_time("preparation"))
     client.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json",
                       CacheControl="no-store", **condition)
     if attempt is not None:
-        spot_receipts.confirm(crypto_receipts, attempt, utcnow())
+        # If UTC regresses here, the object may exist. Leave the attempt
+        # unconfirmed until a subsequent read verifies the exact bytes.
+        spot_receipts.confirm(crypto_receipts, attempt, publication_time("confirmation"))
     return "published"
 
 

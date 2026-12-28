@@ -62,6 +62,13 @@ log's Linux arrival, check time and remote completion to diagnose drift.
 Check host clock synchronization if it persists. No timestamp is moved and
 no provider retry is added.
 
+UTC must also stay nondecreasing through prior-object readback, freshness
+assessment, journal preparation and confirmation. A rollback at assessment
+or preparation stops before the object write. A rollback at confirmation
+fails the run with a pending attempt. Replay withholds that minute until
+a subsequent read sees the exact stored bytes at or after the intent time.
+The confirmed time is the real verified readback time, never an estimate.
+
 To stop minute publication, disable both timers and stop any running minute
 services. Existing minute marks expire in the UI without deleting data.
 If needed, restore the prior approved API and assets versions through the

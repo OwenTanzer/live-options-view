@@ -85,6 +85,22 @@ def test_future_msi_completion_logs_source_cost_without_publishing(capsys):
     assert not client.mock_calls
 
 
+def _crypto_cli(tmp_path, monkeypatch, candidate):
+    from test_crypto_collector import FakeObjectStore
+    from market_data import panel_minute
+
+    store = FakeObjectStore()
+    (tmp_path / "msi-command.txt").write_text("remote-fixture")
+    remote = Mock(return_value=SimpleNamespace(stdout=json.dumps(candidate).encode()))
+    monkeypatch.setattr(panel_minute, "subprocess", SimpleNamespace(run=remote))
+    monkeypatch.setitem(sys.modules, "boto3", SimpleNamespace(client=Mock(return_value=store)))
+    monkeypatch.setitem(sys.modules, "botocore.config", SimpleNamespace(Config=Mock()))
+    for key in ("R2_ENDPOINT_URL", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "NASDAQ_R2_BUCKET"):
+        monkeypatch.setenv(key, "fixture")
+    monkeypatch.setattr(sys, "argv", ["panel_minute", "publish", "crypto", "--root", str(tmp_path)])
+    return panel_minute, store, remote
+
+
 @pytest.mark.parametrize("lead,elapsed,advance,wait,accepted", [
     (0, 10, 0, False, True),
     (-0.3, 10, 0, False, True),
@@ -99,20 +115,15 @@ def test_future_msi_completion_logs_source_cost_without_publishing(capsys):
 ])
 def test_crypto_cli_rechecks_real_time_without_retiming_events(
         tmp_path, monkeypatch, capsys, lead, elapsed, advance, wait, accepted):
-    from test_crypto_collector import FakeObjectStore
-    from market_data import panel_minute
-
-    store = FakeObjectStore()
-    (tmp_path / "msi-command.txt").write_text("remote-fixture")
     completed = NOW + timedelta(seconds=lead)
     candidate = doc("coinbase", NOW - timedelta(seconds=1))
     candidate.update(feed="crypto", completed_at=completed.isoformat(), failures={}, retry_after={})
     candidate["prices"]["X"]["received_at"] = completed.isoformat()
     # This event might look valid after waiting. It was impossible at arrival.
     candidate["prices"]["Y"] = mark("coinbase", 124, NOW + timedelta(milliseconds=100), completed)
-    remote = Mock(return_value=SimpleNamespace(stdout=json.dumps(candidate).encode()))
-    monkeypatch.setattr(panel_minute, "subprocess", SimpleNamespace(run=remote))
+    panel_minute, store, remote = _crypto_cli(tmp_path, monkeypatch, candidate)
     clock = Mock()
+
     def monotonic():
         if clock.monotonic.call_count == 1:
             return 0
@@ -122,11 +133,6 @@ def test_crypto_cli_rechecks_real_time_without_retiming_events(
     monkeypatch.setattr(panel_minute, "time", clock)
     monkeypatch.setattr(panel_minute, "utcnow",
                         lambda: NOW + timedelta(seconds=advance if clock.sleep.called else 0))
-    monkeypatch.setitem(sys.modules, "boto3", SimpleNamespace(client=Mock(return_value=store)))
-    monkeypatch.setitem(sys.modules, "botocore.config", SimpleNamespace(Config=Mock()))
-    for key in ("R2_ENDPOINT_URL", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "NASDAQ_R2_BUCKET"):
-        monkeypatch.setenv(key, "fixture")
-    monkeypatch.setattr(sys, "argv", ["panel_minute", "publish", "crypto", "--root", str(tmp_path)])
     if accepted:
         panel_minute.main()
         assert store.writes == [("crypto/prices.json", None, "*")]
@@ -148,6 +154,99 @@ def test_crypto_cli_rechecks_real_time_without_retiming_events(
         clock.sleep.assert_called_once_with(lead)
     else:
         clock.sleep.assert_not_called()
+
+
+@pytest.mark.parametrize("rollback", ["assessment", "preparation", "confirmation", None])
+def test_crypto_cli_receipt_never_predates_validation_or_write(tmp_path, monkeypatch, rollback):
+    import sqlite3
+    from market_data.crypto_collector import spot_receipts
+    from market_data.crypto_collector.publish import _publish_snapshot
+
+    path = tmp_path / "private" / "crypto-spot.sqlite3"
+    monkeypatch.setenv("OPTIONSVIEW_CRYPTO_SPOT_RECEIPTS", str(path))
+    event = NOW - timedelta(milliseconds=100)
+    completed = NOW + timedelta(microseconds=620282)
+    assessed = completed + timedelta(milliseconds=10)
+    prepared = assessed + timedelta(milliseconds=10)
+    confirmed = prepared + timedelta(milliseconds=10)
+    tick = timedelta(microseconds=1)
+    candidate = doc("coinbase", event)
+    candidate.update(feed="crypto", completed_at=completed.isoformat(), failures={}, retry_after={})
+    panel, store, remote = _crypto_cli(tmp_path, monkeypatch, candidate)
+    baseline = {"constructed_at": candidate["baseline_at"],
+                "coins": [{"symbol": "X", "source": "coinbase", "price": 100}]}
+    with patch("market_data.crypto_collector.publish.utcnow", return_value=NOW-timedelta(minutes=1)):
+        _publish_snapshot(baseline, store, "fixture")
+    clock = Mock()
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr(panel, "time", clock)
+    samples = [NOW, NOW, completed, assessed, prepared, confirmed]
+    if rollback == "assessment":
+        samples[3:] = [NOW - timedelta(milliseconds=ms) for ms in (200, 190, 180)]
+    if rollback == "preparation":
+        samples[4] = assessed - tick  # After validation, before the last valid clock.
+    if rollback == "confirmation":
+        samples[5] = prepared - tick
+    monkeypatch.setattr(panel, "utcnow", Mock(side_effect=samples))
+    if rollback:
+        with pytest.raises(ValueError, match=f"UTC regressed at {rollback}"):
+            panel.main()
+    else:
+        panel.main()
+    remote.assert_called_once()
+    clock.sleep.assert_called_once_with(0.620282)
+    assert spot_receipts.read_as_of(path, completed)["state"] == "unmeasurable"
+
+    def attempts():
+        with sqlite3.connect(path) as db:
+            return db.execute("SELECT started, confirmed FROM spot_attempts WHERE stream='minute'").fetchall()
+
+    if rollback in ("assessment", "preparation"):
+        assert "crypto/prices.json" not in store.objects
+        assert attempts() == []
+        return
+    raw = store.objects["crypto/prices.json"][0]
+    assert json.loads(raw)["freshness_summary"]["assessed_at"] == assessed.isoformat()
+    if rollback == "confirmation":
+        assert attempts() == [(spot_receipts.utc_key(prepared), None)]
+        assert spot_receipts.read_as_of(path, confirmed)["state"] == "unmeasurable"
+        # A later process cannot acknowledge before the journal's intent,
+        # even with matching bytes. Wrong bytes are never verification.
+        spot_receipts.reconcile(path, "minute", raw, prepared - tick)
+        spot_receipts.reconcile(path, "minute", b"other", confirmed)
+        assert attempts() == [(spot_receipts.utc_key(prepared), None)]
+        confirmed += timedelta(seconds=1)
+        with patch.object(panel, "utcnow", return_value=confirmed):
+            assert publish(store, "fixture", "crypto", candidate, confirmed,
+                           crypto_receipts=path) == "superseded"
+    assert attempts() == [(spot_receipts.utc_key(prepared), spot_receipts.utc_key(confirmed))]
+    assert len([key for key, *_ in store.writes if key == "crypto/prices.json"]) == 1
+    assert spot_receipts.read_as_of(path, confirmed - tick)["state"] == "unmeasurable"
+    replay = spot_receipts.read_as_of(path, confirmed)
+    assert replay["rows"][0]["price"] == 123
+    assert replay["receipts"]["minute"]["confirmed_at"] == spot_receipts.utc_key(confirmed)
+
+
+def test_readback_clock_must_follow_validation_and_precede_assessment(tmp_path):
+    from market_data.panel_minute import crypto_freshness
+
+    prior = doc("coinbase")
+    prior.update(feed="crypto", started_at=(NOW - timedelta(seconds=30)).isoformat())
+    client = Mock()
+    path = tmp_path / "receipts.sqlite3"
+    for times, stage in (([NOW - timedelta(seconds=1)], "readback"),
+                         ([NOW + timedelta(seconds=1), NOW], "assessment")):
+        client.get_object.return_value = {"Body": BytesIO(json.dumps(prior).encode()), "ETag": "previous"}
+        candidate = doc("coinbase")
+        candidate["feed"] = "crypto"
+        with patch("market_data.panel_minute.utcnow", side_effect=times), \
+                pytest.raises(ValueError, match=f"UTC regressed at {stage}"):
+            publish(client, "fixture", "crypto", candidate, NOW, crypto_receipts=path)
+        client.put_object.assert_not_called()
+        assert not path.exists()
+
+    with pytest.raises(ValueError, match="predates provider event"):
+        crypto_freshness(prior["prices"], NOW - timedelta(microseconds=1))
 
 
 def test_future_provider_stamp_and_prior_future_watermark_cannot_hide_valid_quote():
