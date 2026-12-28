@@ -249,6 +249,10 @@ def test_publish_writes_snapshot_then_sidecar_keys():
     assert [key for _, key, _ in fake.puts] == result["keys"]
     assert fake.puts[0][2]["dataset"] == "nasdaq_snapshot"
     assert fake.puts[1][2]["schema"] == "snapshot_provenance.v1"
+    # The host launcher verifies exact receipt equality after publication.
+    assert fake.puts[1][2] == prov
+    assert prov["latest_published_at"] is not None
+    assert prov["publication"]["status"] == "published"
 
 
 # ------------------------------------------------------- candles: 9m et al
@@ -676,3 +680,90 @@ def test_collect_falls_back_to_embedded_universe_when_list_fails():
     assert "__membership__" in stats["errors"]
     assert stats["market_caps"] == 0  # no caps without the list response
 
+
+def test_collection_assesses_age_after_fetch_and_preserves_both_clocks(monkeypatch):
+    from market_data.nasdaq_collector import collector
+
+    event = NOW + timedelta(minutes=1)
+    received = event + timedelta(seconds=3)
+    completed = NOW + timedelta(minutes=3)
+    times = iter([NOW, completed])
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return next(times)
+
+    def quote(symbol, session, **kwargs):
+        row = _quote(symbol, 101, 1, None, received)
+        if symbol != "NDX":
+            row["provider_observed_at"] = event.isoformat()
+        return row
+
+    monkeypatch.setattr(collector, "datetime", Clock)
+    monkeypatch.setattr(collector, "fetch_nasdaq_quote", quote)
+    snapshot, _ = collect(symbols=["AAPL"], include_news=False, include_candles=False,
+                          session=object())
+    assert snapshot["as_of"] == snapshot["generated_at"] == completed.isoformat()
+    stock = snapshot["stocks"][0]
+    assert stock["freshness"]["age_seconds"] == 120
+    assert stock["provider_observed_at"] == event.isoformat()
+    assert snapshot["index"]["provider_observed_at"] is None
+    assert snapshot["index"]["freshness"]["age_seconds"] == 117
+    sidecar = build_provenance(snapshot)
+    for row in (stock, snapshot["index"], sidecar["stocks"]["AAPL"], sidecar["index"]):
+        assert row["collector_received_at"] == received.isoformat()
+
+    # Fixed-cutoff replay cannot convert future trades or receipts to fresh data.
+    replay, _ = collect(symbols=["AAPL"], include_news=False, include_candles=False,
+                        session=object(), now=NOW)
+    assert replay["as_of"] == NOW.isoformat()
+    for row in (replay["stocks"][0], replay["index"]):
+        assert row["freshness"]["status"] == "unknown"
+        assert row["freshness"]["age_seconds"] is None
+
+
+@pytest.mark.parametrize("day", [(11, 27), (12, 24)])
+def test_early_close_2026(day):
+    close = datetime(2026, *day, 18, tzinfo=UTC)
+    assert market_status(close - timedelta(seconds=1))["status"] == "open"
+    assert market_status(close)["status"] == "closed"
+
+
+@pytest.mark.parametrize("failure", [None, "nasdaq/latest.json", "nasdaq/latest.provenance.json"])
+def test_cli_publication_time_follows_snapshot_ack(monkeypatch, failure):
+    from market_data.nasdaq_collector import cli, publish
+
+    snapshot = build_snapshot(_quotes(), _index(), now=NOW)
+    ack = NOW + timedelta(seconds=8)
+    puts = []
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            assert [key for key, _ in puts] == ["nasdaq/latest.json"]
+            return ack
+
+    class Store:
+        def put_object(self, *, Key, Body, **kwargs):
+            puts.append((Key, json.loads(Body)))
+            if Key == failure:
+                raise OSError("write failed")
+
+    local_receipt = build_provenance(snapshot)
+    monkeypatch.setattr(cli, "build_provenance", lambda *args, **kwargs: local_receipt)
+    monkeypatch.setattr(cli, "collect", lambda **kwargs: (snapshot, {}))
+    monkeypatch.setattr(cli, "read_config", lambda: {"NASDAQ_R2_BUCKET": "offline"})
+    monkeypatch.setattr(publish, "make_client", lambda config: Store())
+    monkeypatch.setattr(publish, "datetime", Clock)
+    if failure:
+        with pytest.raises(OSError, match="write failed"):
+            cli.main(["collect", "--publish"])
+        assert puts[-1][0] == failure
+        assert local_receipt["publication"]["status"] == "not_published"
+        assert local_receipt["latest_published_at"] is None
+    else:
+        assert cli.main(["collect", "--publish"]) == 0
+        assert puts[1][1] == local_receipt
+        assert puts[1][1]["latest_published_at"] == ack.isoformat()
+        assert puts[1][1]["publication"] == {"status": "published", "reason": None}

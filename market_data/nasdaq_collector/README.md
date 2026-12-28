@@ -69,7 +69,14 @@ measurement, and the snapshot never lets a reader confuse them.
 
 ## Session model
 
-US equity sessions, weekdays 09:30–16:00 America/New_York.
+Snapshot `as_of` and `generated_at` use the assessment time after collection.
+Each priced row keeps its own `collector_received_at` and, when known,
+`provider_observed_at`. A future freshness anchor has unknown age. The sidecar's
+`latest_published_at` records acknowledgement of the snapshot write. The
+sidecar is a separate write and can fail independently.
+
+US equity sessions run weekdays 09:30–16:00 America/New_York, with a
+13:00 close on November 27 and December 24 in 2026.
 `market_status` is `open` only inside those hours on a non-holiday
 weekday; otherwise `closed` with a reason (`weekend`, `holiday_2026`,
 `outside_hours`). The embedded holiday calendar covers **2026 only**
