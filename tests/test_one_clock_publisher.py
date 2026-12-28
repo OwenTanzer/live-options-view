@@ -5,6 +5,7 @@ import unittest
 import uuid
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -50,6 +51,29 @@ def args(i=0, revision=1):
 
 
 class PublisherTests(unittest.TestCase):
+    def test_native_spot_projection_drops_selection_basis(self):
+        from market_data.live_market.market import _select_underlying_quote
+        from market_data.live_market.market_signals import classify_freshness
+        from market_data.live_market.one_clock import project_snapshot
+
+        now = datetime.fromisoformat("2026-12-22T17:08:00+00:00")
+        cases = json.loads((Path(__file__).parent / "fixtures/one_clock_spots.json").read_text())
+        self.assertEqual(set(cases), {"last_trade", "bid_ask_midpoint", "remembered_spot"})
+        for basis, case in cases.items():
+            with self.subTest(basis=basis):
+                selected = _select_underlying_quote(case["quote"], case.get("last_spot_price"), case.get("last_spot_ts"))
+                self.assertEqual(selected.basis, basis)
+                freshness = classify_freshness(inside_session_window=True, now=now, stale_after_s=150,
+                                               spot_ts=datetime.fromisoformat(selected.receipt_ts))
+                self.assertEqual(freshness, "live")
+                price, _ = project_snapshot({
+                    "symbol": "QQQ", "snapshot_key": "fixture", "timestamp": now.isoformat(), "date": "2026-12-22",
+                    "underlying_price": selected.price,
+                    "underlying_market": {"spot_ts": selected.receipt_ts, "freshness": freshness},
+                })
+                self.assertEqual(price["source"], "price")
+                self.assertEqual(price["value"], case["value"])
+
     def test_shared_javascript_wire_fixture_regenerates_exactly(self):
         directory = Path(__file__).resolve().parent
         actual = json.loads(subprocess.check_output([sys.executable, str(directory / "helpers/one_clock_publisher_fixture.py")]))

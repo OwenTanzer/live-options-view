@@ -1,7 +1,8 @@
 'use strict';
 
 // This module is the market-artifact I/O boundary. No credential/environment lookup,
-// Worker API, directory listing, provider request, or client-selected URL.
+// directory listing, provider request, or client-selected URL. The only Worker
+// route is the exact public read-only observation window.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const https = require('node:https');
@@ -103,11 +104,52 @@ async function selectWeeklyPath(raw, symbol, key, deadline, remainingBytes) {
 }
 
 class Source {
-  constructor({ directory = null, publicAccess = false, read = null } = {}) {
+  constructor({ directory = null, publicAccess = false, read = null, observationFetch = null } = {}) {
     if (!directory && !publicAccess && !read) throw new Error('Choose an explicit fixture directory or --public.');
     this.directory = directory && path.resolve(directory);
     this.mode = directory ? 'local_artifacts' : read ? 'injected_test_artifacts' : 'public_anonymous';
+    this.observationFetch = observationFetch ?? (this.mode==='public_anonymous' ? fetch : null);
     this.reader = read; // injectable only from code for hermetic tests
+  }
+  async observations(args) {
+    const {parseScope, ROUTE, VERSION} = await import('../site/shared/one-clock-observation-query.js');
+    const invalid = () => new DataError('invalid_filter','Invalid One Clock window.');
+    if (!args || typeof args.session!=='string' || typeof args.instrument!=='string' ||
+        !Number.isSafeInteger(args.from) || !Number.isSafeInteger(args.through) ||
+        ('limit' in args && !Number.isSafeInteger(args.limit)) ||
+        ('cursor' in args && typeof args.cursor!=='string') ||
+        Object.keys(args).some(k=>!['session','instrument','from','through','limit','cursor'].includes(k))) throw invalid();
+    const params = new URLSearchParams(args);
+    const scope = parseScope(params);
+    if (!scope) throw invalid();
+    if (!this.observationFetch) throw new DataError('missing_artifact','No observation fixture configured.');
+    const url = new URL(ROUTE,'https://options.moopertonic.net');
+    url.search = params.toString();
+    let response;
+    try {
+      response = await this.observationFetch(url,{method:'GET',redirect:'error',credentials:'omit',
+        headers:{Accept:'application/json'},signal:AbortSignal.timeout(LIMITS.timeout_ms)});
+    } catch { throw new DataError('upstream_failure','Observation service unavailable.'); }
+    if (response.status===409) throw new DataError('snapshot_changed','Restart this window without a cursor.');
+    if (response.status!==200 || !response.headers.get('content-type')?.startsWith('application/json'))
+      throw new DataError('upstream_failure','Observation service unavailable.');
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      if ((size+=chunk.length)>LIMITS.output_bytes) throw new DataError('excessive_response','Observation limit exceeded.');
+      chunks.push(chunk);
+    }
+    const page = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const [pin,position] = scope.cursor?.split('.') ?? [page.pagination?.snapshot,'0'];
+    if (page.schema!==VERSION || !['partial','unavailable'].includes(page.status) ||
+        !/^[a-f0-9]{64}$/.test(pin) || page.pagination?.snapshot!==pin || page.pagination.offset!==+position ||
+        ['session','instrument','from','through','limit'].some(k=>page.query?.[k]!==scope[k]) ||
+        !Array.isArray(page.coverage) || !Array.isArray(page.rows) || page.rows.length>scope.limit ||
+        page.rows.some(row=>row.instrument!==scope.instrument || row.session!==scope.session ||
+          row.origin!=='recorded' || !Number.isSafeInteger(row.availableAt) || !Number.isSafeInteger(row.eventAt) ||
+          row.availableAt<scope.from || row.availableAt>scope.through || row.eventAt>row.availableAt))
+      throw new DataError('incompatible_schema','Unexpected observation response or scope.');
+    return page;
   }
   query() {
     const started = Date.now(); let requests = 0, bytes = 0;

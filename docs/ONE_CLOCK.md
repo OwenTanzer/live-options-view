@@ -4,6 +4,8 @@ Status: shared clock, offline authoring/replay, durable observer storage and acc
 `dba3304`, November 21, 2026. Repository findings below do not establish live
 deployment, archive completeness or a source's historical availability.
 
+See the [observation timeline and read-only MCP contract](ONE_CLOCK_OBSERVATIONS.md) for public, cross-source availability windows.
+
 ## Eight planned PRs
 
 | PR | Deliverable and acceptance | Dependencies / release |

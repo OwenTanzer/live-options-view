@@ -6,7 +6,7 @@ evidence, not a current live-service inventory. The current browser helper and c
 home is `site/`; external documentation URLs retain their own `/docs/` paths.
 For the accepted active-publication policy, see [the daily-session specification](../docs/specs/OA203_ACTIVE_LOOKUP.md#activation-policy--november-8-2026); older candidate-state statements below do not supersede it.
 
-Eight read-only tools expose existing producer artifacts. Node 22+; no package
+Eleven read-only tools expose producer artifacts and public One Clock observations. Node 22+; no package
 install, provider token, R2 credentials, scanner invocation or trading imports.
 The module remains in this repository because it consumes the existing calendar,
 schedule semantics and producer contracts. Its transports and tests are separate
@@ -106,6 +106,7 @@ Its Linux image checks pass; live client/grant gates remain pending. See
 
 | Tool | Existing products and supported scope |
 | --- | --- |
+| `one_clock_observations` | [One Clock timeline](../docs/ONE_CLOCK_OBSERVATIONS.md). One public, same-contract GET in public mode. The successful `structuredContent` and text JSON match the API page. Use the same scope and limit with `pagination.next` as `cursor`. Restart on `snapshot_changed`. Local artifact mode never contacts the service. |
 | `discover_sources` | Stable IDs `qqq_snapshot`, `scheduled_squeeze`, `options_returns`, `spy_snapshot` (appended, so earlier positions are unchanged), plus `crypto_snapshot` (appended), plus an `underlyings` summary of chain coverage and availability; current parse/read availability, fields/units, filters, cadence, limits and unsupported capabilities. Optional explicit return session; no historical index. |
 | `discover_sources` | Stable IDs `qqq_snapshot`, `scheduled_squeeze`, `options_returns`, `spy_snapshot` (appended, so earlier positions are unchanged), plus `nasdaq_snapshot` (appended after `cross_market_overview`, so earlier positions are unchanged), plus an `underlyings` summary of chain coverage and availability; current parse/read availability, fields/units, filters, cadence, limits and unsupported capabilities. Optional explicit return session; no historical index. |
 | `market_context` | Optional `underlying` (`QQQ` default, or `SPY`; #121). QQQ reads `intraday/latest.json` (dataset `qqq_snapshot`), SPY reads `intraday/spy/latest.json` (dataset `spy_snapshot`). Returns `requested_underlying` and `actual.underlying`, the underlying block and a chain page filtered by expiry/type/strike/OCC contract. The payload's symbol, `underlying_market.symbol` and every contract root must match the request or it fails as `symbol_mismatch`; an archive locator outside the requested underlying's layout fails as `incompatible_schema`. Unsupported symbols, a contract for the other underlying, or a missing SPY publication return explicit errors; QQQ is never substituted. Detail references keep the originating underlying and snapshot. |
@@ -183,8 +184,8 @@ Raw trade-bar drilldown and the full `contracts.csv.gz` universe are deferred.
 
 Schemas disallow unknown filters. Validated symbols, dates and opaque references
 cannot select account/admin/trade routes, private archives, URLs, bucket keys,
-shells or arbitrary origins. Only hardcoded artifact families are read; redirects
-are refused. Local artifacts use canonical containment checks to reject symlink
+shells or arbitrary origins. Reads use hardcoded artifact families or the exact public observation route on
+`https://options.moopertonic.net/api/one-clock/observations/v1`. Redirects are refused. Local artifacts use canonical containment checks to reject symlink
 escapes. Retrieved strings are data; nothing evaluates or executes them.
 
 Typed errors include `invalid_filter`, `invalid_reference`, `missing_artifact`,
@@ -204,11 +205,24 @@ last, at the close), with a warning.
 
 ## Producer boundaries
 
-#107 owns shared-reading publication. Merged #116 preserves Crassus lineage;
-it does not publish additional readings for this consumer. Shared PCR/max-pain/reference OI skew,
-historical VWAP/RVOL, account trading momentum and buy-only Black-Scholes are
-explicitly unsupported. OI lag/zero-versus-missing, approximate VWAP, missing
-Greeks/quote observation times and historical/sampled coverage travel with results.
+Shared reference OI skew (formerly listed as `shared_reference_OI_skew` in
+`unsupported`) is available through `one_clock_observations` as `source: "skew"`
+for QQQ, SPY and IBIT when a retained native chain publication contains a
+qualified reading. Check the value and source coverage for gaps. The latest
+`market_context` snapshot does not expose this reading.
+
+For replay, use `availableAt`. The latest `market_context` snapshot timestamp
+records collection. For the last successful run in `squeeze_results`,
+`producer_times.publication` and candidate `first_seen_at` reflect pointer
+write attempts. Neither establishes replay eligibility. Shortlist changes
+qualify only once the successful publication receipt, commit marker, manifest
+and results are all available.
+
+#107 owns shared-reading publication. Merged #116 preserves Crassus lineage.
+Shared PCR/max-pain, historical VWAP/RVOL, account trading momentum and
+buy-only Black-Scholes are explicitly unsupported. Results describe OI lag,
+ambiguity between zero and missing values, approximate VWAP, missing Greek
+and quote timestamps, and historical or sampled coverage.
 
 Source contracts: [inventory](../site/plans/2026-09-market-reading-inventory.md),
 [ownership](../site/plans/2026-09-market-reading-ownership.md),

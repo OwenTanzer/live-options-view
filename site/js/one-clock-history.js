@@ -113,6 +113,10 @@ function updateView() {
   el('clock-mode').value=replay?'replay':'live';
 }
 function renderCommitted(selection) {
+  const {session,instrument,cutoff} = selection;
+  const from = Math.max(sessionInstant(session,0),cutoff-5*60000);
+  const timeline = el('history-timeline');
+  if (timeline) timeline.href = '/one-clock-timeline.html?'+new URLSearchParams({session,instrument,from,through:cutoff});
   const bitcoin = el('history-clock-btc');
   bitcoin.href = '/api/one-clock/btc-replay?one_clock_at=' + selection.cutoff;
   bitcoin.hidden = tab !== 'history';
