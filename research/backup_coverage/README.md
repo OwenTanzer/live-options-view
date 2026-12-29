@@ -1,40 +1,75 @@
 # Backup market data coverage: Tradier
 
-Question: if tastytrade/DXLink is down, what can Tradier supply for the
-collector's snapshots and One Clock? Checked 2026-12-28/29 with read-only requests.
-Nothing here is deployed.
+If tastytrade/DXLink is down, what can Tradier supply for the collector's snapshots
+and One Clock? Checked 2026-12-28/29 with read-only requests. Nothing here is deployed,
+and **this is not yet qualified for failover**; see the gates below.
 
-| Need | Tradier |
+## Coverage
+
+| Field | From Tradier |
 | --- | --- |
-| Kept working in the Dec 23-28 outage | Yes. The QQQ and IBIT archive completed Dec 23, 24 and 28 |
-| Chains, five live underlyings | Yes: QQQ, SPY, IBIT, SLV, DRAM |
-| Fifteen weekly underlyings | Expirations listed for all 15; chains pulled for the five above |
-| Bid, ask, last, volume | Yes, with a provider time per side (whole seconds) |
-| Open interest | Yes; no as-of time. Agreement with DXLink not yet compared |
-| Greeks and IV | **Gap.** About 61 minutes old during trading |
-| Underlying price | Yes |
-| Session VWAP and RVOL | Not in the quote. One-minute bars carry volume and VWAP; not built |
-| 100 overview prices | 74. Missing: 7 futures, 6 FX, 3 crypto, 4 yields, 4 foreign indexes, OVX, GVZ |
-| Request limit | 120/min, shared with the scanner |
+| Bid, ask, mid | Recoverable, with a provider time per side in whole seconds |
+| Last, volume | Recoverable. Last has a trade time; volume has none |
+| Open interest | Recoverable value, **unknown as-of time**. Agreement with DXLink untested |
+| Underlying price | Recoverable |
+| Reference OI skew | Recoverable when every contract in the 2% band is known |
+| Greeks and IV | **Not usable live.** About 61 minutes old during trading |
+| VolDelta, session VWAP, RVOL | Not built. They need consecutive snapshots or one-minute bars |
+| 100 overview prices | 74 answered one after-hours quote request. Missing: 7 futures, 6 FX, 3 crypto, 4 yields, 4 foreign indexes, OVX, GVZ. Live freshness untested |
+| 15-name weekly schedule | Expirations are listed for all 15. Multi-expiry collection is not built or tested |
 
 ## Evidence
 
-- **Agreement.** 13 collector snapshots on 2026-11-23 (12:25-15:26 ET), 1,742 rows:
-  every contract was in the Tradier tape. Bid and ask were identical for 64.5%, the
-  midpoint was within 5 cents for 97.6%, median difference $0.00, largest $0.12.
-  `tape_vs_collector.py` reproduces this.
-- **Streaming delay.** 114,263 sampled option quotes from the same day: median 0.9 s,
-  99th percentile 2.5 s, 0.28% over 5 s. Tradier's whole-second stamps can overstate
-  this by up to a second.
-- **REST during trading.** In the public scanner archive for 2026-12-28 12:00 ET, the
-  newest quote was 0.6-7.1 s old for eight of twelve chains. The other four were thinly
-  traded names, 16 s to 22 min. Greeks were 61 min old wherever present.
-- **History.** One-minute underlying bars exist for all three missed sessions. Options
-  that expired Dec 23 and 24 already return "symbol not found". Dec 28 expirations were
-  still available that night. These are trades only: no past bid/ask or open interest.
+**Contract coverage, 2026-12-29 01:25 ET, market closed.** Every expected contract was
+returned: QQQ 134, SPY 134, IBIT 116, SLV 112, DRAM 114. Open interest was present on all of
+them. All five snapshots were correctly `unusable`, because every quote was hours old. The
+15 requests took 15 seconds.
 
-## Not established
+**Quote agreement, QQQ only, 2026-11-23, 12:25-15:26 ET.** 13 collector snapshots against the
+Tradier streaming tape. This is not REST and not a full session.
 
-- Tradier chain freshness for QQQ, SPY, IBIT, SLV and DRAM over a full session. The REST
-  sample above is other tickers at one time of day.
-- Open interest agreement between Tradier and DXLink on the same day.
+| Measure | Result |
+| --- | --- |
+| Collector rows | 1,742 |
+| Skipped: collector side blank / not in Tradier / Tradier quote over 120 s since receipt | 0 / 0 / 0 |
+| Bid and ask identical | 64.5% |
+| Midpoint within 1 cent / 5 cents | 79.6% / 97.6% |
+| Midpoint difference, median / 99th percentile / largest | $0.00 / $0.075 / $0.12 |
+| Seconds since last Tradier receipt, median / 99th percentile / largest | 0.3 / 9.2 / 39.3 |
+| Rows whose older side had not changed for over 120 s | 39 (2.2%) |
+
+The adapter would treat those 39 rows as quiet and give them no midpoint. Inputs and hashes:
+`inputs_2026-11-23.json`; method: `tape_vs_collector.py`.
+
+**REST quotes during trading, 2026-12-28 12:00 ET.** From the scanner archive: the newest
+quote was 0.6-7.1 s old for eight of twelve chains. The other four were thinly traded, 16 s to
+22 min. None of the five backup symbols was among them.
+
+**Shared request limit, simulated.** Tradier allows 120 market-data requests a minute per
+access token. With the real clients sharing one token, a scanner at its 100/min default and the
+backup once a minute never exceeded the limit, for starts every 5 s across the minute. A cycle
+took 14-22 s. The scanner lost up to about 4% of its requests. `test_tradier_backup_pacing.py`
+reruns this. Whether the services share a token in production is not established here.
+
+**An exceeded limit is HTTP 400**, "Quota Violation", in
+[Tradier's documentation](https://docs.tradier.com/brokerage-api/overview/rate-limits), not 429.
+The adapter stops on either. The shared scanner client retries only 429; it is unchanged here.
+
+## What the existing Tradier stream already has
+
+The order-flow collector (`market_data/tradier`) streams QQQ same-day and IBIT trades and
+bid/ask, and completed Dec 23, 24 and 28. Those bid/ask histories can likely be rebuilt from its
+archive; that is not done here. It has no open interest or Greeks, and no SPY, SLV or DRAM.
+Tradier's own history is trades only, and options that expired Dec 23 and 24 are already gone.
+
+## Gates before failover
+
+| Gate | State |
+| --- | --- |
+| Adapter reports gaps truthfully | Implemented and tested offline |
+| Full-session REST run for the five symbols | Not run |
+| Open interest and clock behaviour in market hours | Not run. Agreement also needs DXLink back |
+| Shared limit on the live token | Simulated only |
+| Permitted use | **Open.** [Tradier's FAQ](https://docs.tradier.com/brokerage-api/overview/faq) limits the API to personal use unless you are a Tradier Partner. Settle this before publishing any of this data |
+| Separate storage, credentials and runtime | Not designed |
+| Source selection, no mixing, outage, recovery and failback | Not built or tested |

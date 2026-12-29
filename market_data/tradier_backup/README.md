@@ -2,23 +2,38 @@
 
 Turns Tradier option chains into rows with the collector's own column names, for
 use when the tastytrade/DXLink session is unavailable. It has no storage client,
-no schedule and no consumer. Choosing a key prefix, a consumer and a trigger is
-a separate reviewed decision.
+no schedule and no consumer. Those are separate reviewed decisions.
 
 ```sh
 TRADIER_TOKEN=... python -m market_data.tradier_backup --out <local folder>
-python -m unittest discover -s tests -p test_tradier_backup.py -v
+python -m unittest discover -s tests -p "test_tradier_backup*.py" -v
 ```
 
-Rules:
+| `status` | Meaning |
+| --- | --- |
+| `ok` | Fresh underlying, at least one fresh non-crossed two-sided quote, every expected contract present |
+| `partial` | Usable quotes with a named coverage gap |
+| `unusable` | Tradier answered, but the data cannot be used now |
+| `failed` / `skipped` | This symbol's request failed / the run had already stopped |
 
-- Every output says `source: tradier`. It must not be published as DXLink data.
-- Tradier refreshes Greeks and IV about hourly. Values older than the collector's
-  120 s limit are blank; `GreeksObservedAt` and `coverage.greeks_age_seconds` say why.
-- Missing open interest is blank, not 0. Tradier gives no as-of time for it.
-- A snapshot is `ok` only with a fresh underlying price and a fresh newest option
-  quote, both judged by Tradier's stamps. A new HTTP response is not evidence.
-- A quiet contract keeps its price and its own observed time, and is counted.
-- Session VWAP, RVOL and the macro price columns are not supplied here.
+- **Target.** QQQ and SPY need a same-day expiration; IBIT, SLV and DRAM use the
+  nearest listed one. A missed same-day target is reported, never replaced.
+- **Strikes.** The live collector's windows, centred on the fresh spot. Expected
+  contracts come from Tradier's strike listing, not from the chain being checked, so
+  missing ones are named. SPY, IBIT, SLV and DRAM are re-centred on each run, while the
+  collector fixes them at startup.
+- **Quotes.** `Bid`, `Ask` and `Mid` hold only fresh, non-crossed values. A side unchanged
+  for over 120 s moves to `QuietBid` or `QuietAsk` with its own time. `BidState` and
+  `AskState` say why a side is blank. A zero bid is real; a zero ask is no offer.
+- **Open interest.** Missing is blank; a reported zero is 0. The 2% skew is withheld
+  unless every contract in its band is known and unique.
+- **Greeks and IV.** Blank past 120 s, with `GreeksObservedAt` and `GreeksState`.
+- **Times.** Listing, chain and spot each keep their arrival time. Freshness is judged
+  after the last one arrives.
+- **Failures.** Each symbol is saved before the next starts, in one schema. A shared
+  limit or rejected login stops the run. No request starts after 45 s. The exit code is
+  0 only when every symbol is `ok`.
+- **Identity.** Folder, file name, `Source` column and metadata all say Tradier. The
+  metadata holds the CSV's SHA-256.
 
-Coverage measurements: [research/backup_coverage](../../research/backup_coverage/README.md).
+Measurements and open gates: [research/backup_coverage](../../research/backup_coverage/README.md).
