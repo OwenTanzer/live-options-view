@@ -154,3 +154,41 @@ retention decision. Neither incident authorizes deleting evidence.
    pending work, quarantine, rollback pin or compliance hold. Independently
    approve a bounded local cleanup trial only then. Disable the canary on
    error and retain both archive and local evidence. No cleanup code here.
+
+## Kalshi personal evidence (offline only)
+
+Run `python -m unittest discover -s tests -p test_kalshi_archive.py`.
+The module has no CLI, scheduler, secret loading, production binding or
+reclamation code. Never mount it in the public API. Tests use synthetic
+records, an in-memory object store and a new in-memory SQLite database.
+
+Supply an authorized private S3-compatible client and a read-only
+`query(sql, bindings)` callback backed by **one consistent private snapshot**
+of D1 evidence and the owner's linked trade provenance. Do not combine
+separately changing live query results. Select an independently reconciled
+closed UTC window, at most one hour, with millisecond Z timestamps and an
+exclusive end. Subdivide on overflow. Missing hours must remain gaps.
+The caller owns window coverage, evidence of the snapshot time, and an
+independent protected record of the returned manifest digest, length,
+source and partition. An isolated partition cannot prove full history.
+
+`copy_partition(client, query, owner, start, end)` checks the source census
+and pins, then conditionally creates content-addressed compressed parts
+and a private manifest under the fixed history bucket. The manifest links
+IDs, original receipt times, payload hashes, catalog dependencies and
+fill execution IDs with their original provenance. No public keys or lists.
+The manifest itself contains private data. Keep it and all payloads out of
+logs. A failed operation retains the source. Retry the same frozen input
+with the same Python/zlib version. Existing objects must verify byte for
+byte. A failed final replay leaves an unconfirmed manifest, never a success
+receipt. Repeat after later fills with fresh source attribution.
+
+At most 128 primary rows plus 64 dependencies, 1,000 pins, 16 one-MiB
+uncompressed parts and one one-MiB manifest per attempt. For N objects,
+budget N conditional PUTs and 2N GETs per successful call, including
+conflict checks on rerun. Bound SDK retries separately. Verify cost,
+private IAM, lifecycle and independent retention before any live run.
+`restore(client, root, size, owner)` replays only into empty memory, without
+access to the source. The receipt always says `reclaim=False`. Never use
+this result to clear D1. Restoring missing production rows and changes
+to the preservation hold require separate review.
