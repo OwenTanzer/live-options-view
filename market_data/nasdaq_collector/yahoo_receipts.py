@@ -27,7 +27,8 @@ def _immutable(path, data):
 
 
 def retain(root, symbol, interval, response, received_at):
-    if not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,11}", symbol) or interval not in ("1m", "1d"):
+    if (symbol, interval) != ("^NDX", "1m") and (
+            not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,11}", symbol) or interval not in ("1m", "1d")):
         raise ValueError("Invalid Yahoo chart identity")
     digest = hashlib.sha256(response).hexdigest()
     directory = Path(root) / symbol / interval

@@ -259,6 +259,22 @@
       '<span class="nq-mover-change ' + pctClass(s.percent_change) + '">' + fmtPct(s.percent_change) + '</span></li>';
   }
 
+  function yahooLabel(row) {
+    return row.price_basis === 'yahoo_regular_market_price'
+      ? 'Yahoo regular session · ' + fmtTime(row.provider_observed_at) : '';
+  }
+
+  function snapshotSources(data) {
+    var coverage = data.price_coverage;
+    if (!coverage) return SOURCE_LINE;
+    var indexSource = coverage.index === 'yahoo_finance' ? 'Yahoo regular session'
+      : coverage.index === 'nasdaq' ? 'Nasdaq' : 'unavailable';
+    return 'Hourly listings · Nasdaq ' + coverage.nasdaq +
+      ' · Yahoo regular session ' + coverage.yahoo_regular +
+      ' · Missing ' + coverage.missing + ' · NDX: ' + indexSource +
+      ' · Yahoo prices exclude Nasdaq moves and ranks · Candles: Yahoo Finance · Headlines: Google News';
+  }
+
   function renderHero(data, stale) {
     var idx = data.index || {};
     var b = breadth(idx, data.stocks);
@@ -266,7 +282,8 @@
     var advPct = total ? Math.round((b.advancers / total) * 100) : 0;
     return '<div class="nq-hero">' +
       '<div class="nq-hero-main"><span class="nq-hero-label">NASDAQ-100 (NDX)</span>' +
-      '<span class="nq-hero-level">' + fmtPrice(idx.level) + '</span>' +
+      '<span class="nq-hero-level">' + fmtPrice(idx.level) +
+      (yahooLabel(idx) ? '<small> ' + escapeHtml(yahooLabel(idx)) + '</small>' : '') + '</span>' +
       '<span class="nq-hero-change ' + pctClass(idx.percent_change) + '">' + fmtPct(idx.percent_change) + '</span>' +
       '<span class="nq-hero-basis">Index %: ' + escapeHtml(INDEX_PCT_LABEL) + '</span></div>' +
       '<div class="nq-hero-meta">' +
@@ -274,7 +291,7 @@
       '<span>Prev close: ' + fmtPrice(isFiniteNumber(idx.previous_close) ? idx.previous_close : idx.prev_close) + '</span>' +
       '<span>Day range: ' + fmtPrice(idx.day_low) + ' – ' + fmtPrice(idx.day_high) + '</span>' +
       '<span>As of ' + escapeHtml(fmtTime(data.as_of)) + '</span>' +
-      '<span>' + escapeHtml(SOURCE_LINE) + '</span>' +
+      '<span>' + escapeHtml(snapshotSources(data)) + '</span>' +
       (stale ? '<span class="nq-stale-badge">STALE — older than ' + Math.round(STALE_AFTER_MS / 60000) + ' min</span>' : '') +
       '</div></div>' +
       '<div class="nq-breadth" role="img" aria-label="Breadth: ' + b.advancers + ' advancers, ' + b.decliners + ' decliners">' +
@@ -303,7 +320,7 @@
         '<td class="nq-num">' + (isFiniteNumber(s.rank) ? s.rank : '—') + '</td>' +
         '<td class="nq-sym"><strong>' + escapeHtml(s.symbol) + '</strong>' +
         '<span class="nq-name">' + escapeHtml(s.name || '') + '</span></td>' +
-        '<td class="nq-num">' + fmtPrice(s.price) + (s.minuteLabel ? '<small> ' + escapeHtml(s.minuteLabel) + '</small>' : '') + '</td>' +
+        '<td class="nq-num">' + fmtPrice(s.price) + ((s.minuteLabel || yahooLabel(s)) ? '<small> ' + escapeHtml(s.minuteLabel || yahooLabel(s)) + '</small>' : '') + '</td>' +
         '<td class="nq-num ' + pctClass(s.percent_change) + '">' + fmtPct(s.percent_change) + '</td>' +
         '<td class="nq-num">' + fmtMarketCap(s.market_cap) + '</td>' +
         '<td class="nq-num">' + newsCount + '</td></tr>';
@@ -445,7 +462,7 @@
         '%;width:' + (r.w / HEATMAP_W * 100).toFixed(2) + '%;height:' + (r.h / HEATMAP_H * 100).toFixed(2) +
         '%;background:' + heatmapColor(s.percent_change) + '"' +
         ' title="' + escapeHtml(s.symbol) + ' ' + fmtPct(s.percent_change) +
-        ' · ' + fmtMarketCap(s.market_cap) + ' · ' + fmtPrice(s.price) + ' ' + escapeHtml(s.minuteLabel || 'hourly') + '">' +
+        ' · ' + fmtMarketCap(s.market_cap) + ' · ' + fmtPrice(s.price) + ' ' + escapeHtml(s.minuteLabel || yahooLabel(s) || 'hourly') + '">' +
         '<span class="nq-tile-sym">' + escapeHtml(s.symbol) + '</span>' +
         '<span class="nq-tile-pct">' + fmtPct(s.percent_change) + '</span></button>';
     }).join('');
@@ -664,7 +681,7 @@
         '" data-interval="' + iv + '"' + (iv === interval ? ' aria-pressed="true"' : '') + '>' + iv + '</button>';
     }).join('');
     return '<div class="nq-detail-head"><h3>' + escapeHtml(stock.symbol) + ' — ' + escapeHtml(stock.name || '') + '</h3>' +
-      '<span class="nq-detail-price">' + fmtPrice(stock.price) + (stock.minuteLabel ? ' · ' + escapeHtml(stock.minuteLabel) : ' · hourly') + '</span>' +
+      '<span class="nq-detail-price">' + fmtPrice(stock.price) + ((stock.minuteLabel || yahooLabel(stock)) ? ' · ' + escapeHtml(stock.minuteLabel || yahooLabel(stock)) : ' · hourly') + '</span>' +
       '<span class="nq-detail-change ' + pctClass(stock.percent_change) + '">' + fmtPct(stock.percent_change) + '</span>' +
       '<span class="nq-dim">Stock %: ' + escapeHtml(STOCK_PCT_LABEL) + '</span>' +
       '<button type="button" class="nq-close" data-close="1">Close ✕</button></div>' +
@@ -707,7 +724,7 @@
     statusEl.textContent = stale
       ? 'STALE — snapshot as of ' + fmtTime(data.as_of) + ' is older than ' + Math.round(STALE_AFTER_MS / 60000) +
         ' min. Showing last known data; do not treat it as current.'
-      : 'Snapshot as of ' + fmtTime(data.as_of) + '. ' + SOURCE_LINE + '.';
+      : 'Snapshot as of ' + fmtTime(data.as_of) + '. ' + snapshotSources(data) + '.';
     statusEl.setAttribute('data-state', stale ? 'stale' : 'live');
     heroEl.innerHTML = renderHero(data, stale);
     moversEl.innerHTML = renderMovers(data.stocks);
