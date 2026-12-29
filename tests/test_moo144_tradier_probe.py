@@ -190,6 +190,17 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(receipt["sha256"], artifact["sha256"])
             self.assertEqual(receipt["key"], artifact["key"])
 
+    def test_probe_unwinding_keeps_unverified_segments(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"MOO144_SPOOL_DIR": root}):
+            with self.assertRaises(RuntimeError), probe._probe_spool() as spool:
+                pending = spool / "pending.ndjson.gz"
+                pending.write_bytes(b"pending")
+                raise RuntimeError("no receipt")
+            self.assertEqual(pending.read_bytes(), b"pending")
+            with probe._probe_spool() as empty:
+                pass
+            self.assertFalse(empty.exists())
+
     def test_segment_collision_and_bad_receipt_preserve_source(self):
         for suffix in ("", ".receipt.json"):
             with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:

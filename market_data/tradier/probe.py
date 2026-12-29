@@ -20,6 +20,7 @@ import tempfile
 import time
 import uuid
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -736,6 +737,17 @@ def json_artifact(
     return put_bytes_verified(r2, bucket, key, body, "application/json")
 
 
+@contextmanager
+def _probe_spool():
+    # A failed readback must survive unwinding the one-shot probe too.
+    path = Path(tempfile.mkdtemp(prefix="moo144-", dir=os.getenv("MOO144_SPOOL_DIR") or None))
+    try:
+        yield path
+    finally:
+        if not any(path.iterdir()):
+            path.rmdir()
+
+
 def main() -> int:
     token = os.getenv("TRADIER_TOKEN")
     if not token:
@@ -792,7 +804,7 @@ def main() -> int:
     }), flush=True)
 
     stats = Stats()
-    with tempfile.TemporaryDirectory(prefix="moo144-") as tmp:
+    with _probe_spool() as tmp:
         writer = SegmentWriter(
             Path(tmp), prefix, r2, bucket, checkpoint_seconds
         )
