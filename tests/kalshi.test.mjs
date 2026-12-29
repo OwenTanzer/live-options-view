@@ -385,3 +385,39 @@ test('catalog survives through its last retained minute and ages out with that m
   await assert.rejects(getArchive(env,sample.id));
   await assert.rejects(getArchive(env,catalog.id));
 }));
+
+test('expiration pages keep dependent catalogs, use the receipt index and drain without touching current evidence', async () => scenario(async env => {
+  const db = env.DB.db;
+  const put = db.prepare('INSERT INTO kalshi_evidence VALUES (?,?,?,?,?,?)');
+  const old = '2000-01-01', live = new Date().toISOString();
+  put.run(ACCOUNT, 'catalog', old, 'Market catalog', 'd', '{}');
+  put.run(ACCOUNT, 'other-catalog', old, 'Market catalog', 'd', '{}');
+  put.run('other', 'foreign', old, 'Minute chain', 'd', '{}');
+  for (let i = 0; i < 130; i++) {
+    put.run(ACCOUNT, 'old-' + i, old, 'Minute chain', 'd', '{"catalog_receipt":"catalog"}');
+    put.run(ACCOUNT, 'live-' + i, live, 'Minute chain', 'd', '{"catalog_receipt":"other-catalog"}');
+  }
+  const count = () => db.prepare("SELECT COUNT(*) n FROM kalshi_evidence WHERE id LIKE 'old-%'").get().n;
+  const exists = id => !!db.prepare('SELECT 1 FROM kalshi_evidence WHERE id=?').get(id);
+  await pruneArchive(env);
+  const sql = env.DB.queries.find(q => q.includes('INDEXED BY kalshi_minute_catalog_ref'));
+  const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all(ACCOUNT, live, ACCOUNT);
+  assert.ok(plan.some(r => /kalshi_minute_catalog_ref .*account_id=\? AND <expr>=\?/.test(r.detail)),
+    JSON.stringify(plan));
+  assert.equal(count(), 66);
+  assert.ok(exists('catalog'));
+  await pruneArchive(env);
+  assert.equal(count(), 2);
+  assert.ok(exists('catalog'));
+  await pruneArchive(env);
+  assert.equal(count(), 0);
+  assert.ok(!exists('catalog'));
+  assert.ok(exists('other-catalog') && exists('foreign'));
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM kalshi_evidence').get().n, 132);
+
+  // A missing expression index must abort both pages, never fall back to a scan.
+  db.exec('DROP INDEX kalshi_minute_catalog_ref');
+  put.run(ACCOUNT, 'retry', old, 'Minute chain', 'd', '{}');
+  await assert.rejects(pruneArchive(env));
+  assert.ok(exists('retry'));
+}));
