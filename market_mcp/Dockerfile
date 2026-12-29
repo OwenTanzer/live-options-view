@@ -7,6 +7,7 @@ COPY --chown=node:node \
   market_mcp/source.js \
   market_mcp/consumer.js \
   market_mcp/overview.js \
+  market_mcp/overview_history.js \
   market_mcp/feed_health.js \
   market_mcp/order_flow.js \
   market_mcp/term_structure.js \

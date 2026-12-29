@@ -4,6 +4,7 @@ const calendar = require('../site/squeeze-calendar.json');
 const { formatSqueezeScheduleStatus } = require('../site/shared.js');
 const { DataError, LIMITS, UUID, errorRecord } = require('./source');
 const overview = require('./overview');
+const overviewHistory = require('./overview_history');
 const feedHealth = require('./feed_health');
 const orderFlow = require('./order_flow');
 const termStructure = require('./term_structure');
@@ -282,6 +283,7 @@ units.options_active = units.options_returns;
 units.nasdaq_snapshot = { price: 'USD/share', change: 'USD/share', percent_change: 'percentage points', market_cap: 'USD', volume: 'shares', change_1h_pct: 'percentage points', change_7d_pct: 'percentage points', 'index.level': 'index points', 'index.percent_change': 'percentage points' };
 units.options_windows = { '*_pct': 'fractional return (1 = 100%)', '*_entry, *_exit': 'USD/share', '*_ms': 'UTC epoch milliseconds', '*_entry_delay_from_boundary_s, *_exit_lead_before_close_s': 'seconds from the session boundary', '*_quote_age_s': 'seconds between quote observation and sample', '*_relative_spread': 'spread / midpoint', '*_size': 'contracts at quoted side', rank: 'producer ordinal rank within the selected basis', contracts_evaluated: 'contracts evaluated in this window, eligible plus excluded' };
 units.cross_market_overview = overview.units;
+units.overview_history = overviewHistory.units;
 units.qqq_order_flow = orderFlow.units;
 units.qqq_term_structure = termStructure.units;
 units.treasury_curve = treasury.units;
@@ -289,6 +291,7 @@ units.feed_health = { age_seconds: 'seconds between the last evidence and this q
 units.crypto_snapshot = { price: 'USD', high_24h: 'USD', low_24h: 'USD', change_24h_pct: 'percentage points', change_1h_pct: 'percentage points', change_7d_pct: 'percentage points', volume_24h: 'USD', market_cap: 'USD', rank: 'producer market-cap rank' };
 const warnings = {
   cross_market_overview: overview.warnings,
+  overview_history: overviewHistory.warnings,
   qqq_snapshot: ['Snapshot timestamp is collection time; retrieval is not observation. Publication time is unavailable.', 'VWAP is approximate; historical VWAP/RVOL are unavailable from snapshot CSVs.', 'OI is lagged and zero versus missing is conflated; Greeks and option quotes have no supplied observation timestamps.', 'Archive locator does not establish checksum verification. Shared PCR/max-pain/reference-skew publication remains owned by #107; merged #116 preserves Crassus lineage but does not publish these readings.'],
   scheduled_squeeze: ['Scores are experimental screens, not squeeze probabilities.', 'first_seen_at/is_new describe producer shortlist publication history; unknown values remain unknown.', 'Provider source times can be absent; acquisition and publication times are distinct.'],
   options_returns: ['Sampled returns miss between-sample extremes. Trade-bar backfill covers only already-ranked contracts.', 'Midpoint and ask-entry/bid-exit comparisons describe observations, not achievable fills.', 'Qualified ask-to-later-bid is a hindsight quote comparison; sizes and spreads do not establish obtainable fills.', 'All/clean coverage is the old top 200 all OR clean; qualified coverage is its separate full-universe top 200.', 'Session artifacts may be rebuilt in place; detail detects summary/shortlist changes and asks for a new query.'],
@@ -314,6 +317,7 @@ const TOOL_DATASETS = Object.freeze({
   active_rankings: 'options_returns',
   window_rankings: 'options_windows',
   market_overview: 'cross_market_overview',
+  overview_history: 'overview_history',
   crypto_snapshot: 'crypto_snapshot',
   nasdaq_snapshot: 'nasdaq_snapshot',
   feed_health: 'feed_health',
@@ -354,6 +358,7 @@ class Consumer {
       else if (name === 'active_rankings') out = await this.active(a, q, out);
       else if (name === 'window_rankings') out = await this.window(a, q, out);
       else if (name === 'market_overview') out = await this.overview(a, q, out);
+      else if (name === 'overview_history') out = await this.overviewHistory(a, q, out);
       else if (name === 'nasdaq_snapshot') out = await this.nasdaq(a, q, out);
       else if (name === 'feed_health') out = await this.health(a, q, out);
       else if (name === 'order_flow') out = await this.flow(a, q, out);
@@ -509,6 +514,7 @@ class Consumer {
     out.treasury_curve = {tool:'treasury_curve',dataset:'treasury_curve',source_locator:treasury.KEY,measures:['yields','change_bp','spreads_bp'],availability:'query required'};
     out.term_structure = {tool:'qqq_term_structure',dataset:'qqq_term_structure',underlying:'QQQ',measures:['atm_iv','put_25_delta','call_25_delta','skew_25_delta'],availability:'query required'};
     out.order_flow = {tool:'order_flow',dataset:'qqq_order_flow',underlying:'QQQ',windows_minutes:orderFlow.WINDOWS,availability:'query required'};
+    out.overview_history = {tool:'overview_history',dataset:'overview_history',source_locator:overviewHistory.KEY,measures:['points','window_change','session_high','session_low'],availability:'query required'};
     out.feed_health = {tool:'feed_health',scope:'every published feed judged against its own cadence and market hours'};
     out.unsupported = ['shared_PCR','shared_max_pain','historical_VWAP_RVOL','account_trading_momentum','buy_only_Black_Scholes','private_accounts_positions_orders'];
     out.limits = LIMITS; out.status = out.capabilities.some(c => ['missing_publication','failed'].includes(c.availability)) ? 'partial' : 'available'; return out;
@@ -605,6 +611,14 @@ class Consumer {
     if (p.index.status !== 'available') out.warnings.push('NDX index block is source-unavailable; stock rows still stand on their own.');
     out.status = p.stocks.length - available || p.index.status !== 'available' ? 'partial' : filtered.length ? 'available' : 'empty';
     return out;
+  }
+  async overviewHistory(a, q, out) {
+    args(a, ['symbols','window_minutes','since_ts','points'], ['symbols']);
+    const within = (v, max, min = 1) => v === undefined || Number.isInteger(v) && v >= min && v <= max;
+    check(Array.isArray(a.symbols) && a.symbols.length >= 1 && a.symbols.length <= overviewHistory.MAX_SYMBOLS && a.symbols.every(s => typeof s === 'string' && overview.SELECTOR.test(s)), `symbols must be 1..${overviewHistory.MAX_SYMBOLS} strip labels or instrument ids.`, 'invalid_filter');
+    check(within(a.window_minutes, overviewHistory.MAX_WINDOW) && within(a.since_ts, Number.MAX_SAFE_INTEGER, 1e12) && (a.window_minutes === undefined || a.since_ts === undefined), `Give window_minutes (1..${overviewHistory.MAX_WINDOW}) or since_ts in UTC milliseconds, not both.`, 'invalid_filter');
+    check(within(a.points, overviewHistory.MAX_POINTS, 2), `points must be 2..${overviewHistory.MAX_POINTS}.`, 'invalid_filter');
+    return Object.assign(out, await overviewHistory.read(q, this.now(), a));
   }
   async overview(a, q, out) {
     args(a, ['asset_class','symbols','sort','limit','offset']); const {limit,offset} = page(a);
