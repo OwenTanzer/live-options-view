@@ -48,12 +48,12 @@ QUOTE = {"symbol": "QQQ", "bid": 674.9, "ask": 675.1, "last": 675.3,
 CHAIN = [contract(675.0, "call", open_interest=300), contract(675.0, "put")]
 
 
-def build(chain=CHAIN, quote=QUOTE, listed=None, symbol="QQQ", decided_at=NOW):
+def build(chain=CHAIN, quote=QUOTE, listed=None, symbol="QQQ", decided_at=NOW, quote_received_at=NOW):
     listed = {c["strike"] for c in chain} if listed is None else listed
     return snap.build_snapshot(
         symbol, trade_date=TODAY, expiration=snap.select_expiration(symbol, [TODAY], TODAY), listed=listed,
         chain=copy.deepcopy(chain), quote=dict(quote), listing_received_at=NOW - timedelta(seconds=2),
-        chain_received_at=NOW - timedelta(seconds=1), quote_received_at=NOW, decided_at=decided_at)
+        chain_received_at=NOW - timedelta(seconds=1), quote_received_at=quote_received_at, decided_at=decided_at)
 
 
 class SchemaTests(unittest.TestCase):
@@ -156,6 +156,35 @@ class OpenInterestSkewTests(unittest.TestCase):
         out = build([*CHAIN, contract(700.0, "call", open_interest=None), contract(700.0, "put")])
         self.assertEqual(out["reference_oi_skew"]["status"]["code"], "ok")
 
+    def test_in_band_contracts_missing_from_the_listing_withhold_skew(self):
+        chain = [*CHAIN, contract(676.0, "call", open_interest=0), contract(676.0, "put", open_interest=1000)]
+        both = build(chain)["reference_oi_skew"]
+        self.assertEqual((both["status"]["code"], round(both["values"]["imbalance_ratio"], 4)), ("ok", -0.5714))
+        out = build(chain, listed={675.0})
+        self.assertIncomplete(out, "chain_contract_not_listed_in_reference_band", [])
+        self.assertEqual(out["reference_oi_skew"]["coverage"], {
+            "band_legs": 4, "known_legs": 2, "unknown_legs": [], "disputed_legs": ["676 call", "676 put"]})
+        self.assertEqual((out["status"], out["reasons"]), ("partial", ["chain_contracts_not_listed"]))
+
+    def test_out_of_band_contracts_missing_from_the_listing_leave_skew_intact(self):
+        out = build([*CHAIN, contract(700.0, "call", open_interest=0), contract(700.0, "put", open_interest=1000)],
+                    listed={675.0})
+        skew = out["reference_oi_skew"]
+        self.assertEqual((skew["status"]["code"], skew["values"]["imbalance_ratio"]), ("ok", 0.5))
+        self.assertEqual(skew["coverage"]["disputed_legs"], [])
+        self.assertEqual(out["reasons"], ["chain_contracts_not_listed"])
+
+    def test_disputed_and_unknown_legs_are_reported_apart(self):
+        out = build([CHAIN[0], contract(676.0, "put")], listed={675.0})
+        self.assertIncomplete(out, "chain_contract_not_listed_in_reference_band", ["675 put"])
+        self.assertEqual(out["reference_oi_skew"]["coverage"]["disputed_legs"], ["676 put"])
+
+    def test_unlisted_contract_with_two_answers_is_still_disputed(self):
+        out = build([*CHAIN, contract(676.0, "put", open_interest=1), contract(676.0, "put", open_interest=2)], listed={675.0})
+        self.assertIncomplete(out, "chain_contract_not_listed_in_reference_band", [])
+        self.assertEqual(out["reference_oi_skew"]["coverage"]["disputed_legs"], ["676 put"])
+        self.assertEqual(out["coverage"]["chain_contracts_not_listed"], 1)
+
 
 class CoverageTests(unittest.TestCase):
     """Review item 3."""
@@ -220,13 +249,13 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(out["rows"][0]["BidReceivedAt"], out["times"]["chain_received_at"])
         self.assertNotEqual(out["times"]["chain_received_at"], out["times"]["underlying_received_at"])
         later = NOW + timedelta(seconds=130)
-        late = build(quote={**QUOTE, "bid_date": ms(-129), "ask_date": ms(-129)}, decided_at=later)
+        late = build(quote={**QUOTE, "bid_date": ms(-129), "ask_date": ms(-129)}, decided_at=later, quote_received_at=later)
         self.assertEqual((late["underlying"]["price"], late["reasons"]), (675.0, ["no_usable_two_sided_quote"]))
 
     def test_last_trade_time_is_kept_and_an_unknown_one_stays_unknown(self):
         call, put = build([contract(675.0, "call"), contract(675.0, "put", trade_date=0)])["rows"]
         self.assertEqual(call["LastObservedAt"], (NOW - timedelta(seconds=30)).isoformat())
-        self.assertEqual((put["Last"], put["LastObservedAt"]), (1.05, None))
+        self.assertEqual((put["Last"], put["LastObservedAt"], put["LastState"]), (1.05, None, "unstamped"))
 
     def test_unreadable_unstamped_and_future_times_never_crash_or_pass(self):
         for stamp, state in ((10 ** 30, "unstamped"), (10 ** 400, "unstamped"), (float("inf"), "unstamped"),
@@ -234,6 +263,34 @@ class ClockTests(unittest.TestCase):
             with self.subTest(stamp=str(stamp)[:8]):
                 row = build([contract(675.0, "call", bid_date=stamp), contract(675.0, "put")])["rows"][0]
                 self.assertEqual((row["Bid"], row["Mid"], row["BidState"], row["Ask"]), (None, None, state, 1.1))
+
+    def test_future_is_judged_at_the_chains_own_arrival(self):
+        # Chain arrived 1 s before NOW. Five seconds past that is clock drift; six
+        # is impossible, however long the run then waits for the spot.
+        later = NOW + timedelta(seconds=60)
+        wait = {"quote": {**QUOTE, "bid_date": ms(-60), "ask_date": ms(-60)}, "decided_at": later, "quote_received_at": later}
+        stamped = lambda seconds: contract(675.0, "call", **dict.fromkeys(("bid_date", "ask_date", "trade_date"), ms(-seconds)))
+        row = build([stamped(4), contract(675.0, "put")], **wait)["rows"][0]
+        self.assertEqual((row["BidState"], row["LastState"], row["Mid"], row["Last"]), ("ok", "ok", 1.05, 1.05))
+        row = build([stamped(5), contract(675.0, "put")], **wait)["rows"][0]
+        self.assertEqual((row["BidState"], row["AskState"], row["LastState"]), ("future",) * 3)
+        self.assertEqual([row[k] for k in ("Bid", "Ask", "Mid", "QuietBid", "QuietAsk", "Last", "LastObservedAt")], [None] * 7)
+
+    def test_future_greeks_have_no_values_time_or_age(self):
+        out = build([contract(675.0, k, greeks=fresh_greeks(updated_at="2026-12-28 17:00:20")) for k in ("call", "put")],
+                    decided_at=NOW + timedelta(seconds=20))
+        self.assertEqual([out["rows"][0][k] for k in (*snap.GREEKS, "GreeksObservedAt")], [None] * 6)
+        self.assertEqual(out["coverage"]["greeks_states"], {"future": 2})
+        self.assertIsNone(out["coverage"]["greeks_age_seconds"])
+
+    def test_underlying_future_is_judged_at_its_own_arrival_and_named(self):
+        future = {**QUOTE, **dict.fromkeys(("bid_date", "ask_date", "trade_date"), ms(-20))}
+        spot = snap.select_underlying(future, NOW, NOW + timedelta(seconds=30))
+        self.assertEqual((spot["price"], spot["reason"]), (None, "no_fresh_underlying_quote"))
+        self.assertEqual(spot["stamp_states"], dict.fromkeys(("bid", "ask", "trade"), "future"))
+
+    def test_a_clock_that_steps_back_does_not_loosen_the_check(self):
+        self.assertEqual(snap._stamp_state(NOW, NOW, NOW - timedelta(seconds=60), 120), "future")
 
     def test_stale_greeks_are_blank_with_age_and_reason(self):
         out = build()
@@ -347,6 +404,22 @@ class FailureTests(unittest.TestCase):
     def test_an_ordinary_bad_request_does_not_stop_the_run(self):
         self.assertEqual([r["status"] for r in self.run_capture({("SPY", "chains"): http_error(400, "Invalid symbol")})[1]],
                          ["ok", "failed", "ok"])
+
+    def test_waiting_for_the_spot_cannot_make_an_impossible_chain_usable(self):
+        at = lambda second: datetime(2026, 12, 28, 17, 0, second, tzinfo=timezone.utc)
+        stamp = int(at(20).timestamp() * 1000)
+        chain = [contract(675.0, k, bid_date=stamp, ask_date=stamp, trade_date=stamp,
+                          greeks=fresh_greeks(updated_at="2026-12-28 17:00:20")) for k in ("call", "put")]
+        spot = {**QUOTE, "bid_date": stamp, "ask_date": stamp}
+        provider = Provider({("QQQ", "chains"): {"options": {"option": chain}}, ("QQQ", "quotes"): {"quotes": {"quote": spot}}})
+        # Run start, listing, chain, spot, decision.
+        times = iter([at(4), at(4), at(5), at(25), at(25)])
+        out, = cli.capture(provider, ["QQQ"], lambda r: None, clock=lambda: next(times))
+        self.assertEqual((out["times"]["chain_received_at"], out["times"]["decided_at"]), (at(5).isoformat(), at(25).isoformat()))
+        self.assertEqual((out["status"], out["reasons"]), ("unusable", ["no_usable_two_sided_quote"]))
+        for row in out["rows"]:
+            self.assertEqual([row[k] for k in ("BidState", "AskState", "LastState", "GreeksState")], ["future"] * 4)
+            self.assertEqual([row[k] for k in ("Bid", "Ask", "Mid", "Last", "LastObservedAt", "Delta")], [None] * 6)
 
     def test_empty_sections_are_gaps_not_crashes(self):
         _, results = self.run_capture({("QQQ", "expirations"): {"expirations": None}, ("SPY", "chains"): {"options": "null"},

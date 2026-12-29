@@ -18,18 +18,18 @@ from typing import Any
 from market_data.live_market.config import SPY_MAX_STRIKES, STALE_FEED_SECS, STRIKE_WINDOW, WEEKLY_CHAIN_COLUMNS
 from market_data.overview.readings import REFERENCE_OI_SKEW_BAND, compute_reference_oi_skew
 
-SCHEMA_VERSION = "tradier_backup_snapshot.v2"
+SCHEMA_VERSION = "tradier_backup_snapshot.v3"
 SOURCE = "tradier"
 # The collector's columns in order, then what a second provider needs: times
 # and states for fields whose freshness differs, and an identity in each row.
-COLUMNS = [*WEEKLY_CHAIN_COLUMNS, "LastObservedAt", "GreeksObservedAt", "GreeksState",
+COLUMNS = [*WEEKLY_CHAIN_COLUMNS, "LastObservedAt", "LastState", "GreeksObservedAt", "GreeksState",
            "BidState", "AskState", "QuietBid", "QuietBidObservedAt", "QuietAsk", "QuietAskObservedAt",
            "Source", "SnapshotId"]
 GREEKS = {"IV": "mid_iv", "Delta": "delta", "Gamma": "gamma", "Theta": "theta", "Vega": "vega"}
 # Tradier refreshes Greeks and IV about hourly, so this blanks them in practice.
 GREEKS_MAX_AGE_SECS = STALE_FEED_SECS
-# Tradier stamps are whole seconds and hosts drift; a stamp further ahead than
-# this proves nothing about age.
+# Tradier stamps are whole seconds and hosts drift; a stamp further than this
+# past its own response's arrival proves nothing about age.
 FUTURE_TOLERANCE_SECS = 5
 # QQQ and SPY are same-day chains in the collector; the others use the nearest
 # listed expiration. A missed same-day target is reported, never replaced.
@@ -72,13 +72,17 @@ def _greeks_time(value: Any) -> datetime | None:
         return None
 
 
-def _stamp_state(observed: datetime | None, now: datetime, limit: float) -> str:
+def _stamp_state(observed: datetime | None, received_at: datetime, now: datetime, limit: float) -> str:
+    """Possible when its response arrived, then fresh enough at the decision.
+
+    The two clocks are separate because waiting for a later response would
+    otherwise turn an impossible time into a recent one.
+    """
     if observed is None:
         return "unstamped"
-    age = (now - observed).total_seconds()
-    if age < -FUTURE_TOLERANCE_SECS:
+    if (observed - min(received_at, now)).total_seconds() > FUTURE_TOLERANCE_SECS:
         return "future"
-    return "ok" if age <= limit else "stale"
+    return "ok" if (now - observed).total_seconds() <= limit else "stale"
 
 
 def _age(observed: datetime, now: datetime) -> float:
@@ -136,21 +140,22 @@ def select_strikes(symbol: str, listed: set[float], spot: float | None) -> tuple
     return f"nearest_{SPY_MAX_STRIKES}_within_{STRIKE_WINDOW}_dollars", window & set(nearest)
 
 
-def select_underlying(quote: dict[str, Any], received_at: datetime | None, now: datetime) -> dict[str, Any]:
+def select_underlying(quote: dict[str, Any], received_at: datetime, now: datetime) -> dict[str, Any]:
     """Midpoint first, then last trade, as the collector does; only while fresh.
 
     A midpoint takes the older side's time. There is no remembered-spot step:
     a backup has no earlier price of its own to carry forward.
     """
-    out = {"price": None, "basis": None, "observed_at": None, "received_at": _iso(received_at), "reason": None}
     bid, ask, last = (_number(quote.get(k)) for k in ("bid", "ask", "last"))
-    sides = [_epoch_ms(quote.get("bid_date")), _epoch_ms(quote.get("ask_date"))]
-    if (bid and ask and 0 < bid <= ask
-            and all(_stamp_state(s, now, STALE_FEED_SECS) == "ok" for s in sides)):
-        return {**out, "price": round((bid + ask) / 2, 2), "basis": "bid_ask_midpoint", "observed_at": _iso(min(sides))}
-    traded = _epoch_ms(quote.get("trade_date"))
-    if last and last > 0 and _stamp_state(traded, now, STALE_FEED_SECS) == "ok":
-        return {**out, "price": last, "basis": "last_trade", "observed_at": _iso(traded)}
+    stamps = {k: _epoch_ms(quote.get(f"{k}_date")) for k in ("bid", "ask", "trade")}
+    states = {k: _stamp_state(stamp, received_at, now, STALE_FEED_SECS) for k, stamp in stamps.items()}
+    out = {"price": None, "basis": None, "observed_at": None, "received_at": _iso(received_at), "reason": None,
+           "stamp_states": states}
+    if bid and ask and 0 < bid <= ask and states["bid"] == states["ask"] == "ok":
+        return {**out, "price": round((bid + ask) / 2, 2), "basis": "bid_ask_midpoint",
+                "observed_at": _iso(min(stamps["bid"], stamps["ask"]))}
+    if last and last > 0 and states["trade"] == "ok":
+        return {**out, "price": last, "basis": "last_trade", "observed_at": _iso(stamps["trade"])}
     return {**out, "reason": "no_fresh_underlying_quote"}
 
 
@@ -196,7 +201,7 @@ def _collect(chain: list[Any], symbol: str, expiration: date):
     return legs, repeated, conflicting, rejected
 
 
-def _side(contract: dict, side: str, now: datetime) -> tuple[float | None, datetime | None, str]:
+def _side(contract: dict, side: str, received_at: datetime, now: datetime) -> tuple[float | None, datetime | None, str]:
     raw, observed = contract.get(side), _epoch_ms(contract.get(f"{side}_date"))
     value = _number(raw)
     if raw is None:
@@ -205,19 +210,34 @@ def _side(contract: dict, side: str, now: datetime) -> tuple[float | None, datet
         return None, observed, "invalid"
     if side == "ask" and value == 0:  # a zero bid is real; a zero ask is no offer
         return None, observed, "no_offer"
-    state = _stamp_state(observed, now, STALE_FEED_SECS)
+    state = _stamp_state(observed, received_at, now, STALE_FEED_SECS)
     return value, observed, "quiet" if state == "stale" else state
 
 
-def _greeks(contract: dict, now: datetime) -> tuple[dict[str, float | None], datetime | None, str]:
+def _last(contract: dict, received_at: datetime, now: datetime) -> tuple[float | None, datetime | None, str]:
+    """A last trade has no age limit, but it cannot come from the future.
+
+    An unstamped one is kept and flagged: the collector's own Last has no time.
+    """
+    raw, observed = contract.get("last"), _epoch_ms(contract.get("trade_date"))
+    value = _number(raw)
+    if raw is None:
+        return None, None, "missing"
+    if value is None or value <= 0:
+        return None, None, "invalid"
+    state = _stamp_state(observed, received_at, now, math.inf)
+    return (None, None, state) if state == "future" else (value, observed, state)
+
+
+def _greeks(contract: dict, received_at: datetime, now: datetime) -> tuple[dict[str, float | None], datetime | None, str]:
     blank = dict.fromkeys(GREEKS)
     raw = contract.get("greeks")
     if not isinstance(raw, dict):
         return blank, None, "not_supplied"
     observed = _greeks_time(raw.get("updated_at"))
-    state = _stamp_state(observed, now, GREEKS_MAX_AGE_SECS)
-    if state != "ok":
-        return blank, observed, state
+    state = _stamp_state(observed, received_at, now, GREEKS_MAX_AGE_SECS)
+    if state != "ok":  # an impossible time is not an observation, so it is not kept as one
+        return blank, None if state == "future" else observed, state
     values = {column: _number(raw.get(key)) for column, key in GREEKS.items()}
     if not any(values.values()):  # Tradier writes zeros for a contract it did not compute
         return blank, observed, "not_computed"
@@ -235,20 +255,16 @@ def _greeks(contract: dict, now: datetime) -> tuple[dict[str, float | None], dat
 def _row(contract: dict, leg: tuple[float, str], *, trade_date: date, expiration: date, spot: float | None,
          chain_received_at: datetime, now: datetime, snapshot_id: str) -> dict[str, Any]:
     row: dict[str, Any] = dict.fromkeys(COLUMNS)
-    last = _number(contract.get("last"))
-    traded = _epoch_ms(contract.get("trade_date"))
+    last, traded, last_state = _last(contract, chain_received_at, now)
     row.update({
         "TradeDate": trade_date.isoformat(), "Expiration": expiration.isoformat(), "Strike": leg[0], "Type": leg[1],
         "OptionSymbol": contract["symbol"], "DTE": (expiration - trade_date).days,
         # None stays None: a missing count is not a count of zero.
         "OpenInterest": _count(contract.get("open_interest")), "Volume": _count(contract.get("volume")),
+        "Last": last, "LastObservedAt": _iso(traded), "LastState": last_state,
         "UnderlyingPrice": spot, "Source": SOURCE, "SnapshotId": snapshot_id,
     })
-    if last is not None and last > 0:
-        row["Last"] = last
-        if _stamp_state(traded, now, math.inf) == "ok":
-            row["LastObservedAt"] = _iso(traded)
-    sides = {side: _side(contract, side, now) for side in ("bid", "ask")}
+    sides = {side: _side(contract, side, chain_received_at, now) for side in ("bid", "ask")}
     crossed = all(s[2] == "ok" for s in sides.values()) and sides["ask"][0] < sides["bid"][0]
     for side, (value, observed, state) in sides.items():
         name = side.capitalize()
@@ -262,19 +278,30 @@ def _row(contract: dict, leg: tuple[float, str], *, trade_date: date, expiration
             row[f"Quiet{name}"], row[f"Quiet{name}ObservedAt"] = value, _iso(observed)
     if row["Bid"] is not None and row["Ask"] is not None:
         row["Mid"] = round((row["Bid"] + row["Ask"]) / 2, 4)
-    values, observed, row["GreeksState"] = _greeks(contract, now)
+    values, observed, row["GreeksState"] = _greeks(contract, chain_received_at, now)
     row.update(values)
     row["GreeksObservedAt"] = _iso(observed)
     return row
 
 
-def _oi_skew(rows: dict[tuple[float, str], dict], listed: set[float], repeated: set, spot: float | None) -> dict[str, Any]:
-    """The collector's own calculation, only when every leg in its band is known."""
+def _oi_skew(rows: dict[tuple[float, str], dict], listed: set[float], unlisted: set, repeated: set,
+             spot: float | None) -> dict[str, Any]:
+    """The collector's own calculation, only when every leg in its band is known.
+
+    The band is every leg that either the listing or the chain puts there. If
+    only the chain has one, the two disagree about what exists near the money,
+    and a skew over the listed legs alone could have the wrong sign.
+    """
     result = compute_reference_oi_skew(list(rows.values()), spot)
-    band = {(k, t) for k in listed if spot and abs(k - spot) / spot <= REFERENCE_OI_SKEW_BAND for t in ("call", "put")}
-    unknown = sorted(leg for leg in band if leg not in rows or rows[leg]["OpenInterest"] is None)
+    in_band = lambda strike: spot is not None and abs(strike - spot) / spot <= REFERENCE_OI_SKEW_BAND
+    disputed = sorted(leg for leg in unlisted if in_band(leg[0]))
+    expected = {(k, t) for k in listed if in_band(k) for t in ("call", "put")}
+    unknown = sorted(leg for leg in expected if leg not in rows or rows[leg]["OpenInterest"] is None)
+    band = expected | set(disputed)
     if spot is None:
         reason = "no_fresh_underlying_quote"
+    elif disputed:
+        reason = "chain_contract_not_listed_in_reference_band"
     elif not band:
         reason = "no_listed_strike_in_reference_band"
     elif unknown:
@@ -286,8 +313,9 @@ def _oi_skew(rows: dict[tuple[float, str], dict], listed: set[float], repeated: 
     if reason:
         result["values"] = dict.fromkeys(result["values"])
         result["status"] = {"code": "incomplete", "reason": reason}
-    result["coverage"] = {"expected_legs": len(band), "known_legs": len(band) - len(unknown),
-                          "unknown_legs": [f"{k:g} {t}" for k, t in unknown]}
+    result["coverage"] = {"band_legs": len(band), "known_legs": len(band) - len(unknown) - len(disputed),
+                          "unknown_legs": [f"{k:g} {t}" for k, t in unknown],
+                          "disputed_legs": [f"{k:g} {t}" for k, t in disputed]}
     result["open_interest_observed_at"] = None  # Tradier supplies no as-of time
     return result
 
@@ -305,7 +333,8 @@ def empty_result(symbol: str, trade_date: date, decided_at: datetime, status: st
                                      "nearest_listed": None, "reason": None},
         "times": {"listing_received_at": None, "chain_received_at": None, "underlying_received_at": None,
                   "decided_at": decided_at.isoformat()},
-        "underlying": {"price": None, "basis": None, "observed_at": None, "received_at": None, "reason": reason},
+        "underlying": {"price": None, "basis": None, "observed_at": None, "received_at": None, "reason": reason,
+                       "stamp_states": None},
         "reference_oi_skew": None, "coverage": None, "rows": [],
     }
 
@@ -326,7 +355,8 @@ def _coverage(rows: list[dict], *, strike_policy: str, expected: set, listed_leg
         "bid_states": dict(Counter(row["BidState"] for row in rows)),
         "ask_states": dict(Counter(row["AskState"] for row in rows)),
         "usable_quote_age_seconds": {"newest": quote_ages[0], "oldest": quote_ages[-1]} if quote_ages else None,
-        "with_last": have("Last"), "with_last_time": have("LastObservedAt"), "with_volume": have("Volume"),
+        "with_last": have("Last"), "with_last_time": have("LastObservedAt"),
+        "last_states": dict(Counter(row["LastState"] for row in rows)), "with_volume": have("Volume"),
         "with_open_interest": have("OpenInterest"),
         "reported_zero_open_interest": sum(row["OpenInterest"] == 0 for row in rows),
         "with_greeks": {column: have(column) for column in GREEKS},
@@ -345,7 +375,8 @@ def build_snapshot(symbol: str, *, trade_date: date, expiration: dict[str, Any],
     two-sided quote (the weekly archive's rule) and every expected contract.
     `partial` has usable quotes but a named coverage gap. Freshness is judged
     at `decided_at`, after every response has arrived, so a slow request ages
-    the ones before it.
+    the ones before it. Whether a time is possible at all is judged at its own
+    response's arrival, which that wait cannot change.
     """
     if any(t.tzinfo is None for t in (listing_received_at, chain_received_at, quote_received_at, decided_at)):
         raise ValueError("times must be timezone-aware")
@@ -363,12 +394,13 @@ def build_snapshot(symbol: str, *, trade_date: date, expiration: dict[str, Any],
              for leg, contract in legs.items() if leg[0] in listed}
     rows = [built[leg] for leg in sorted(built) if leg in expected]
     missing = sorted(expected - set(built))
-    unlisted = sum(leg[0] not in listed for leg in legs)
+    # Conflicting answers left `legs`, but they still show the chain has the contract.
+    unlisted = {leg for leg in set(legs) | conflicting if leg[0] not in listed}
     out["rows"] = rows
     out["coverage"] = _coverage(
         rows, strike_policy=policy, expected=expected, listed_legs=2 * len(listed), missing=missing,
-        unlisted=unlisted, repeated=repeated, conflicting=conflicting, rejected=rejected, now=decided_at)
-    out["reference_oi_skew"] = _oi_skew(built, listed, repeated, spot)
+        unlisted=len(unlisted), repeated=repeated, conflicting=conflicting, rejected=rejected, now=decided_at)
+    out["reference_oi_skew"] = _oi_skew(built, listed, unlisted, repeated, spot)
 
     blocking = [reason for reason, failed in (
         ("no_listed_strikes", not listed), ("no_fresh_underlying_quote", spot is None),

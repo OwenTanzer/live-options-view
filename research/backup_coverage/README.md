@@ -12,8 +12,8 @@ and **this is not yet qualified for failover**; see the gates below.
 | Last, volume | Recoverable. Last has a trade time; volume has none |
 | Open interest | Recoverable value, **unknown as-of time**. Agreement with DXLink untested |
 | Underlying price | Recoverable |
-| Reference OI skew | Recoverable when every contract in the 2% band is known |
-| Greeks and IV | **Not usable live.** About 61 minutes old during trading |
+| Reference OI skew | Recoverable when every contract in the 2% band is known and the strike listing and chain agree there |
+| Greeks and IV | **Not usable live.** Refreshed about hourly: 61 and 38 minutes old in two checks during trading |
 | VolDelta, session VWAP, RVOL | Not built. They need consecutive snapshots or one-minute bars |
 | 100 overview prices | 74 answered one after-hours quote request. Missing: 7 futures, 6 FX, 3 crypto, 4 yields, 4 foreign indexes, OVX, GVZ. Live freshness untested |
 | 15-name weekly schedule | Expirations are listed for all 15. Multi-expiry collection is not built or tested |
@@ -24,6 +24,12 @@ and **this is not yet qualified for failover**; see the gates below.
 returned: QQQ 134, SPY 134, IBIT 116, SLV 112, DRAM 114. Open interest was present on all of
 them. All five snapshots were correctly `unusable`, because every quote was hours old. The
 15 requests took 15 seconds.
+
+**One snapshot during trading, 2026-12-29 10:36 ET.** All five symbols were `ok`, with every
+expected contract and its open interest present, and the strike listing and chain in agreement.
+Contracts with a fresh two-sided quote: QQQ 133 of 134, SPY 117 of 134, IBIT 66 of 116, SLV 96
+of 112, DRAM 75 of 114. The rest had a side unchanged for over 120 s. The latest provider time
+was 1.5 s past its response's arrival, inside the 5 s tolerance. This is one moment, not a session.
 
 **Quote agreement, QQQ only, 2026-11-23, 12:25-15:26 ET.** 13 collector snapshots against the
 Tradier streaming tape. This is not REST and not a full session.
@@ -68,7 +74,7 @@ Tradier's own history is trades only, and options that expired Dec 23 and 24 are
 | --- | --- |
 | Adapter reports gaps truthfully | Implemented and tested offline |
 | Full-session REST run for the five symbols | Not run |
-| Open interest and clock behaviour in market hours | Not run. Agreement also needs DXLink back |
+| Open interest and clock behaviour in market hours | One snapshot only. Agreement also needs DXLink back |
 | Shared limit on the live token | Simulated only |
 | Permitted use | Settled: this is for our own personal use, which is what [Tradier's FAQ](https://docs.tradier.com/brokerage-api/overview/faq) allows |
 | Separate storage, credentials and runtime | Not designed |

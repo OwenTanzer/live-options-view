@@ -26,10 +26,12 @@ python -m unittest discover -s tests -p "test_tradier_backup*.py" -v
   for over 120 s moves to `QuietBid` or `QuietAsk` with its own time. `BidState` and
   `AskState` say why a side is blank. A zero bid is real; a zero ask is no offer.
 - **Open interest.** Missing is blank; a reported zero is 0. The 2% skew is withheld
-  unless every contract in its band is known and unique.
+  unless every contract in its band is known and unique. If the chain has a contract in
+  the band that the listing lacks, it is named in `disputed_legs` and the skew is withheld.
 - **Greeks and IV.** Blank past 120 s, with `GreeksObservedAt` and `GreeksState`.
-- **Times.** Listing, chain and spot each keep their arrival time. Freshness is judged
-  after the last one arrives.
+- **Times.** Listing, chain and spot each keep their arrival time. A provider time over 5 s
+  past its own response's arrival is `future` and its value is blank. Freshness is judged
+  after the last response arrives. `LastState` flags a last trade with no time or a `future` one.
 - **Failures.** Each symbol is saved before the next starts, in one schema. A shared
   limit or rejected login stops the run. No request starts after 45 s. The exit code is
   0 only when every symbol is `ok`.
