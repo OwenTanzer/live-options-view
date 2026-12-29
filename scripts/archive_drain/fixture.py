@@ -216,7 +216,13 @@ def run(name, mode, report):
             require(read_file(root, "meter.json") == meter_raw, "meter changed")
             if mode not in ("restore", "replay-index"):
                 require(read_file(root, "seal.json") == control, "seal or hold changed")
-                require(snapshot(root, profile)[1] == ids, "source identity changed")
+                _, current_ids, report["writer"] = snapshot(root, profile)
+                require(current_ids == ids, "source identity changed")
+            report["destination"] = space(dest, "private", profile)
+            if mode in ("copy-fixture", "inspect"):
+                require(report["writer"]["ready"] and report["destination"]["ready"], "capacity hold")
+            elif mode == "replay-index":
+                require(report["destination"]["ready"], "capacity hold")
 
         receipt_key = profile.prefix + "commit.json"
         report["projection"] = projection.reconcile(root, profile, receipt_key,
@@ -229,6 +235,7 @@ def run(name, mode, report):
             reader = ExactReads(DirectoryClient(store), "fixture-private", profile)
         else:
             ledger = Ledger(root, read_file(root, Ledger.name), profile, meter, report)
+        recheck()
         receipt = drain(profile, reader, mode, meter, recheck, report, ledger)
         if receipt is not None:
             repair = mode in ("copy-fixture", "replay-index") and space(root, "index", profile)["ready"]

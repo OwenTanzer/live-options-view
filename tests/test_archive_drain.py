@@ -296,6 +296,51 @@ class DrainTest(unittest.TestCase):
         self.invoke(COPY, code=2)
         self.assertFalse(list(self.dest.iterdir()))
 
+    def test_boolean_request_counts_never_reach_ledger_arithmetic(self):
+        for value in (True, False):
+            with self.subTest(value=value):
+                root = Path(self.command("--init-fixture")["fixture"])
+                meter = dict(fixture.METER, monthly_requests=value)
+                (root / "meter.json").write_bytes(archive.encode_json(meter))
+                result = self.command(root, COPY, code=2)
+                self.assertEqual(result["reason"], "invalid meter")
+                self.assertEqual((root / fixture.Ledger.name).stat().st_size, 0)
+                self.assertFalse(list((root / "private" / self.profile.prefix).iterdir()))
+
+    def check_pressure(self, after, mounts, free, inodes):
+        self.root = Path(fixture.initialize(self.profile))
+        dest = self.root / "private" / self.profile.prefix
+        original = fixture.space
+
+        def sample(fd, mount, profile):
+            if mount in mounts and len(list(dest.iterdir())) >= after:
+                return core.capacity(mount, free, inodes, peak=profile.max_chunk,
+                                     backlog=profile.backlog, recovery=profile.recovery)
+            return original(fd, mount, profile)
+
+        with mock.patch.object(fixture, "space", sample):
+            result = self.invoke(COPY, code=2)
+        self.assertEqual(result["reason"], "capacity hold")
+        self.assertEqual(result["puts"], after)
+        self.assertEqual(len(list(dest.iterdir())), after)
+        self.assertEqual(result["eligible_bytes"], 0)
+        self.assertEqual(result["protected_bytes"], result["local_bytes"])
+        for key, mount in (("destination", "private"), ("writer", self.profile.writer_mount)):
+            latest = result[key]
+            self.assertEqual(latest["ready"], mount not in mounts)
+            if mount in mounts:
+                self.assertEqual((latest["free_bytes"], latest["free_inodes"]), (free, inodes))
+        self.assertFalse((self.root / projection.DATABASE).exists())
+        self.assertEqual(self.invoke(COPY)["puts"], 4 - after)
+
+    def test_pressure_mid_copy_refreshes_both_filesystems(self):
+        self.check_pressure(1, {"private", self.profile.writer_mount}, 143360, 15)
+        self.check_pressure(1, {"private"}, 143360, 16)
+        self.check_pressure(2, {self.profile.writer_mount}, 229376, 15)
+
+    def test_pressure_after_receipt_prevents_projection_and_eligibility(self):
+        self.check_pressure(4, {"private"}, 143360, 15)
+
     def test_destination_pressure_and_bad_index_root(self):
         real = fixture.space
 

@@ -36,7 +36,8 @@ def capacity(mount, free, inodes, *, peak, backlog, recovery):
                 headroom_bytes=free - floor, ready=free >= floor and inodes >= 16)
 
 
-def reserve(meter, stored, missing, requests):
+def validate_meter(meter):
+    require(isinstance(meter, dict), "unknown meter")
     # Snapshot counters are separate. Never subtract historical PUT bytes from storage.
     require(set(meter) == {"other_stored_bytes", "reserved_bytes", "uncertain_bytes",
                            "cap_bytes", "recovery_bytes", "monthly_put_bytes",
@@ -44,6 +45,10 @@ def reserve(meter, stored, missing, requests):
             "unknown meter")
     require(all(type(n) is int and n >= 0 for n in meter.values()), "invalid meter")
     require(meter["recovery_bytes"] > 0, "missing recovery reserve")
+
+
+def reserve(meter, stored, missing, requests):
+    validate_meter(meter)
     require(meter["monthly_requests"] + meter["reserved_requests"] + requests + 1
             <= meter["request_limit"], "request reserve exhausted")
     if missing:

@@ -8,13 +8,14 @@ import json
 import os
 import stat
 
-from .core import require
+from .core import require, validate_meter
 
 
 class Ledger:
     name = "reservations.jsonl"
 
     def __init__(self, root, raw, profile, meter, report):
+        validate_meter(meter)  # bool + int would silently become an admissible int.
         self.root = root
         self.stamp = raw[1][:2]
         self.pending = set()
