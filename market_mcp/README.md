@@ -6,7 +6,7 @@ evidence, not a current live-service inventory. The current browser helper and c
 home is `site/`; external documentation URLs retain their own `/docs/` paths.
 For the accepted active-publication policy, see [the daily-session specification](../docs/specs/OA203_ACTIVE_LOOKUP.md#activation-policy--november-8-2026); older candidate-state statements below do not supersede it.
 
-Eleven read-only tools expose producer artifacts and public One Clock observations. Node 22+; no package
+Read-only tools expose producer artifacts and public One Clock observations. Node 22+; no package
 install, provider token, R2 credentials, scanner invocation or trading imports.
 The module remains in this repository because it consumes the existing calendar,
 schedule semantics and producer contracts. Its transports and tests are separate

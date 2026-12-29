@@ -307,6 +307,21 @@ warnings.nasdaq_snapshot = ['Per-stock percent_change is Nasdaq\'s latest report
   'News headlines are evidence only; they do not establish a cause for any price move.',
   'A source-unavailable stock carries null price fields; no price is substituted or carried forward.'];
 
+// The dataset each tool answers with. market_context depends on its underlying; see call().
+const TOOL_DATASETS = Object.freeze({
+  squeeze_results: 'scheduled_squeeze',
+  return_rankings: 'options_returns',
+  active_rankings: 'options_returns',
+  window_rankings: 'options_windows',
+  market_overview: 'cross_market_overview',
+  crypto_snapshot: 'crypto_snapshot',
+  nasdaq_snapshot: 'nasdaq_snapshot',
+  feed_health: 'feed_health',
+  order_flow: 'qqq_order_flow',
+  qqq_term_structure: 'qqq_term_structure',
+  treasury_curve: 'treasury_curve',
+});
+
 class Consumer {
   constructor(source, { now = () => Date.now(), scheduleCalendar = calendar } = {}) { this.source = source; this.now = now; this.calendar = scheduleCalendar; this.references = new Map(); this.retainedBytes = 0; }
   dropReference(id) { const entry = this.references.get(id); if (entry) this.retainedBytes -= entry.bytes; this.references.delete(id); }
@@ -328,7 +343,7 @@ class Consumer {
     }
     const q = this.source.query();
     const marketDataset = supportedUnderlying(underlyingOf(a)) ? UNDERLYINGS[underlyingOf(a)].dataset : 'unsupported_underlying';
-    const dataset = ({market_context:marketDataset, squeeze_results:'scheduled_squeeze', return_rankings:'options_returns', active_rankings:'options_returns', window_rankings:'options_windows', market_overview:'cross_market_overview', crypto_snapshot:'crypto_snapshot', nasdaq_snapshot:'nasdaq_snapshot', feed_health:'feed_health', order_flow:'qqq_order_flow', qqq_term_structure:'qqq_term_structure', treasury_curve:'treasury_curve'})[name] || (name === 'discover_sources' ? 'source_catalog' : 'detail');
+    const dataset = name === 'market_context' ? marketDataset : TOOL_DATASETS[name] || (name === 'discover_sources' ? 'source_catalog' : 'detail');
     let out = this.envelope(dataset, a, q);
     try {
       if (name === 'discover_sources') out = await this.discover(a, q, out);
