@@ -52,6 +52,7 @@ test('forward, at-the-money IV and 25-delta skew are recovered from quotes, igno
     near(r.put_25_delta.iv, smile(r.put_25_delta.strike), 3e-4, 'put'); near(r.call_25_delta.iv, smile(r.call_25_delta.strike), 3e-4, 'call');
     assert.ok(r.put_25_delta.strike < 601 && r.call_25_delta.strike > 601); near(r.skew_25_delta, r.put_25_delta.iv - r.call_25_delta.iv, 2e-6); assert.ok(r.skew_25_delta > 0);
     assert.equal(r.atm_iv.oldest_quote_at, new Date(CAPTURE).toISOString()); assert.equal(r.captured_at, new Date(CAPTURE).toISOString());
+    assert.equal(r.oldest_input_at, new Date(CAPTURE).toISOString()); assert.deepEqual([r.view, r.freshness, r.stale_quotes], ['latest', 'fresh', 0]);
   }
   assert.equal(calls.length, 4, 'newest capture of each expiration only'); assert.equal(out.freshness.status, 'fresh');
 });
@@ -78,6 +79,49 @@ test('one-sided, crossed and undated quotes are left out, and unbracketed levels
   assert.deepEqual(ts.measure(csv(`${HEAD.replace(',BidReceivedAt,AskReceivedAt', '')}\n2026-11-20,2026-11-27,600,call,QQQ261127C00600000,1,2,0.2,600\n`), '2026-11-27', 'k').reasons, ['quote_times_not_recorded']);
 });
 
+const DAY_OLD = new Date(CAPTURE - 86400000).toISOString();
+const one = async options => { const files = store(['2027-01-06']); files[name('2027-01-06')] = chain('2027-01-06', options); return (await setup(files).consumer.call('qqq_term_structure')); };
+test('one fresh strike cannot make day-old quotes fresh', async () => {
+  // CM-32's review case: only strike 640 is current, every other quote is from a day earlier.
+  const out = await one({ edit: q => q.strike === 640 ? q : { ...q, bidAt: DAY_OLD, askAt: DAY_OLD } }), [r] = out.rows;
+  assert.deepEqual([r.status, r.reasons, r.atm_iv, r.put_25_delta, r.call_25_delta, r.skew_25_delta, r.forward], ['unavailable', ['quotes_near_spot_stale'], null, null, null, null, null]);
+  assert.deepEqual([r.two_sided_quotes, r.stale_quotes, r.oldest_input_at, r.freshness], [162, 160, null, 'unknown']);
+  assert.deepEqual([out.status, out.freshness.status, out.freshness.observed_at], ['partial', 'unknown', null]);
+});
+
+test('both sides of every parity and bracket quote are checked', async () => {
+  const age = (when, side) => q => when(q) ? { ...q, ...(side === 'ask' ? { askAt: DAY_OLD } : { bidAt: DAY_OLD }) } : q;
+  // Three of the five parity strikes with one old leg each: call bid, put ask, call ask.
+  for (const side of ['bid', 'ask']) for (const type of ['call', 'put']) {
+    const [r] = (await one({ edit: age(q => q.type === type && [599, 600, 601].includes(q.strike), side) })).rows;
+    assert.deepEqual([r.status, r.reasons], ['unavailable', ['quotes_near_spot_stale']], `${type} ${side}`);
+  }
+  // Two old legs leave three current pairs; the forward still holds and only the level that needs them goes.
+  let [r] = (await one({ edit: age(q => [600, 602].includes(q.strike), 'bid') })).rows;
+  near(r.forward, 601, 1e-3); assert.deepEqual([r.status, r.reasons, r.atm_iv, r.stale_quotes], ['partial', ['atm_quotes_stale'], null, 4]); assert.ok(r.skew_25_delta > 0);
+  assert.equal(r.oldest_input_at, new Date(CAPTURE).toISOString());
+  const normalRow = (await one()).rows[0], [low, high] = normalRow.put_25_delta.between;
+  [r] = (await one({ edit: age(q => q.strike === low, 'ask') })).rows;
+  assert.deepEqual([r.status, r.reasons, r.put_25_delta, r.skew_25_delta], ['partial', ['put_25_delta_quotes_stale'], null, null], 'never widened to the next strikes'); assert.ok(r.atm_iv.iv > 0 && high > low);
+  // A stale quote nothing depends on is counted, not a fault; two minutes is still current; a receipt after the capture is not.
+  [r] = (await one({ edit: age(q => q.strike === 560, 'bid') })).rows; assert.deepEqual([r.status, r.stale_quotes], ['ok', 2]);
+  const shifted = ms => ({ edit: q => ({ ...q, bidAt: new Date(CAPTURE + ms).toISOString() }) });
+  assert.equal((await one(shifted(-120000))).rows[0].status, 'ok'); assert.equal((await one(shifted(-120001))).rows[0].status, 'unavailable'); assert.equal((await one(shifted(60000))).rows[0].status, 'unavailable');
+});
+
+test('one lagging expiration is reported and decides the overall freshness', async () => {
+  const lagging = '2026-12-31', files = store(), old = Date.parse('2026-12-29T14:30:02Z');
+  files['manifest.json'] = JSON.stringify({ weekly_expirations: { '2026-12-30': [name('2026-12-30')], [lagging]: [name(lagging, '20261229', '093002000000')] } });
+  files[name(lagging, '20261229', '093002000000')] = chain(lagging, { capture: old });
+  const out = await setup(files).consumer.call('qqq_term_structure');
+  assert.deepEqual(out.rows.map(r => [r.expiration, r.status, r.freshness]), [['2026-12-30', 'ok', 'fresh'], [lagging, 'ok', 'stale']]);
+  assert.deepEqual([out.status, out.freshness.status, out.freshness.observed_at], ['partial', 'stale', new Date(old).toISOString()]);
+});
+
+test('file names carry New York capture times', () => {
+  assert.equal(new Date(ts.captureOf('2026-12-29', '114502123456')).toISOString(), '2026-12-29T16:45:02.123Z'); assert.equal(new Date(ts.captureOf('2026-07-15', '153001000000')).toISOString(), '2026-07-15T19:30:01.000Z');
+});
+
 test('daily history uses the last capture of each day for one expiration', async () => {
   const e = '2027-01-06', files = store([e]), days = ['20261222', '20261228', '20261229'];
   files['manifest.json'] = JSON.stringify({ weekly_expirations: { [e]: [...days.flatMap(d => [name(e, d, '154502000000'), name(e, d, '093002000000')])] } });
@@ -85,6 +129,10 @@ test('daily history uses the last capture of each day for one expiration', async
   const { consumer, calls } = setup(files, Date.parse('2026-12-29T21:30:00Z'));
   let out = await consumer.call('qqq_term_structure', { expiration: e, history_days: 8 });
   assert.deepEqual(out.rows.map(r => [r.trade_date, r.status]), [['2026-12-22', 'ok'], ['2026-12-28', 'ok'], ['2026-12-29', 'ok']]); assert.ok(calls.every(k => !k.includes('_093002'))); assert.equal(out.freshness.status, 'idle');
+  assert.ok(out.rows.every(r => r.view === 'historical' && r.freshness === 'historical')); assert.equal(out.actual.view, 'daily_history');
+  // A file that repeats an earlier day's quotes is not that day's record.
+  const repeated = { ...files, [name(e, '20261228', '154502000000')]: files[name(e, '20261222', '154502000000')] };
+  assert.deepEqual((await setup(repeated, Date.parse('2026-12-29T21:30:00Z')).consumer.call('qqq_term_structure', { expiration: e, history_days: 8 })).rows.map(r => r.status), ['ok', 'unavailable', 'ok']);
   out = await consumer.call('qqq_term_structure', { expiration: e, history_days: 1 }); assert.deepEqual(out.rows.map(r => r.trade_date), ['2026-12-29']);
   out = await consumer.call('qqq_term_structure', { expiration: '2027-06-18' }); assert.equal(out.status, 'empty'); assert.equal(out.coverage.requested_expiration, 'not_published');
 });
