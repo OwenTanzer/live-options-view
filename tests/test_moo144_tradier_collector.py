@@ -81,7 +81,7 @@ class FakeR2:
             raise ClientError()
         if IfMatch is not None and self.etags.get((Bucket, Key)) != IfMatch:
             raise ClientError()
-        body = bytes(Body)
+        body = Body.read() if hasattr(Body, "read") else bytes(Body)
         self.objects[(Bucket, Key)] = body
         self.etags[(Bucket, Key)] = self._etag(body)
 
@@ -652,15 +652,15 @@ class UploaderTests(unittest.TestCase):
     def test_retry_with_backoff_on_upload_failure(self):
         r2 = FakeR2()
         attempts = {"n": 0}
-        original = r2.upload_file
+        original = r2.put_object
 
-        def flaky(filename, bucket, key, ExtraArgs=None):
+        def flaky(**kwargs):
             attempts["n"] += 1
             if attempts["n"] < 3:
                 raise RuntimeError("transient")
-            return original(filename, bucket, key, ExtraArgs)
+            return original(**kwargs)
 
-        r2.upload_file = flaky
+        r2.put_object = flaky
         sleeps = []
         uploader = collector.Uploader(
             r2, "bucket", "moo144/tradier/2026-09-08", max_spool_bytes=10_000_000,
@@ -1428,7 +1428,12 @@ class MainLifecycleTests(unittest.TestCase):
         session_open = datetime(2026, 9, 8, 9, 30, tzinfo=ET)
         session_close = datetime(2026, 9, 8, 16, 0, tzinfo=ET)
         r2 = FakeR2()
-        r2.upload_file = Mock(side_effect=RuntimeError("R2 is unreachable"))
+        original_put = r2.put_object
+        def fail_segment(**kwargs):
+            if kwargs["Key"].endswith(".ndjson.gz"):
+                raise RuntimeError("R2 is unreachable")
+            return original_put(**kwargs)
+        r2.put_object = fail_segment
 
         def fake_capture(_client, _symbols, spool, _stats, _close, *_a, **_k):
             # Simulate a segment that was rotated (enqueued) but the uploader

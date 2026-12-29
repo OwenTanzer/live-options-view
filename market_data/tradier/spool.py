@@ -16,7 +16,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
-from ._probe import upload_file_verified
+from .probe import upload_segment_verified
 
 
 class SpoolExhausted(RuntimeError):
@@ -86,7 +86,7 @@ class Uploader:
             while True:
                 try:
                     key = f"{self.prefix}/{path.name}"
-                    artifact = upload_file_verified(
+                    artifact = upload_segment_verified(
                         self.r2, self.bucket, path, key, "application/x-ndjson", "gzip"
                     )
                     # Only read the file for a record count once the upload

@@ -383,6 +383,66 @@ def upload_file_verified(
     return {"key": key, "bytes": size, "sha256": sha256_file(path)}
 
 
+def _create_segment_object(client, bucket, key, body, **options):
+    try:
+        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **options)
+    except Exception as exc:
+        # A retry after an ambiguous completion may find the original object.
+        # Never replace it. Only exact readback can establish success.
+        response = getattr(exc, "response", {}) or {}
+        if (response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 412
+                and response.get("Error", {}).get("Code") not in ("412", "PreconditionFailed")):
+            raise
+
+
+def _verify_segment_bytes(client, bucket, key, size, digest):
+    stream = client.get_object(Bucket=bucket, Key=key)["Body"]
+    actual = hashlib.sha256()
+    remaining = size
+    try:
+        while remaining:
+            chunk = stream.read(min(remaining, 1 << 20))
+            if not chunk or len(chunk) > remaining:
+                raise RuntimeError("segment readback length mismatch")
+            actual.update(chunk)
+            remaining -= len(chunk)
+        if stream.read(1) or actual.hexdigest() != digest:
+            raise RuntimeError("segment readback mismatch")
+    finally:
+        stream.close()
+
+
+def verify_segment_receipt(client, bucket, key, path, digest):
+    size = path.stat().st_size
+    _verify_segment_bytes(client, bucket, key, size, digest)
+    artifact = {"key": key, "bytes": size, "sha256": digest}
+    receipt_key = key + ".receipt.json"
+    data = json.dumps({"schema": "tradier.segment.v1", **artifact},
+                      sort_keys=True, separators=(",", ":")).encode()
+    _create_segment_object(client, bucket, receipt_key, data, ContentType="application/json")
+    _verify_segment_bytes(client, bucket, receipt_key, len(data), hashlib.sha256(data).hexdigest())
+    if sha256_file(path) != digest:
+        raise RuntimeError("segment changed during upload")
+    return {**artifact, "receipt_key": receipt_key}
+
+
+def upload_segment_verified(
+    client: Any,
+    bucket: str,
+    path: Path,
+    key: str,
+    content_type: str,
+    content_encoding: str | None = None,
+) -> dict[str, Any]:
+    digest = sha256_file(path)
+    extra = {"ContentType": content_type}
+    if content_encoding:
+        extra["ContentEncoding"] = content_encoding
+    with path.open("rb") as stream:
+        _create_segment_object(client, bucket, key, stream, **extra)
+    return verify_segment_receipt(client, bucket, key, path, digest)
+
+
 class Stats:
     def __init__(self) -> None:
         self.counts: Counter[str] = Counter()
@@ -543,7 +603,7 @@ class SegmentWriter:
         if self.records:
             key = f"{self.prefix}/{self.path.name}"
             upload_started = self.clock()
-            artifact = upload_file_verified(
+            artifact = upload_segment_verified(
                 self.r2, self.bucket, self.path, key, "application/x-ndjson", "gzip"
             )
             artifact["upload_seconds"] = round(self.clock() - upload_started, 3)

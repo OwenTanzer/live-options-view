@@ -78,10 +78,14 @@ class FakeR2:
                 "Error": {"Code": "PreconditionFailed"},
             }
             raise error
-        self.objects[(Bucket, Key)] = bytes(Body)
+        self.objects[(Bucket, Key)] = Body.read() if hasattr(Body, "read") else bytes(Body)
 
     def upload_file(self, filename, bucket, key, ExtraArgs=None):
         self.objects[(bucket, key)] = Path(filename).read_bytes()
+
+    def get_object(self, *, Bucket, Key):
+        import io
+        return {"Body": io.BytesIO(self.objects[Bucket, Key])}
 
     def head_object(self, *, Bucket, Key):
         return {"ContentLength": len(self.objects[(Bucket, Key)])}
@@ -182,6 +186,26 @@ class ProbeTests(unittest.TestCase):
             artifact = writer.artifacts[0]
             self.assertEqual(artifact["records"], 1)
             self.assertIn(("bucket", artifact["key"]), r2.objects)
+            receipt = json.loads(r2.objects["bucket", artifact["receipt_key"]])
+            self.assertEqual(receipt["sha256"], artifact["sha256"])
+            self.assertEqual(receipt["key"], artifact["key"])
+
+    def test_segment_collision_and_bad_receipt_preserve_source(self):
+        for suffix in ("", ".receipt.json"):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                r2 = FakeR2()
+                writer = probe.SegmentWriter(Path(tmp), "prefix", r2, "bucket", checkpoint_seconds=60)
+                writer.write({"type": "quote", "symbol": "OPT"})
+                path = writer.path
+                writer.handle.close()
+                key = "prefix/" + path.name + suffix
+                conflict = b"x" * path.stat().st_size
+                r2.objects["bucket", key] = conflict
+                with self.assertRaises(RuntimeError):
+                    writer.close()
+                self.assertTrue(path.exists())
+                self.assertEqual(r2.objects["bucket", key], conflict)
+                self.assertFalse(writer.artifacts)
 
     def test_stats_distinguish_empty_flag_and_measure_preceding_quote_age(self):
         stats = probe.Stats()
