@@ -46,6 +46,9 @@ records that fallback — a bad fetch never empties the snapshot.
 from __future__ import annotations
 
 import json
+import logging
+import math
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
@@ -192,8 +195,9 @@ def parse_nasdaq_quote(payload, symbol):
     """
     data = (payload or {}).get("data") or {}
     primary = data.get("primaryData") or {}
-    price = _money(primary.get("lastSalePrice"))
-    if price is None:
+    raw = primary.get("lastSalePrice")
+    price = _money(raw)
+    if isinstance(raw, bool) or price is None or not math.isfinite(price) or price <= 0:
         return None
     change = _money(primary.get("netChange"))
     day_high = _money(primary.get("dayHigh"))
@@ -298,14 +302,21 @@ def live_universe():
         session.close()
 
 
+class _UnavailableQuote(ValueError):
+    """Fixed diagnostic code, safe to aggregate without response bodies."""
+
+
 def fetch_nasdaq_quote(symbol, session, asset_class="stocks"):
     """Fetch and parse one Nasdaq quote. Raises on transport/HTTP errors."""
     resp = session.get(NASDAQ_QUOTE_URL.format(symbol=symbol),
                        params={"assetclass": asset_class}, timeout=20)
     resp.raise_for_status()
-    quote = parse_nasdaq_quote(resp.json(), symbol)
+    payload = resp.json()
+    if not ((payload or {}).get("data") or {}).get("primaryData"):
+        raise _UnavailableQuote("missing_primary")
+    quote = parse_nasdaq_quote(payload, symbol)
     if quote is None:
-        raise ValueError(f"Nasdaq quote for {symbol} has no primary data")
+        raise _UnavailableQuote("invalid_price")
     quote["fetched_at"] = datetime.now(UTC).isoformat()
     return quote
 
@@ -581,18 +592,23 @@ def collect(symbols=None, include_news=True, include_candles=True,
             futures = {pool.submit(_safe_quote, session, s): s for s in symbols}
             for future in as_completed(futures):
                 symbol = futures[future]
-                quote = future.result()
+                quote, reason = future.result()
                 if quote is None:
                     stats["quotes_failed"] += 1
-                    stats["errors"][symbol] = "quote unavailable"
+                    stats["errors"][symbol] = reason
                 else:
                     stats["quotes_ok"] += 1
                 quotes[symbol] = quote
-        try:
-            index_quote = fetch_nasdaq_quote(INDEX_SYMBOL, session, asset_class="index")
-        except Exception as exc:  # noqa: BLE001 - index failure is recorded, not fatal
-            index_quote = None
-            stats["errors"][INDEX_SYMBOL] = str(exc)
+        # The installed publisher discards stats. Keep one safe summary in stderr.
+        failures = Counter(stats["errors"][s] for s in symbols if quotes[s] is None)
+        untimed = sum(1 for q in quotes.values() if q and not q.get("provider_observed_at"))
+        if failures or untimed:
+            logging.getLogger(__name__).warning(
+                "Nasdaq stocks priced=%d untimed=%d failures=%s",
+                stats["quotes_ok"], untimed, dict(sorted(failures.items())))
+        index_quote, reason = _safe_quote(session, INDEX_SYMBOL, asset_class="index")
+        if index_quote is None:
+            stats["errors"][INDEX_SYMBOL] = reason
         news_by_symbol = {}
         if include_news:
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -635,11 +651,20 @@ def collect(symbols=None, include_news=True, include_candles=True,
             session.close()
 
 
-def _safe_quote(session, symbol):
+def _safe_quote(session, symbol, asset_class="stocks"):
     try:
-        return fetch_nasdaq_quote(symbol, session)
-    except Exception:  # noqa: BLE001 - per-symbol failure is recorded by caller
-        return None
+        return fetch_nasdaq_quote(symbol, session, asset_class=asset_class), None
+    except _UnavailableQuote as exc:
+        return None, str(exc)
+    except Exception as exc:  # isolate failures and never log arbitrary request text
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if isinstance(status, int) and 400 <= status <= 599:
+            return None, f"http_{status}"
+        if isinstance(exc, (ValueError, TypeError, KeyError, AttributeError)):
+            return None, "parse_error"
+        if isinstance(exc, OSError):
+            return None, "read_timeout" if type(exc).__name__ == "ReadTimeout" else "transport_error"
+        return None, "unexpected_error"
 
 
 def _safe_news(session, symbol, now=None):

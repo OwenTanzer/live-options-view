@@ -767,3 +767,41 @@ def test_cli_publication_time_follows_snapshot_ack(monkeypatch, failure):
         assert puts[1][1] == local_receipt
         assert puts[1][1]["latest_published_at"] == ack.isoformat()
         assert puts[1][1]["publication"] == {"status": "published", "reason": None}
+
+
+def test_quote_failures_reach_launcher_without_response_details(caplog):
+    import requests
+    from market_data.nasdaq_collector import collector
+
+    class Session:
+        def get(self, url, **kwargs):
+            symbol = url.split("/quote/")[1].split("/")[0]
+            if symbol == "AAPL":
+                raise requests.ReadTimeout("private-request")
+            if symbol == "MSFT":
+                response = requests.Response()
+                response.status_code = 503
+                raise requests.HTTPError("private-request", response=response)
+            if symbol == "NVDA":
+                return _ListResp({"data": {}})
+            if symbol == "META":
+                raise ValueError("private-request")
+            return _ListResp({"data": {"primaryData": {"lastSalePrice": "$10"}}})
+
+    _, stats = collector.collect(symbols=["AAPL", "MSFT", "NVDA", "META", "AMD"],
+                                 session=Session(), include_news=False, include_candles=False)
+    assert stats["quotes_ok"] == 1
+    assert stats["quotes_failed"] == 4
+    for symbol, reason in [("AAPL", "read_timeout"), ("MSFT", "http_503"),
+                           ("NVDA", "missing_primary"), ("META", "parse_error")]:
+        assert stats["errors"][symbol] == reason
+        assert reason in caplog.text
+    assert "untimed=1" in caplog.text
+    assert "private-request" not in caplog.text + str(stats)
+
+
+def test_invalid_last_sale_is_never_a_priced_row():
+    from market_data.nasdaq_collector import collector
+    for price in (True, "$0", "-1", "NaN", "Infinity", None):
+        data = {"primaryData": {"lastSalePrice": price}}
+        assert collector.parse_nasdaq_quote({"data": data}, "AAPL") is None
