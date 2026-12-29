@@ -264,6 +264,17 @@
       ? 'Yahoo regular session · ' + fmtTime(row.provider_observed_at) : '';
   }
 
+  function snapshotSources(data) {
+    var coverage = data.price_coverage;
+    if (!coverage) return SOURCE_LINE;
+    var indexSource = coverage.index === 'yahoo_finance' ? 'Yahoo regular session'
+      : coverage.index === 'nasdaq' ? 'Nasdaq' : 'unavailable';
+    return 'Hourly listings · Nasdaq ' + coverage.nasdaq +
+      ' · Yahoo regular session ' + coverage.yahoo_regular +
+      ' · Missing ' + coverage.missing + ' · NDX: ' + indexSource +
+      ' · Yahoo prices exclude Nasdaq moves and ranks · Candles: Yahoo Finance · Headlines: Google News';
+  }
+
   function renderHero(data, stale) {
     var idx = data.index || {};
     var b = breadth(idx, data.stocks);
@@ -280,11 +291,7 @@
       '<span>Prev close: ' + fmtPrice(isFiniteNumber(idx.previous_close) ? idx.previous_close : idx.prev_close) + '</span>' +
       '<span>Day range: ' + fmtPrice(idx.day_low) + ' – ' + fmtPrice(idx.day_high) + '</span>' +
       '<span>As of ' + escapeHtml(fmtTime(data.as_of)) + '</span>' +
-      '<span>' + escapeHtml(data.price_coverage
-        ? 'Hourly listings · Nasdaq ' + data.price_coverage.nasdaq +
-          ' · Yahoo regular session ' + data.price_coverage.yahoo_regular +
-          ' · Missing ' + data.price_coverage.missing + ' · Yahoo prices exclude Nasdaq moves and ranks'
-        : SOURCE_LINE) + '</span>' +
+      '<span>' + escapeHtml(snapshotSources(data)) + '</span>' +
       (stale ? '<span class="nq-stale-badge">STALE — older than ' + Math.round(STALE_AFTER_MS / 60000) + ' min</span>' : '') +
       '</div></div>' +
       '<div class="nq-breadth" role="img" aria-label="Breadth: ' + b.advancers + ' advancers, ' + b.decliners + ' decliners">' +
@@ -717,7 +724,7 @@
     statusEl.textContent = stale
       ? 'STALE — snapshot as of ' + fmtTime(data.as_of) + ' is older than ' + Math.round(STALE_AFTER_MS / 60000) +
         ' min. Showing last known data; do not treat it as current.'
-      : 'Snapshot as of ' + fmtTime(data.as_of) + '. ' + SOURCE_LINE + '.';
+      : 'Snapshot as of ' + fmtTime(data.as_of) + '. ' + snapshotSources(data) + '.';
     statusEl.setAttribute('data-state', stale ? 'stale' : 'live');
     heroEl.innerHTML = renderHero(data, stale);
     moversEl.innerHTML = renderMovers(data.stocks);

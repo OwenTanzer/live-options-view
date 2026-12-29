@@ -489,3 +489,22 @@ const fallbackHero = panel.renderHero({...snapshot,price_coverage:{nasdaq:0,yaho
   index:{...snapshot.index, price_basis:'yahoo_regular_market_price',provider_observed_at:snapshot.as_of}},false);
 assert.ok(fallbackHero.includes('Yahoo regular session 101'));
 assert.ok(!fallbackHero.includes('Prices: Nasdaq official API'));
+
+function renderedSources(coverage) {
+  const doc = fakeDoc(DOC_IDS);
+  panel.renderSnapshot(doc, {...snapshot, price_coverage: coverage},
+    {view: 'table', query: '', sortKey: 'symbol', sortDir: 'asc'}, Date.parse(snapshot.as_of));
+  return doc.els['nasdaq-status'].textContent;
+}
+assert.ok(renderedSources().includes(panel.SOURCE_LINE));
+for (const [nasdaq, yahoo_regular, missing, index, label] of [
+  [0, 101, 0, 'yahoo_finance', 'Yahoo regular session'],
+  [80, 20, 1, 'nasdaq', 'Nasdaq'],
+  [101, 0, 0, 'yahoo_finance', 'Yahoo regular session'],
+  [0, 99, 2, null, 'unavailable']
+]) {
+  const status = renderedSources({nasdaq, yahoo_regular, missing, index});
+  assert.ok(!status.includes('Prices: Nasdaq official API'));
+  assert.ok(status.includes('Hourly listings · Nasdaq ' + nasdaq + ' · Yahoo regular session ' +
+    yahoo_regular + ' · Missing ' + missing + ' · NDX: ' + label));
+}
