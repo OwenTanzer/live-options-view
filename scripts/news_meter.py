@@ -108,6 +108,19 @@ def inventory(scan, policy, now, current):
     require(set(head) == set(publish._empty_head()) and head["schema_version"] == publish.HEAD_SCHEMA
             and isinstance(head["commits"], dict) and head["withdrawing"] is None
             and head["withdrawn"] is None and not publish._open_commits(head), "unsettled publication")
+    # _open_commits deliberately skips the live nonce. Check that link separately.
+    live = head["live"]
+    index = scan["buckets"][SCOPES[1]]["objects"].get(publish.PUBLIC_INDEX)
+    require(isinstance(live, dict) and index and index["etag"] == live.get("etag"),
+            "missing or conflicting live index")
+    nonce, inc = live.get("nonce"), live.get("inc")
+    require(isinstance(nonce, str) and nonce and publish._commit_key(nonce) in private,
+            "missing live commit record")
+    commit = head["commits"].get(nonce)
+    require(isinstance(commit, dict) and live.get("kind") in publish.INDEX_KINDS
+            and commit.get("kind") == live["kind"] and isinstance(inc, str) and inc
+            and inc in head["incarnations"] and commit.get("inc") == inc,
+            "inconsistent live commit")
     holds = {}
     for inc, entry in head["incarnations"].items():
         require(type(entry.get("uploads", {})) is dict, "invalid upload status")
@@ -162,11 +175,11 @@ def daily(db, now, source=None):
                         "monthly history regressed")
             if prior and prior["at"] == now:
                 require(current == prior["after"], "meter changed since receipt")
-                db.rollback()
+                db.execute("ROLLBACK")
                 return prior
             result = forecast(prior, now, current)
             if result["state"] == "sampling":
-                db.rollback()
+                db.execute("ROLLBACK")
                 return result
             result.update(after=current, requests={k: v for k, v in counters.items() if k != "bytes"})
             if prior:
@@ -188,10 +201,12 @@ def daily(db, now, source=None):
             db.execute("INSERT INTO news_meter_history VALUES (?, ?)", (now, encode(result)))
             require(usage(db) == dict(counters, bytes=result["after"]) and latest(db) == result,
                     "transaction readback mismatch")
-            db.commit()
+            # Connection.commit()/rollback() do nothing with autocommit=True.
+            db.execute("COMMIT")
             return result
         except BaseException:
-            db.rollback()
+            if db.in_transaction:
+                db.execute("ROLLBACK")
             raise
 
 
@@ -206,6 +221,10 @@ class Fixture:
         self.policy = dict(quarantines={"q1": [3, ["a"]], "q2": [4, ["b"]]},
                            pending={"ambiguous": 7000}, recovery_bytes=1000000)
         head = publish._empty_head()
+        nonce = "1" * 32
+        head["live"] = dict(nonce=nonce, etag="public", kind="publish", inc="current")
+        head["commits"][nonce] = dict(kind="publish", inc="current")
+        head["incarnations"]["current"] = dict(pages=1, uploads={})
         for inc, (pages, attempts) in self.policy["quarantines"].items():
             head["incarnations"][inc] = dict(pages=pages, uploads={a: {} for a in attempts})
         buckets = {scope: dict(objects={}, uploads={}, objects_complete=True, uploads_complete=True)
@@ -213,8 +232,12 @@ class Fixture:
         buckets[SCOPES[0]]["objects"] = {
             publish.HEAD_KEY: dict(bytes=3000, etag="h"),
             budget.FENCE_KEY: dict(bytes=71, etag="idle"),
-            "news/v1/runs/example": dict(bytes=117816770, etag="archive")}
-        buckets[SCOPES[1]]["objects"] = {"news/v2/views/index.json": dict(bytes=85271714, etag="public")}
+            publish._commit_key(nonce): dict(bytes=770, etag="commit"),
+            "news/v1/runs/example": dict(bytes=117816000, etag="archive")}
+        buckets[SCOPES[1]]["objects"] = {
+            publish.PUBLIC_INDEX: dict(bytes=1714, etag="public"),
+            f"{views.PAGES_ROOT}/current/page.json": dict(bytes=85000, etag="page"),
+            "news/v2/views/retained": dict(bytes=85185000, etag="retained")}
         buckets[SCOPES[0]]["uploads"] = {"m1": dict(complete=True, parts={"1": 5000})}
         self.scan = dict(at=at, charged=charged, buckets=buckets, head=head, fence="idle", pending=dict(self.policy["pending"]))
         self.expected_digest = digest([self.scan, self.policy])

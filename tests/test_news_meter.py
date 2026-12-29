@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from market_data.news import archive, budget, launch
+from market_data.news import archive, budget, launch, publish
 from scripts import news_meter as meter
 if __package__:
     from .test_news_budget_fence import CONFIG, MeteredLocal
@@ -158,6 +158,73 @@ class Reconciliation(unittest.TestCase):
         with self.assertRaisesRegex(meter.Hold, "monthly"):
             self.run_due()
         self.assertEqual(meter.usage(self.db)["bytes"], 14 * GB)
+
+    @unittest.skipUnless(sys.version_info >= (3, 12), "sqlite3 autocommit keyword")
+    def test_autocommit_reopen_and_repeat(self):
+        with closing(sqlite3.connect(self.path, autocommit=True)) as db:
+            receipt = meter.daily(db, 2 * DAY, self.source)
+            self.assertFalse(db.in_transaction)
+        with closing(sqlite3.connect(self.path, autocommit=True)) as reopened:
+            self.assertEqual(meter.usage(reopened), {"bytes": 205938563, "2026-11": 123, "2026-12": 456})
+            self.assertEqual(meter.latest(reopened), receipt)
+            self.assertEqual(meter.daily(reopened, 2 * DAY, self.source), receipt)
+            self.assertFalse(reopened.in_transaction)
+            self.assertEqual(reopened.execute("SELECT count(*) FROM news_meter_history").fetchone()[0], 2)
+
+    @unittest.skipUnless(sys.version_info >= (3, 12), "sqlite3 autocommit keyword")
+    def test_autocommit_receipt_failure_rolls_back(self):
+        with closing(sqlite3.connect(self.path, autocommit=True)) as db:
+            db.execute("""CREATE TRIGGER fail BEFORE INSERT ON news_meter_history
+                          BEGIN SELECT RAISE(ABORT, 'disk failure'); END""")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "disk failure"):
+                meter.daily(db, 2 * DAY, self.source)
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(meter.usage(db)["bytes"], 14 * GB)
+            self.assertEqual(meter.latest(db)["at"], DAY)
+        with closing(sqlite3.connect(self.path, autocommit=True)) as reopened:
+            self.assertEqual(meter.usage(reopened)["bytes"], 14 * GB)
+            self.assertEqual(meter.latest(reopened)["at"], DAY)
+
+    def test_live_inventory_conflicts_even_when_repinned(self):
+        args = ["--private", str(self.root / "p"), "--public", str(self.root / "q"),
+                "--spool", str(self.root / "s"), "--clock", "2026-11-16T12:00:00Z"]
+        self.assertEqual(launch.launch(str(CONFIG), args)["outcome"], "ok")
+        private = archive.LocalObjectStore(self.root / "p")
+        public = archive.LocalObjectStore(self.root / "q")
+        original = self.source.scan
+        head, _ = publish.read_head(private)
+        head["incarnations"].update({k: original["head"]["incarnations"][k]
+                                     for k in self.source.policy["quarantines"]})
+        original["head"] = head
+        for scope, store in zip(meter.SCOPES, (private, public)):
+            objects = original["buckets"][scope]["objects"] = {}
+            for key in store.list("news"):
+                body, etag = store.get_versioned(key)
+                objects[key] = dict(bytes=len(body), etag=etag)
+        meter.inventory(original, self.source.policy, 2 * DAY, 14 * GB)
+        nonce = head["live"]["nonce"]
+        for case in ("missing index", "wrong etag", "missing commit", "missing record",
+                     "wrong kind", "wrong incarnation"):
+            with self.subTest(case=case):
+                scan = self.source.scan = deepcopy(original)
+                objects = scan["buckets"][meter.SCOPES[1]]["objects"]
+                commit = scan["head"]["commits"][nonce]
+                if case == "missing index":
+                    del objects[publish.PUBLIC_INDEX]
+                elif case == "wrong etag":
+                    objects[publish.PUBLIC_INDEX]["etag"] = "other"
+                elif case == "missing commit":
+                    del scan["head"]["commits"][nonce]
+                elif case == "missing record":
+                    del scan["buckets"][meter.SCOPES[0]]["objects"][publish._commit_key(nonce)]
+                elif case == "wrong kind":
+                    commit["kind"] = "restore"
+                else:
+                    commit["inc"] = "other"
+                self.source.expected_digest = meter.digest([scan, self.source.policy])
+                with self.assertRaises(meter.Hold):
+                    self.run_due()
+                self.unchanged()
 
     def test_next_launcher_with_same_meter_and_real_fixture_child(self):
         row = self.run_due()
