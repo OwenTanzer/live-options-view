@@ -35,3 +35,16 @@ test('crypto freshness and both price timestamps follow the selected mark', () =
       [expectedTime, expectedTime, freshness]);
   }
 });
+
+test('Stocks keeps Yahoo hourly until a newer valid primary minute arrives', () => {
+  const row = {symbol:'AAPL',price:10,price_basis:'yahoo_regular_market_price',
+    provider_observed_at:new Date(now-30000).toISOString()};
+  const base = {as_of:overlay.baseline_at,stocks:[row]};
+  const read = mark => rows('nasdaq',base,{...overlay,feed:'nasdaq',prices:{AAPL:mark}},now)[0];
+  const good = {source:'nasdaq_watchlist',price_usd:12,provider_observed_at:new Date(now-1000).toISOString()};
+  assert.equal(read({...good,price_usd:null}),row);
+  assert.equal(read({...good,provider_observed_at:new Date(now+1).toISOString()}),row);
+  assert.equal(read({...good,source:'other'}),row);
+  assert.equal(read(good).price_provider,'nasdaq');
+  assert.equal(read(good).price,12);
+});

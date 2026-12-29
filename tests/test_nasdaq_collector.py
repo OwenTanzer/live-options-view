@@ -805,3 +805,85 @@ def test_invalid_last_sale_is_never_a_priced_row():
     for price in (True, "$0", "-1", "NaN", "Infinity", None):
         data = {"primaryData": {"lastSalePrice": price}}
         assert collector.parse_nasdaq_quote({"data": data}, "AAPL") is None
+
+
+def _chart_meta(symbol, now):
+    stamp = int(now.timestamp())
+    return {"symbol": symbol, "currency": "USD", "dataGranularity": "1m",
+            "instrumentType": "INDEX" if symbol == "^NDX" else "EQUITY",
+            "regularMarketPrice": 123.5, "regularMarketTime": stamp - 10,
+            "currentTradingPeriod": {"regular": {"start": stamp - 3600, "end": stamp + 3600}}}
+
+
+def test_yahoo_regular_guard():
+    from market_data.nasdaq_collector import collector as c
+    now = datetime.fromisoformat("2026-12-29T15:40:00+00:00")
+    meta = _chart_meta("AAPL", now)
+    stamp = int(now.timestamp())
+    for field, values in {
+        "regularMarketPrice": [False, 0, -1, float("nan"), float("inf"), "$123"],
+        "regularMarketTime": [None, stamp + 1, stamp - 1201, stamp * 1000],
+        "symbol": ["MSFT"], "currency": ["CAD"], "instrumentType": ["INDEX"],
+        "dataGranularity": ["1d"], "currentTradingPeriod": [{}, None],
+    }.items():
+        for value in values:
+            assert c._regular_quote("AAPL", {**meta, field: value}, now, now) is None
+    assert c._regular_quote("AAPL", meta, now - timedelta(seconds=11), now) is None
+    for day in ("2026-12-24T18:10", "2026-12-25T15:00", "2026-12-29T21:05"):
+        closed = datetime.fromisoformat(day + ":00+00:00")
+        assert c._regular_quote("AAPL", _chart_meta("AAPL", closed), closed, closed) is None
+
+
+def test_regular_fallback_full_universe_and_mixed(monkeypatch):
+    from market_data.nasdaq_collector import collector as c
+    from market_data.nasdaq_collector.provenance import build_provenance
+    now = datetime.fromisoformat("2026-12-29T15:40:00+00:00")
+    calls = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now
+
+    def chart(symbol, session):
+        calls.append(symbol)
+        return {"meta": _chart_meta(symbol, now), "bars": []}
+
+    def unavailable(*args, **kwargs):
+        raise TimeoutError()
+
+    monkeypatch.setattr(c, "datetime", Clock)
+    monkeypatch.setattr(c.candles_mod, "fetch_1m_bars", chart)
+    monkeypatch.setattr(c.candles_mod, "fetch_daily_bars", unavailable)
+    monkeypatch.setattr(c, "fetch_nasdaq_quote", unavailable)
+    symbols = [s for s, _ in c.SYMBOLS]
+    snap, stats = collect(symbols=symbols, session=object(), include_news=False)
+    assert sorted(calls) == sorted(symbols + ["^NDX"])
+    assert stats["quotes_failed"] == 101
+    assert snap["price_coverage"] == {"nasdaq": 0, "yahoo_regular": 101,
+                                      "missing": 0, "index": "yahoo_finance"}
+    assert snap["index"]["level"] == 123.5
+    assert snap["index"]["source_symbol"] == "^NDX"
+    assert snap["index"]["breadth"]["unchanged"] == 0
+    assert not snap["index"]["top_gainers"]
+    receipt = build_provenance(snap)
+    assert receipt["index"]["price_basis"] == c.YAHOO_BASIS
+    for row in snap["stocks"]:
+        assert row["freshness"]["age_seconds"] == 10
+        assert row["collector_received_at"] == now.isoformat()
+        assert receipt["stocks"][row["symbol"]]["price_provider"] == "yahoo_finance"
+        assert all(row[k] is None for k in ("change", "percent_change", "rank", "market_cap"))
+
+    def primary(symbol, session, **kw):
+        if symbol == "MSFT":
+            raise TimeoutError()
+        return _quote(symbol, 100, 2, None, now)
+
+    calls.clear()
+    monkeypatch.setattr(c, "fetch_nasdaq_quote", primary)
+    snap, _ = collect(symbols=["AAPL", "MSFT"], session=object(), include_news=False)
+    assert "^NDX" not in calls
+    assert snap["index"]["level"] == 100
+    assert [r["price"] for r in snap["stocks"]] == [100, 123.5]
+    assert len({r["percent_change_basis"] for r in snap["stocks"]}) == 1
+    assert snap["price_coverage"]["nasdaq"] == 1

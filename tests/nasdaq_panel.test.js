@@ -484,3 +484,8 @@ function clickTarget(container, attrs) {
     'nasdaq-panel loads after news-panel and before tab-switching');
   console.log('PASS nasdaq panel: intervals, sort/search, % labelling, stale/absent/failed states, candles, escaping, heatmap + toggle + tile tap, index changes, site wiring');
 })().catch(e => { console.error(e); process.exitCode = 1; });
+
+const fallbackHero = panel.renderHero({...snapshot,price_coverage:{nasdaq:0,yahoo_regular:101,missing:0},
+  index:{...snapshot.index, price_basis:'yahoo_regular_market_price',provider_observed_at:snapshot.as_of}},false);
+assert.ok(fallbackHero.includes('Yahoo regular session 101'));
+assert.ok(!fallbackHero.includes('Prices: Nasdaq official API'));
