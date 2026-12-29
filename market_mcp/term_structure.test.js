@@ -1,0 +1,107 @@
+'use strict';
+// qqq_term_structure: volatility recovered from synthetic quotes that were
+// priced from a known smile and a known forward, so every answer is checkable.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { Consumer, csv } = require('./consumer');
+const { Source, DataError, LIMITS, permitted } = require('./source');
+const { tools } = require('./server');
+const ts = require('./term_structure');
+
+const NOW = Date.parse('2026-12-29T16:50:00Z'), CAPTURE = Date.parse('2026-12-29T16:45:02Z');
+const SPOT = 600, HEAD = 'TradeDate,Expiration,Strike,Type,OptionSymbol,Bid,Ask,IV,UnderlyingPrice,BidReceivedAt,AskReceivedAt';
+const smile = strike => 0.2 - 0.0008 * (strike - SPOT);
+const name = (expiration, day = '20261229', time = '114502000000') => `raw/weekly/${expiration.replaceAll('-', '')}/qqq_chain_${day}_${time}.csv`;
+function chain(expiration, { forward = 601, capture = CAPTURE, vol = smile, low = 560, high = 640, edit = r => r } = {}) {
+  const years = (ts.closeOf(expiration) - capture) / (365 * 86400000), at = new Date(capture).toISOString(), lines = [HEAD];
+  for (let strike = low; strike <= high; strike++) for (const type of ['call', 'put']) {
+    const mid = ts.price(forward, strike, vol(strike), years, type), half = Math.min(0.01, mid / 4);
+    const symbol = `QQQ${expiration.slice(2).replaceAll('-', '')}${type === 'call' ? 'C' : 'P'}${String(strike * 1000).padStart(8, '0')}`;
+    const r = edit({ day: '2026-12-29', expiration, strike, type, symbol, bid: mid - half, ask: mid + half, iv: 9.99, spot: SPOT, bidAt: at, askAt: at });
+    if (r) lines.push([r.day, r.expiration, r.strike, r.type, r.symbol, r.bid, r.ask, r.iv, r.spot, r.bidAt, r.askAt].join(','));
+  }
+  return lines.join('\n') + '\n';
+}
+function store(expirations = ['2026-12-30', '2026-12-31', '2027-01-06']) {
+  const files = { 'manifest.json': JSON.stringify({ weekly_expirations: Object.fromEntries([['2026-12-29', [name('2026-12-29')]], ...expirations.map(e => [e, [name(e, '20261229', '093002000000'), name(e)]])]) }) };
+  for (const e of expirations) files[name(e)] = chain(e);
+  return files;
+}
+function setup(files = store(), now = NOW) {
+  const calls = [];
+  const source = new Source({ read: async key => { calls.push(key); if (!Object.hasOwn(files, key)) throw new DataError('missing_artifact', 'Fixture is absent.', key); return files[key]; } });
+  return { consumer: new Consumer(source, { now: () => now }), calls, files };
+}
+const near = (actual, expected, tolerance, message) => assert.ok(Math.abs(actual - expected) <= tolerance, `${message ?? ''} ${actual} vs ${expected}`);
+
+test('the normal distribution and volatility solver are accurate and refuse impossible prices', () => {
+  near(ts.normal(0), 0.5, 1e-7); near(ts.normal(1.959964), 0.975, 1e-7); near(ts.normal(-1.959964), 0.025, 1e-7); near(ts.normal(-5), 2.8665157e-7, 1e-12);
+  near(ts.price(100, 100, 0.2, 1, 'call'), 7.9655674, 1e-5); near(ts.impliedVol(ts.price(600, 590, 0.31, 0.02, 'put'), 600, 590, 0.02, 'put'), 0.31, 1e-6);
+  assert.equal(ts.impliedVol(0, 600, 590, 0.02, 'put'), null); assert.equal(ts.impliedVol(600, 600, 590, 0.02, 'call'), null);
+});
+
+test('expiry is 16:00 New York in winter and summer', () => {
+  assert.equal(new Date(ts.closeOf('2026-12-31')).toISOString(), '2026-12-31T21:00:00.000Z'); assert.equal(new Date(ts.closeOf('2026-07-15')).toISOString(), '2026-07-15T20:00:00.000Z');
+});
+
+test('forward, at-the-money IV and 25-delta skew are recovered from quotes, ignoring the feed IV column', async () => {
+  const { consumer, calls } = setup(), out = await consumer.call('qqq_term_structure');
+  assert.deepEqual(out.errors, []); assert.deepEqual(out.rows.map(r => r.expiration), ['2026-12-30', '2026-12-31', '2027-01-06']);
+  for (const r of out.rows) {
+    assert.equal(r.status, 'ok'); near(r.forward, 601, 1e-3); near(r.atm_iv.iv, smile(601), 2e-4, 'atm');
+    near(r.put_25_delta.iv, smile(r.put_25_delta.strike), 3e-4, 'put'); near(r.call_25_delta.iv, smile(r.call_25_delta.strike), 3e-4, 'call');
+    assert.ok(r.put_25_delta.strike < 601 && r.call_25_delta.strike > 601); near(r.skew_25_delta, r.put_25_delta.iv - r.call_25_delta.iv, 2e-6); assert.ok(r.skew_25_delta > 0);
+    assert.equal(r.atm_iv.oldest_quote_at, new Date(CAPTURE).toISOString()); assert.equal(r.captured_at, new Date(CAPTURE).toISOString());
+  }
+  assert.equal(calls.length, 4, 'newest capture of each expiration only'); assert.equal(out.freshness.status, 'fresh');
+});
+
+test('a carry of any size does not leak into the skew', async () => {
+  for (const forward of [600, 603, 607]) {
+    const files = store(['2027-01-06']); files[name('2027-01-06')] = chain('2027-01-06', { forward, vol: () => 0.2 });
+    const [r] = (await setup(files).consumer.call('qqq_term_structure')).rows; near(r.skew_25_delta, 0, 2e-4, `forward ${forward}`); near(r.atm_iv.iv, 0.2, 2e-4);
+  }
+});
+
+test('tenors that are not collected are named and make the answer partial', async () => {
+  let out = await setup().consumer.call('qqq_term_structure'); assert.equal(out.status, 'partial'); assert.equal(out.coverage.furthest_days, 8);
+  assert.deepEqual(out.coverage.missing_tenors.map(t => t.tenor), ['about_one_month', 'about_three_months']);
+  out = await setup(store(['2026-12-31', '2027-01-29', '2027-03-19'])).consumer.call('qqq_term_structure'); assert.deepEqual(out.coverage.missing_tenors, []); assert.equal(out.status, 'available');
+});
+
+test('one-sided, crossed and undated quotes are left out, and unbracketed levels are null', async () => {
+  const run = async options => { const files = store(['2027-01-06']); files[name('2027-01-06')] = chain('2027-01-06', options); return (await setup(files).consumer.call('qqq_term_structure')).rows[0]; };
+  let r = await run({ edit: q => q.strike === 575 ? { ...q, bid: '' } : q.strike === 630 ? { ...q, ask: 0.0001 } : q }); assert.equal(r.status, 'ok');
+  r = await run({ low: 597, high: 640 }); assert.equal(r.put_25_delta, null); assert.equal(r.skew_25_delta, null); assert.deepEqual([r.status, r.reasons], ['partial', ['put_25_delta_not_bracketed']]);
+  r = await run({ edit: q => ({ ...q, bidAt: '' }) }); assert.deepEqual([r.status, r.reasons, r.atm_iv], ['unavailable', ['no_two_sided_quotes'], null]);
+  r = await run({ edit: q => q.type === 'call' && Math.abs(q.strike - SPOT) < 50 ? null : q }); assert.deepEqual([r.status, r.reasons], ['unavailable', ['too_few_paired_quotes_near_spot']]);
+  assert.deepEqual(ts.measure(csv(`${HEAD.replace(',BidReceivedAt,AskReceivedAt', '')}\n2026-11-20,2026-11-27,600,call,QQQ261127C00600000,1,2,0.2,600\n`), '2026-11-27', 'k').reasons, ['quote_times_not_recorded']);
+});
+
+test('daily history uses the last capture of each day for one expiration', async () => {
+  const e = '2027-01-06', files = store([e]), days = ['20261222', '20261228', '20261229'];
+  files['manifest.json'] = JSON.stringify({ weekly_expirations: { [e]: [...days.flatMap(d => [name(e, d, '154502000000'), name(e, d, '093002000000')])] } });
+  for (const d of days) files[name(e, d, '154502000000')] = chain(e, { capture: Date.parse(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}T20:45:02Z`) });
+  const { consumer, calls } = setup(files, Date.parse('2026-12-29T21:30:00Z'));
+  let out = await consumer.call('qqq_term_structure', { expiration: e, history_days: 8 });
+  assert.deepEqual(out.rows.map(r => [r.trade_date, r.status]), [['2026-12-22', 'ok'], ['2026-12-28', 'ok'], ['2026-12-29', 'ok']]); assert.ok(calls.every(k => !k.includes('_093002'))); assert.equal(out.freshness.status, 'idle');
+  out = await consumer.call('qqq_term_structure', { expiration: e, history_days: 1 }); assert.deepEqual(out.rows.map(r => r.trade_date), ['2026-12-29']);
+  out = await consumer.call('qqq_term_structure', { expiration: '2027-06-18' }); assert.equal(out.status, 'empty'); assert.equal(out.coverage.requested_expiration, 'not_published');
+});
+
+test('requests stay inside the limit and bad input or files fail closed', async () => {
+  const many = Array.from({ length: 14 }, (_, i) => new Date(Date.parse('2026-12-30') + i * 86400000).toISOString().slice(0, 10)), wide = setup(store(many));
+  const out = await wide.consumer.call('qqq_term_structure'); assert.equal(out.rows.length, 8); assert.ok(wide.calls.length <= LIMITS.requests);
+  for (const bad of [{ history_days: 3 }, { expiration: '2027-01-06', history_days: 9 }, { expiration: '2027-02-30' }, { underlying: 'SPY' }]) assert.equal((await setup().consumer.call('qqq_term_structure', bad)).errors[0].code, 'invalid_filter');
+  assert.equal((await setup({}).consumer.call('qqq_term_structure')).status, 'missing');
+  for (const weekly of [null, { '2026-12-30': ['raw/weekly/20261230/other.csv'] }, { '2026-12-30': [name('2026-12-31')] }]) {
+    const failed = await setup({ 'manifest.json': JSON.stringify({ weekly_expirations: weekly }) }).consumer.call('qqq_term_structure'); assert.equal(failed.status, 'failed'); assert.equal(failed.errors[0].code, 'incompatible_schema');
+  }
+  const swapped = store(['2026-12-30']); swapped[name('2026-12-30')] = chain('2026-12-31'); assert.equal((await setup(swapped).consumer.call('qqq_term_structure')).errors[0].code, 'incompatible_schema');
+});
+
+test('only QQQ chain files and the manifest are readable, and the tool is read-only', () => {
+  permitted('manifest.json'); permitted(name('2026-12-30'));
+  for (const key of ['manifests/weekly/SPY.json', 'raw/weekly-spy/20261230/spy_chain_20261229_114501633561.csv', 'raw/weekly/20261230/../x.csv', 'raw/qqq_chain_20261229.csv']) assert.throws(() => permitted(key));
+  const tool = tools.find(t => t.name === 'qqq_term_structure'); assert.equal(tool.annotations.readOnlyHint, true); assert.equal(tool.inputSchema.additionalProperties, false);
+});
