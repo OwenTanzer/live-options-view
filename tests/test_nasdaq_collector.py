@@ -887,3 +887,57 @@ def test_regular_fallback_full_universe_and_mixed(monkeypatch):
     assert [r["price"] for r in snap["stocks"]] == [100, 123.5]
     assert len({r["percent_change_basis"] for r in snap["stocks"]}) == 1
     assert snap["price_coverage"]["nasdaq"] == 1
+
+
+def test_offline_three_source_preview_isolated_from_public_snapshot():
+    from copy import deepcopy
+    import pytest
+    from market_data.nasdaq_collector import collector as c
+    from market_data.nasdaq_collector.source_preview import preview
+
+    now = datetime.fromisoformat("2026-12-29T16:00:00+00:00")
+    receipt = (now - timedelta(seconds=1)).isoformat()
+    updated = now - timedelta(seconds=3)
+    symbols = [s for s, _ in c.SYMBOLS]
+    quotes = {s: c._regular_quote(s, _chart_meta(s, now), now, now) for s in symbols}
+    ndx = c._regular_quote("NDX", _chart_meta("^NDX", now), now, now)
+    baseline = c.build_snapshot(quotes, ndx, now=now)
+    original = deepcopy(baseline)
+    items = [{"symbol": s, "instrument-type": "Index" if s == "NDX" else "Equity",
+              "last": "999.125", "updated-at": updated.isoformat()}
+             for s in symbols + ["NDX"]]
+
+    def batches(rows):
+        return [(receipt, {"data": {"items": rows[i:i+40]}}) for i in range(0, len(rows), 40)]
+
+    assert {x.provider for x in preview(baseline, now)} == {"yahoo_finance"}
+    result = preview(baseline, now, synthetic_batches=batches(items))
+    assert [x.symbol for x in result] == symbols + ["NDX"]
+    assert len(result) == 102
+    for x in result:
+        assert x.provider == "tastytrade" and x.basis == "snapshot_last"
+        assert x.price == 999.125 and x.observed_at is None
+        assert x.provider_updated_at == updated and x.received_at.isoformat() == receipt
+    assert "999.125" not in repr(result)
+    with pytest.raises(TypeError):
+        json.dumps(result)
+    assert baseline == original
+
+    quotes[symbols[0]] = _quote(symbols[0], 100, 2, None, now)
+    quotes[symbols[3]] = None
+    mixed = c.build_snapshot(quotes, ndx, now=now)
+    result = preview(mixed, now, synthetic_batches=batches(items[:2]))
+    assert [x.provider for x in result[:4]] == [
+        "nasdaq", "tastytrade", "yahoo_finance", "unavailable"]
+    assert result[0].price == 100 and result[-1].provider == "yahoo_finance"
+
+    for bad in [{"last": v} for v in (True, None, 0, "NaN", "inf", -1)] + [
+        {"symbol": "OTHER"}, {"instrument-type": "Equity"}, {"is-trading-halted": True},
+        {"updated-at": now.isoformat()}, {"updated-at": "2026-12-29T15:59:59"},
+        {"updated-at": (now - timedelta(seconds=61)).isoformat()},
+    ]:
+        batch = batches([{**items[-1], **bad}])
+        assert preview(mixed, now, synthetic_batches=batch)[-1].provider == "yahoo_finance"
+    for batch in (batches(items[-1:]*2), [(receipt, {})], [(receipt, {"data": None})]):
+        assert preview(mixed, now, synthetic_batches=batch)[-1].provider == "yahoo_finance"
+    assert preview(baseline, now + timedelta(hours=1), synthetic_batches=batches(items))[-1].price is None
