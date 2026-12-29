@@ -209,6 +209,8 @@ Two optional row blocks (#495) come from those same requests:
   those `minutes` has a bar with a volume, on both sides, and at least three
   earlier sessions qualify. Yahoo leaves blank any minute without a price, so
   thinly traded names are often null; a blank is never counted as zero.
+  A reported zero is kept. If every earlier session reports zero, only `ratio`
+  is null.
 
 Both are null when their history is missing; they are never shortened to fit.
 Prices are split-adjusted and not dividend-adjusted.

@@ -449,6 +449,37 @@ def test_volume_pace_needs_every_minute_on_both_sides():
         assert candles_mod.volume_pace(broken) is None
 
 
+def test_volume_pace_keeps_reported_zeros_and_drops_only_missing_minutes():
+    def at_0931(*first_minute):
+        # One complete minute (09:30) and the open 09:31 bar per session.
+        bars = _pace_bars([2] * len(first_minute), [100] * len(first_minute))
+        for session, volume in enumerate(first_minute):
+            bars[2 * session]["volume"] = volume
+        return bars
+
+    # CM-32's review cases: a complete session that reports zero is a peer.
+    pace = candles_mod.volume_pace(at_0931(0, 100, 100, 100, 100))
+    assert (len(pace["typical_sessions"]), pace["typical_volume"]) == (4, 75)
+    assert pace["ratio"] == pytest.approx(4 / 3)
+    pace = candles_mod.volume_pace(at_0931(0, 100, 100, 100))
+    assert (len(pace["typical_sessions"]), pace["ratio"]) == (3, pytest.approx(1.5))
+
+    # Every earlier session at zero: the volumes are known, the ratio is not.
+    pace = candles_mod.volume_pace(at_0931(0, 0, 0, 0, 100))
+    assert (pace["volume"], pace["typical_volume"], pace["ratio"]) == (100, 0, None)
+    assert len(pace["typical_sessions"]) == 4
+    assert candles_mod.volume_pace(at_0931(100, 100, 100, 100, 0))["ratio"] == 0
+    json.dumps(pace, allow_nan=False)
+
+    # Missing is not zero: a blank volume or an absent bar still removes the session.
+    pace = candles_mod.volume_pace(at_0931(None, 100, 100, 100, 100))
+    assert (len(pace["typical_sessions"]), pace["ratio"]) == (3, 1.0)
+    assert candles_mod.volume_pace(at_0931(None, 0, 100, 100)) is None
+    absent = at_0931(100, 0, 100, 100)
+    del absent[0]
+    assert candles_mod.volume_pace(absent) is None
+
+
 def test_snapshot_rows_carry_reference_fields_and_null_when_unavailable():
     quotes = _quotes()
     quotes["MSFT"] = None

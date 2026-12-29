@@ -268,8 +268,10 @@ def volume_pace(bars):
     side counts only when every minute from the open to that time has a bar
     with a volume. Yahoo leaves a minute without a price blank; whether that
     means no trades or no data is not stated, so it is never read as zero.
-    An early close drops out in the afternoon for the same reason. None with
-    fewer than three complete earlier sessions.
+    An early close drops out in the afternoon for the same reason. A reported
+    zero is an observation and stays in the average. None with fewer than
+    three complete earlier sessions; ``ratio`` alone is None when all of them
+    report zero, because nothing can be divided by it.
     """
     sessions = {}
     for bar in bars:
@@ -290,11 +292,12 @@ def volume_pace(bars):
         return sum(volumes) if complete else None
 
     volume = through(latest)
-    earlier = {day: total for day in sorted(sessions) if day != latest and (total := through(day))}
+    earlier = {day: total for day in sorted(sessions)
+               if day != latest and (total := through(day)) is not None}
     if volume is None or len(earlier) < PACE_MIN_SESSIONS:
         return None
     typical = sum(earlier.values()) / len(earlier)
     return {"basis": "Yahoo regular-session minute bars, same minutes of each day",
             "session": latest.isoformat(), "through": cutoff.isoformat(), "minutes": len(elapsed),
-            "volume": volume, "typical_volume": typical, "ratio": volume / typical,
+            "volume": volume, "typical_volume": typical, "ratio": volume / typical if typical else None,
             "typical_sessions": [day.isoformat() for day in earlier]}
