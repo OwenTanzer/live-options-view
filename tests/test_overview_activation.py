@@ -88,6 +88,7 @@ class Activation(unittest.TestCase):
         from unittest.mock import Mock
         day = {'date': '2026-12-28', 'yields': {'2Y': 4.85}}
         state, s3 = {'latest': None, 'published': None}, Mock()
+        s3.get_object.side_effect = self._missing()
         with patch.object(sources, '_CURVE', state):
             self.assertFalse(sources.publish_treasury_curve(s3))
             state['latest'] = {'days': [day], 'acquired_at': 'a'}
@@ -102,6 +103,119 @@ class Activation(unittest.TestCase):
             self.assertTrue(sources.publish_treasury_curve(s3))
         self.assertEqual(s3.put_object.call_args.kwargs['Key'], 'intraday/treasury_curve.json')
         self.assertEqual(s3.put_object.call_count, 3)
+        self.assertEqual(s3.get_object.call_count, 1, 'storage is read once per process')
+
+    @staticmethod
+    def _missing(code='NoSuchKey'):
+        error = RuntimeError(code)
+        error.response = {'Error': {'Code': code}}
+        return error
+
+    class _Store:
+        """One in-memory object with the two calls the publisher makes."""
+        def __init__(self, body=None, error=None):
+            self.body, self.error, self.reads, self.writes = body, error, 0, 0
+
+        def get_object(self, Bucket, Key):
+            from io import BytesIO
+            self.reads += 1
+            if self.error or self.body is None:
+                raise self.error or Activation._missing()
+            return {'Body': BytesIO(self.body)}
+
+        def put_object(self, Bucket, Key, Body, **_):
+            self.writes += 1
+            self.body = Body
+
+        def days(self):
+            import json
+            return json.loads(self.body)['days']
+
+    def _refresh(self, state, documents, now):
+        """One daily download at ``now``; returns the years requested."""
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+        requested = []
+        def get(url, params, timeout):
+            requested.append(params['field_tdr_date_value'])
+            response = unittest.mock.Mock()
+            response.content = documents[params['field_tdr_date_value']]
+            return response
+        with patch.object(sources, '_CURVE', state), patch.object(sources, 'datetime', Clock), patch.object(sources.requests, 'get', get):
+            sources.fetch_treasury()
+        return requested
+
+    def test_february_rollover_and_restart_keep_forty_days_without_extra_requests(self):
+        # CM-32's review case: the same latest observation on Jan 31 and Feb 1 shrank 40 days to 21.
+        from datetime import timedelta
+        def weekdays(first, last):
+            day, out = datetime.fromisoformat(first), []
+            while day <= datetime.fromisoformat(last):
+                if day.weekday() < 5:
+                    out.append((day.date().isoformat(), {'BC_2YEAR': '4.5', 'BC_10YEAR': '5.0'}))
+                day += timedelta(days=1)
+            return out
+        january = weekdays('2027-01-01', '2027-01-29')
+        documents = {'2026': self._xml(*weekdays('2026-10-01', '2026-12-31')), '2027': self._xml(*january)}
+        state, store = {'latest': None, 'published': None}, self._Store()
+        def publish(s):
+            with patch.object(sources, '_CURVE', s):
+                return sources.publish_treasury_curve(store)
+        self.assertEqual(self._refresh(state, documents, datetime(2027, 1, 31, 17, tzinfo=timezone.utc)), ['2027', '2026'])
+        self.assertTrue(publish(state))
+        before = store.days()
+        self.assertEqual((len(before), before[-1]['date']), (40, '2027-01-29'))
+
+        first_of_february = datetime(2027, 2, 1, 17, tzinfo=timezone.utc)
+        restarted = {'latest': None, 'published': None}
+        for running in (state, restarted):
+            self.assertEqual(self._refresh(running, documents, first_of_february), ['2027'], 'no extra provider request')
+            self.assertEqual(len(running['latest']['days']), 21)
+            self.assertFalse(publish(running), 'the same latest observation changes nothing')
+            self.assertEqual(store.days(), before)
+        self.assertEqual((store.writes, store.reads), (1, 2))
+
+        # The next observation moves the window by one day, and a correction replaces its own date only.
+        documents['2027'] = self._xml(*january[:-1], ('2027-01-29', {'BC_2YEAR': '4.6'}), ('2027-02-01', {'BC_2YEAR': '4.7'}))
+        self._refresh(restarted, documents, datetime(2027, 2, 2, 1, tzinfo=timezone.utc))
+        self.assertTrue(publish(restarted))
+        after = store.days()
+        self.assertEqual([d['date'] for d in after], [d['date'] for d in before][1:] + ['2027-02-01'])
+        self.assertEqual(after[-2], {'date': '2027-01-29', 'yields': {'2Y': 4.6}})
+        # A response that lags what is stored does not take days away.
+        documents['2027'] = self._xml(*january[:10])
+        self._refresh(restarted, documents, datetime(2027, 2, 2, 2, tzinfo=timezone.utc))
+        self.assertFalse(publish(restarted))
+        self.assertEqual(store.days(), after)
+
+    def test_an_unreadable_store_is_never_overwritten_but_a_broken_file_is(self):
+        import json
+        curve = sources.treasury_curve([self._xml(('2027-02-01', {'BC_2YEAR': '4.7'}))], '2027-02-02T01:00:00+00:00')
+        good = {**curve, 'days': [{'date': '2027-01-29', 'yields': {'2Y': 4.5}}]}
+        store = self._Store(json.dumps(good).encode(), error=self._missing('InternalError'))
+        state = {'latest': curve, 'published': None}
+        with patch.object(sources, '_CURVE', state):
+            with self.assertRaises(RuntimeError):
+                sources.publish_treasury_curve(store)
+            self.assertEqual((store.writes, state['published']), (0, None))
+            store.error = None
+            self.assertTrue(sources.publish_treasury_curve(store))
+            self.assertEqual([d['date'] for d in store.days()], ['2027-01-29', '2027-02-01'])
+        for body in (b'{', b'null', json.dumps({**good, 'source_series': 'other'}).encode(),
+                     json.dumps({**good, 'days': [{'date': '2027-01-29', 'yields': {'2Y': '4.5'}}]}).encode()):
+            store = self._Store(body)
+            with patch.object(sources, '_CURVE', {'latest': curve, 'published': None}):
+                self.assertTrue(sources.publish_treasury_curve(store), body)
+            self.assertEqual([d['date'] for d in store.days()], ['2027-02-01'])
+
+    def test_a_date_after_the_acquisition_day_is_not_an_observation(self):
+        xml = self._xml(('2027-02-01', {'BC_2YEAR': '4.7'}), ('2027-02-02', {'BC_2YEAR': '4.8'}))
+        # 01:00 UTC on Feb 2 is still Feb 1 in New York.
+        self.assertEqual([d['date'] for d in sources.treasury_curve([xml], '2027-02-02T01:00:00+00:00')['days']], ['2027-02-01'])
+        with self.assertRaises(ValueError):
+            sources.treasury_curve([xml], '2027-01-31T12:00:00+00:00')
 
     def test_late_success_is_consumed_without_second_fetch(self):
         release = threading.Event()

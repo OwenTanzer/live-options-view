@@ -4,6 +4,7 @@ import math
 import threading
 from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -34,6 +35,7 @@ TREASURY_TENORS = {
     'BC_10YEAR': '10Y', 'BC_20YEAR': '20Y', 'BC_30YEAR': '30Y',
 }
 _CURVE_LOCK = threading.Lock()
+# published: the days in storage, or None until they have been read once.
 _CURVE = {'latest': None, 'published': None}
 
 
@@ -189,7 +191,10 @@ def treasury_curve(documents, now=None):
     """Official daily par yields, percent, newest last. Dated, never a live quote.
 
     A tenor the Treasury did not publish for a date is absent from that date.
+    A date after the acquisition day cannot be an observation and is dropped.
     """
+    acquired_at = now or datetime.now(timezone.utc).isoformat()
+    today = datetime.fromisoformat(acquired_at).astimezone(ZoneInfo('America/New_York')).date().isoformat()
     days = {}
     for xml in documents:
         for node in ElementTree.fromstring(xml).iter():
@@ -208,28 +213,76 @@ def treasury_curve(documents, now=None):
                     continue
                 if math.isfinite(value):
                     yields[tenor] = value
-            if yields:
+            if yields and date <= today:
                 days[date] = yields
     if not days:
         raise ValueError('no dated Treasury curve')
     return {'schema_version': 1, 'dataset': 'treasury_par_curve', 'source': 'treasury',
             'source_series': 'daily_treasury_yield_curve', 'unit': 'percent',
             'observation_granularity': 'day', 'observation_timezone': 'America/New_York',
-            'acquired_at': now or datetime.now(timezone.utc).isoformat(),
+            'acquired_at': acquired_at,
             'days': [{'date': d, 'yields': days[d]} for d in sorted(days)[-TREASURY_CURVE_DAYS:]]}
+
+
+def _stored_curve_days(s3):
+    """Days already published, read once per process so a restart keeps them.
+
+    An absent file is an empty history. Any other read failure raises: writing
+    without knowing what is stored could drop days the Treasury download for
+    the current year no longer contains.
+    """
+    try:
+        body = s3.get_object(Bucket=R2_BUCKET, Key=TREASURY_CURVE_KEY)['Body'].read()
+    except Exception as error:
+        code = str((getattr(error, 'response', None) or {}).get('Error', {}).get('Code'))
+        if code in ('404', 'NoSuchKey', 'NotFound'):
+            return []
+        raise
+    try:
+        stored = json.loads(body)
+        if (stored['schema_version'], stored['dataset'], stored['source_series'], stored['unit']) != (
+                1, 'treasury_par_curve', 'daily_treasury_yield_curve', 'percent'):
+            raise ValueError('unsupported contract')
+        days = {}
+        for day in stored['days']:
+            date = datetime.strptime(day['date'], '%Y-%m-%d').date().isoformat()
+            if not day['yields'] or any(tenor not in TREASURY_TENORS.values() or type(value) not in (int, float)
+                                        or not math.isfinite(value) for tenor, value in day['yields'].items()):
+                raise ValueError('unsupported day')
+            days[date] = dict(day['yields'])
+        return [{'date': d, 'yields': days[d]} for d in sorted(days)]
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        log.warning(f'Stored Treasury curve unusable, starting over: {type(error).__name__}')
+        return []
+
+
+def _with_stored_days(stored, downloaded):
+    """Newest TREASURY_CURVE_DAYS of both. The download decides every date it
+    spans; stored days outside that span are kept, so neither the February
+    rollover nor a lagging response can shorten the history."""
+    first, last = downloaded[0]['date'], downloaded[-1]['date']
+    kept = [day for day in stored if not first <= day['date'] <= last]
+    return sorted(kept + downloaded, key=lambda day: day['date'])[-TREASURY_CURVE_DAYS:]
 
 
 def publish_treasury_curve(s3):
     """Write the curve when its dated content changed. Returns True on a write."""
     with _CURVE_LOCK:
-        curve = _CURVE['latest']
-        if curve is None or curve['days'] == _CURVE['published']:
-            return False
+        curve, stored = _CURVE['latest'], _CURVE['published']
+    if curve is None:
+        return False
+    if stored is None:
+        stored = _stored_curve_days(s3)
+        with _CURVE_LOCK:
+            _CURVE['published'] = stored
+    days = _with_stored_days(stored, curve['days'])
+    if days == stored:
+        return False
     s3.put_object(Bucket=R2_BUCKET, Key=TREASURY_CURVE_KEY,
-                  Body=json.dumps(curve, allow_nan=False).encode(),
+                  Body=json.dumps({**curve, 'days': days}, allow_nan=False).encode(),
                   ContentType='application/json', CacheControl='no-cache, max-age=0')
     with _CURVE_LOCK:
-        _CURVE['published'] = curve['days']
+        _CURVE['published'] = days
     return True
 
 
