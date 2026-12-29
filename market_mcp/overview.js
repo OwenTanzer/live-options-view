@@ -422,4 +422,4 @@ function gaps(known) {
   return [...known.filter(r => r.price == null).map(r => ({label:r.label,id:r.id,name:r.name,asset_class:r.asset_class,reason:r.coverage.reason})),
     ...GAPS.filter(g => !ids.has(g.id) && g.id !== 'universe.curated_stocks')];
 }
-module.exports = { KEY, STALE_SECONDS, MAX_LABELS, ASSET_CLASSES, SORTS, LABEL, SELECTOR, INSTRUMENTS, GAPS, universe, gaps, validate, rows, units, warnings };
+module.exports = { eastern, equitySession, tradingDayList, KEY, STALE_SECONDS, MAX_LABELS, ASSET_CLASSES, SORTS, LABEL, SELECTOR, INSTRUMENTS, GAPS, universe, gaps, validate, rows, units, warnings };
