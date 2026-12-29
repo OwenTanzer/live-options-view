@@ -508,7 +508,7 @@ def push_prices(s3, feed: DXLinkFeed, counters: Counters,
     state, fh = feed.get_state(), feed.get_health()
     ts_utc = now_utc or datetime.now(timezone.utc)
     last_event = fh["last_feed_event_time"]
-    feed_stale = last_event is None or (ts_utc - last_event).total_seconds() > STALE_FEED_SECS
+    transport_stale = last_event is None or not 0 <= (ts_utc - last_event).total_seconds() <= STALE_FEED_SECS
     sessions = (lane_context or {}).get("sessions") or {}
     session_starts = (lane_context or {}).get("session_starts") or {}
     prices = {}
@@ -555,6 +555,13 @@ def push_prices(s3, feed: DXLinkFeed, counters: Counters,
         if row["price"] is not None and label != "SPY":
             # SPY is not a legacy macro CSV column or last-known tile.
             _last_prices[label] = copy.deepcopy(row)
+    # A heartbeat, carried value or daily fallback cannot certify live prices.
+    latest = max((
+        stamp for row in prices.values()
+        if row.get("source") == "dxlink" and row.get("price") is not None and not row.get("stale")
+        and (stamp := _parse_instant(row.get("observed_at"))) is not None and stamp <= ts_utc
+    ), default=None)
+    feed_stale = transport_stale or latest is None or (ts_utc - latest).total_seconds() > STALE_FEED_SECS
     if lane_context is not None:
         _attach_lane_observations(prices, lane_context, rolling_store, ts_utc)
     if quote_registry is not None:
@@ -574,6 +581,8 @@ def push_prices(s3, feed: DXLinkFeed, counters: Counters,
     try:
         s3.put_object(Bucket=R2_BUCKET, Key="intraday/prices.json", Body=payload.encode(),
                       ContentType="application/json", CacheControl="no-cache, max-age=0")
+        if lane_context is not None and "publication" in lane_context:
+            lane_context["publication"].update(observed_at=latest, feed_stale=feed_stale)
         counters.inc_prices(ts_utc.isoformat())
     except Exception:
         counters.inc_failure()
