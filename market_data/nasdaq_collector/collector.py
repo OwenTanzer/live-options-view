@@ -411,6 +411,7 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
                 "market_cap": None, "rank": None,
                 "day_high": None, "day_low": None, "volume": None,
                 "change_1h_pct": None, "change_7d_pct": None,
+                "daily_reference": None, "volume_pace": None,
                 "news": news_by_symbol.get(symbol) or [],
                 "status": "source_unavailable",
                 "price_basis": PRICE_BASIS,
@@ -439,6 +440,8 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
             "volume": quote.get("volume"),
             "change_1h_pct": candles_mod.change_1h_pct(bars_1m, now) if bars_1m else None,
             "change_7d_pct": candles_mod.change_7d_pct(daily) if daily else None,
+            "daily_reference": candles_mod.daily_reference(daily, candle_data.get("daily_meta")),
+            "volume_pace": candles_mod.volume_pace(bars_1m),
             "news": news_by_symbol.get(symbol) or [],
             "status": "available",
             **_price_identity(quote),
@@ -761,10 +764,11 @@ def _safe_candles(session, symbol):
         bars = candles_mod.fetch_1m_bars(symbol, session)
         received = datetime.now(UTC)
         try:
-            daily = candles_mod.fetch_daily_bars(symbol, session)["bars"]
+            chart = candles_mod.fetch_daily_bars(symbol, session)
+            daily, daily_meta = chart["bars"], chart["meta"]
         except Exception:  # a failed daily request cannot invalidate the minute receipt
-            daily = []
-        return {"bars_1m": bars["bars"], "daily": daily,
+            daily, daily_meta = [], {}
+        return {"bars_1m": bars["bars"], "daily": daily, "daily_meta": daily_meta,
                 "meta": bars.get("meta"), "received": received}
     except Exception:  # noqa: BLE001 - per-symbol failure is recorded by caller
         return None

@@ -340,6 +340,99 @@ def test_change_1h_and_7d():
     assert candles_mod.change_7d_pct([{"close": 100.0}]) is None
 
 
+def _sessions(count, last=datetime(2026, 12, 29, tzinfo=UTC)):
+    """The ``count`` weekdays ending at ``last``, oldest first."""
+    days, day = [], last
+    while len(days) < count:
+        if day.weekday() < 5:
+            days.insert(0, day.date())
+        day -= timedelta(days=1)
+    return days
+
+
+def _daily(count, volume=1000):
+    return [{"t": datetime(d.year, d.month, d.day, 14, 30, tzinfo=UTC), "close": 100.0 + i,
+             "high": 101.0 + i, "volume": volume} for i, d in enumerate(_sessions(count))]
+
+
+def test_daily_reference_is_dated_and_excludes_the_latest_session_from_the_average():
+    bars = _daily(30)
+    bars[-1]["volume"] = 7  # a part-day must not dilute the average
+    days = [d.isoformat() for d in _sessions(30)]
+    ref = candles_mod.daily_reference(bars, {"fiftyTwoWeekHigh": 200.0})
+    assert (ref["session"], ref["price"]) == ("2026-12-29", 129.0)
+    assert ref["change_5d_pct"] == pytest.approx((129 - 124) / 124 * 100)
+    assert ref["change_5d_pct"] == pytest.approx(candles_mod.change_7d_pct(bars))
+    assert ref["change_20d_pct"] == pytest.approx((129 - 109) / 109 * 100)
+    assert (ref["change_5d_from"], ref["change_20d_from"]) == (days[-6], days[-21])
+    assert ref["from_high_52w_pct"] == pytest.approx((129 - 200) / 200 * 100)
+    assert ref["average_volume_20d"] == 1000
+    assert (ref["average_volume_from"], ref["average_volume_to"]) == (days[-21], days[-2])
+
+
+def test_daily_reference_leaves_short_or_broken_history_null():
+    ref = candles_mod.daily_reference(_daily(12), {})
+    assert ref["change_5d_pct"] is not None
+    assert [ref[k] for k in ("change_20d_pct", "change_20d_from", "high_52w", "from_high_52w_pct",
+                             "average_volume_20d", "average_volume_from")] == [None] * 6
+    bars = _daily(30)
+    bars[-3]["volume"] = None
+    assert candles_mod.daily_reference(bars)["average_volume_20d"] is None
+    assert candles_mod.daily_reference([]) is None
+    assert candles_mod.daily_reference(_daily(1)) is None
+    # Yahoo can repeat the live day; it is one session, and the last bar wins.
+    bars = _daily(30)
+    repeated = candles_mod.daily_reference(bars + [{**bars[-1], "close": 150.0}])
+    assert repeated["price"] == 150.0
+    assert repeated["change_5d_from"] == _sessions(30)[-6].isoformat()
+
+
+def _pace_bars(minutes, volume):
+    et = candles_mod.ET
+    bars = []
+    for day, count, size in zip(_sessions(len(minutes)), minutes, volume):
+        start = datetime(day.year, day.month, day.day, 9, 30, tzinfo=et)
+        bars += [{"t": start + timedelta(minutes=i), "close": 1.0, "volume": size} for i in range(count)]
+    return bars
+
+
+def test_volume_pace_compares_the_same_minutes_and_drops_the_open_minute():
+    bars = _pace_bars([390, 390, 390, 390, 61], [10, 20, 30, 40, 50])
+    bars[-1]["volume"] = 999999  # the unfinished 10:30 minute
+    pace = candles_mod.volume_pace(bars)
+    assert pace["through"] == "2026-12-29T10:30:00-05:00"
+    assert (pace["volume"], pace["typical_volume"], pace["ratio"]) == (3000, 1500, 2.0)
+    assert pace["typical_sessions"] == [d.isoformat() for d in _sessions(5)[:-1]]
+
+
+def test_volume_pace_skips_early_closes_and_needs_three_sessions():
+    # 211 minutes is a 13:00 close: usable at 10:30, not at 15:00.
+    morning = candles_mod.volume_pace(_pace_bars([390, 390, 211, 390, 61], [10] * 5))
+    assert len(morning["typical_sessions"]) == 4
+    afternoon = candles_mod.volume_pace(_pace_bars([390, 390, 211, 390, 331], [10] * 5))
+    assert len(afternoon["typical_sessions"]) == 3
+    assert _sessions(5)[2].isoformat() not in afternoon["typical_sessions"]
+    assert candles_mod.volume_pace(_pace_bars([390, 211, 211, 390, 331], [10] * 5)) is None
+    assert candles_mod.volume_pace([]) is None
+    missing = _pace_bars([390, 390, 390, 390, 61], [10] * 5)
+    missing[-5]["volume"] = None
+    assert candles_mod.volume_pace(missing) is None
+
+
+def test_snapshot_rows_carry_reference_fields_and_null_when_unavailable():
+    quotes = _quotes()
+    quotes["MSFT"] = None
+    data = {"bars_1m": _pace_bars([390, 390, 390, 390, 61], [10] * 5), "daily": _daily(30),
+            "daily_meta": {"fiftyTwoWeekHigh": 200.0}}
+    snap = build_snapshot(quotes, _index(), {}, {"AAPL": data, "MSFT": data}, now=NOW)
+    rows = {r["symbol"]: r for r in snap["stocks"]}
+    assert rows["AAPL"]["daily_reference"]["high_52w"] == 200.0
+    assert rows["AAPL"]["volume_pace"]["ratio"] == 1.0
+    for symbol in ("MSFT", "NVDA"):
+        assert rows[symbol]["daily_reference"] is None and rows[symbol]["volume_pace"] is None
+    json.dumps(snap, allow_nan=False)
+
+
 # ------------------------------------------------------------------- news
 
 RSS = """<?xml version="1.0" encoding="UTF-8"?>
