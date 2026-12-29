@@ -600,10 +600,15 @@ def push_prices(s3, feed: DXLinkFeed, counters: Counters,
         if lane_context is not None and "publication" in lane_context:
             lane_context["publication"].update(observed_at=latest, feed_stale=feed_stale)
         counters.inc_prices(ts_utc.isoformat())
-        return len(prices)
     except Exception:
         counters.inc_failure()
         raise
+    try:
+        from .overview_sources import publish_treasury_curve
+        publish_treasury_curve(s3)
+    except Exception as error:  # optional daily file; retried on the next cycle
+        log.warning(f"Treasury curve upload failed: {type(error).__name__}")
+    return len(prices)
 
 
 def prices_loop(s3, feed: DXLinkFeed, counters: Counters,
