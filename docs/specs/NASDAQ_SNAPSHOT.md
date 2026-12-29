@@ -194,7 +194,26 @@ for 1d, weekly bars `range=5y` for 1w), aggregates the non-standard
 intervals client-side with the same session-day bucketing, and caches
 per symbol+interval. A failed fetch is an explicit "Candles unavailable"
 state in the panel, never a substituted chart. The collector keeps
-fetching 1m/daily bars only to compute `change_1h_pct` / `change_7d_pct`.
+fetching 1m/daily bars only to compute the row fields described here.
+
+Two optional row blocks (#495) come from those same requests:
+
+- `daily_reference`: 5- and 20-session change with the date each is measured
+  from, Yahoo's 52-week intraday high and the distance from it, and the
+  average volume of the 20 sessions before the latest one. `price` is the
+  latest daily bar and still moves during the session.
+- `volume_pace`: volume so far in the latest session against the average of
+  the same minutes in up to four earlier sessions, listed in
+  `typical_sessions`. Four sessions is a short baseline, and a holiday-week
+  session in it lowers "typical". A session is used only when every one of
+  those `minutes` has a bar with a volume, on both sides, and at least three
+  earlier sessions qualify. Yahoo leaves blank any minute without a price, so
+  thinly traded names are often null; a blank is never counted as zero.
+  A reported zero is kept. If every earlier session reports zero, only `ratio`
+  is null.
+
+Both are null when their history is missing; they are never shortened to fit.
+Prices are split-adjusted and not dividend-adjusted.
 
 ## Panel views
 

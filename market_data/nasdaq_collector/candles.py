@@ -160,8 +160,8 @@ def fetch_1m_bars(symbol, session, range_="5d"):
     return parsed
 
 
-def fetch_daily_bars(symbol, session, range_="10d"):
-    """Fetch daily bars for ``symbol`` (used for the 7-day change)."""
+def fetch_daily_bars(symbol, session, range_="3mo"):
+    """Fetch daily bars for ``symbol`` (7-day change and ``daily_reference``)."""
     url = YAHOO_CHART_URL.format(symbol=symbol)
     resp = session.get(url, params={"interval": "1d", "range": range_}, headers=YAHOO_HEADERS, timeout=20)
     resp.raise_for_status()
@@ -214,3 +214,90 @@ def change_7d_pct(daily_bars):
     if not reference:
         return None
     return (closes[-1] - reference) / reference * 100.0
+
+
+REFERENCE_BASIS = "Yahoo daily bars: split-adjusted, not dividend-adjusted"
+AVERAGE_VOLUME_SESSIONS = 20
+PACE_MIN_SESSIONS = 3
+
+
+def _positive(value):
+    return value if type(value) in (int, float) and 0 < value < float("inf") else None
+
+
+def daily_reference(daily_bars, meta=None):
+    """Dated multi-day context for one stock, or None without two sessions.
+
+    Changes compare the latest daily bar (still moving during the session)
+    with the close 5 or 20 sessions before it, and name that date. The volume
+    average covers the 20 sessions before the latest one, so a part-day never
+    enters it. Anything without enough history is None, never shortened.
+    """
+    by_day = {}
+    for bar in daily_bars:
+        if _positive(bar.get("close")):
+            by_day[_bar_time(bar).date()] = bar
+    days = sorted(by_day)
+    if len(days) < 2:
+        return None
+    last = by_day[days[-1]]["close"]
+    out = {"basis": REFERENCE_BASIS, "session": days[-1].isoformat(), "price": last}
+    for back in (5, 20):
+        prior = days[-1 - back] if len(days) > back else None
+        out[f"change_{back}d_pct"] = (
+            (last - by_day[prior]["close"]) / by_day[prior]["close"] * 100.0 if prior else None)
+        out[f"change_{back}d_from"] = prior.isoformat() if prior else None
+    # Yahoo's own 52-week intraday high, so a year of bars is not downloaded.
+    high = _positive((meta or {}).get("fiftyTwoWeekHigh"))
+    out["high_52w"] = high
+    out["from_high_52w_pct"] = (last - high) / high * 100.0 if high else None
+    window = days[-1 - AVERAGE_VOLUME_SESSIONS:-1]
+    volumes = [by_day[day].get("volume") for day in window]
+    complete = len(window) == AVERAGE_VOLUME_SESSIONS and all(_positive(v) for v in volumes)
+    out["average_volume_20d"] = sum(volumes) / len(volumes) if complete else None
+    out["average_volume_from"] = window[0].isoformat() if complete else None
+    out["average_volume_to"] = window[-1].isoformat() if complete else None
+    return out
+
+
+def volume_pace(bars):
+    """Volume so far in the latest session against the same minutes of the
+    earlier sessions in ``bars`` (up to four in the 5-day minute chart).
+
+    The latest, possibly unfinished, minute is left out of both sides. Either
+    side counts only when every minute from the open to that time has a bar
+    with a volume. Yahoo leaves a minute without a price blank; whether that
+    means no trades or no data is not stated, so it is never read as zero.
+    An early close drops out in the afternoon for the same reason. A reported
+    zero is an observation and stays in the average. None with fewer than
+    three complete earlier sessions; ``ratio`` alone is None when all of them
+    report zero, because nothing can be divided by it.
+    """
+    sessions = {}
+    for bar in bars:
+        start = _bar_time(bar)
+        if SESSION_OPEN <= start.time() < SESSION_CLOSE:
+            # Keyed by minute, so a repeated live bar is not counted twice.
+            sessions.setdefault(start.date(), {})[(start.hour, start.minute)] = bar.get("volume")
+    if not sessions:
+        return None
+    latest = max(sessions)
+    cutoff = datetime.combine(latest, time(*max(sessions[latest])), ET)
+    opened = datetime.combine(latest, SESSION_OPEN, ET)
+    elapsed = [opened + timedelta(minutes=i) for i in range(int((cutoff - opened).total_seconds() // 60))]
+
+    def through(day):
+        volumes = [sessions[day].get((minute.hour, minute.minute)) for minute in elapsed]
+        complete = volumes and all(type(v) in (int, float) and 0 <= v < float("inf") for v in volumes)
+        return sum(volumes) if complete else None
+
+    volume = through(latest)
+    earlier = {day: total for day in sorted(sessions)
+               if day != latest and (total := through(day)) is not None}
+    if volume is None or len(earlier) < PACE_MIN_SESSIONS:
+        return None
+    typical = sum(earlier.values()) / len(earlier)
+    return {"basis": "Yahoo regular-session minute bars, same minutes of each day",
+            "session": latest.isoformat(), "through": cutoff.isoformat(), "minutes": len(elapsed),
+            "volume": volume, "typical_volume": typical, "ratio": volume / typical if typical else None,
+            "typical_sessions": [day.isoformat() for day in earlier]}
