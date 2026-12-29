@@ -11,24 +11,29 @@ const MAX_DAYS = 40, DAY_MS = 86400000, FUTURE_TOLERANCE_MS = 30000;
 // #503). Nothing is called U.S. Treasury data unless all of it matches.
 const IDENTITY = Object.freeze({ schema_version: 1, dataset: 'treasury_par_curve', source: 'treasury', source_series: 'daily_treasury_yield_curve',
   unit: 'percent', observation_granularity: 'day', observation_timezone: 'America/New_York' });
-const INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
+const INSTANT = /^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/;
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const bp = (to, from) => Number.isFinite(to) && Number.isFinite(from) ? Number(((to - from) * 100).toFixed(2)) : null;
 const realDate = d => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d;
 
+// Date.parse turns Feb 30 into Mar 2, so the written date is checked first.
+const realInstant = v => typeof v === 'string' && realDate(INSTANT.exec(v)?.[1]) && Number.isFinite(Date.parse(v));
 const refuse = (ok, message) => { if (!ok) throw new DataError('incompatible_schema', message, KEY); };
 // dayOf turns an instant into its New York date, the zone the dates are in.
 function validate(p, now, dayOf) {
   refuse(object(p), 'Unsupported Treasury curve contract.');
   for (const [field, value] of Object.entries(IDENTITY)) refuse(p[field] === value, `Treasury curve ${field} is not the published ${JSON.stringify(value)}.`);
-  const ok = typeof p.acquired_at === 'string' && INSTANT.test(p.acquired_at) && Number.isFinite(Date.parse(p.acquired_at)) && Array.isArray(p.days) && p.days.length > 0 && p.days.length <= MAX_DAYS &&
+  const ok = realInstant(p.acquired_at) && Array.isArray(p.days) && p.days.length > 0 && p.days.length <= MAX_DAYS &&
     p.days.every((d, i) => object(d) && realDate(d.date) && (i === 0 || d.date > p.days[i - 1].date) && object(d.yields) &&
       Object.entries(d.yields).every(([tenor, value]) => TENORS.includes(tenor) && Number.isFinite(value)));
   refuse(ok, 'Unsupported Treasury curve contract.');
   const acquired = Date.parse(p.acquired_at);
   refuse(acquired <= now + FUTURE_TOLERANCE_MS, 'Treasury curve acquisition time is in the future.');
-  // Days are sorted, so the last one bounds them all, and acquisition is not after now.
-  refuse(p.days.at(-1).date <= dayOf(acquired), 'Treasury curve holds an observation dated after it was acquired.');
+  // Days are sorted, so the last one bounds them all. The clock tolerance is for
+  // the acquisition time only: near midnight it must not admit tomorrow's date.
+  const latest = p.days.at(-1).date;
+  refuse(latest <= dayOf(acquired), 'Treasury curve holds an observation dated after it was acquired.');
+  refuse(latest <= dayOf(now), 'Treasury curve holds an observation dated after today in New York.');
   return p;
 }
 function weekdaysAfter(date, today) {

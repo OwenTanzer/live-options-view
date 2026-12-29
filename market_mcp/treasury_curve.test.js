@@ -69,6 +69,19 @@ test('observation and acquisition dates must agree with each other and with now'
   for (const acquired_at of ['2026-12-29', '2026-12-29T16:00:00', 'Dec 29 2026 16:00 GMT', 1798560000000]) assert.match(await refused(curve({ acquired_at })), /contract/, String(acquired_at));
 });
 
+test('an impossible civil date and tomorrow in New York are refused inside the clock tolerance', async () => {
+  const single = (date, acquired_at) => curve({ acquired_at, days: [{ date, yields: flat(4) }] });
+  // CM-32's review cases. Date.parse reads February 30 as March 2.
+  assert.match(await refused(single('2026-03-02', '2026-02-30T16:00:00Z'), '2026-03-02T17:00:00Z'), /contract/);
+  for (const acquired_at of ['2026-02-29T16:00:00Z', '2026-13-01T16:00:00Z', '2026-03-00T16:00:00Z', '2026-03-01T24:00:00Z', '2026-03-01T16:60:00Z', '2026-03-01T16:00:00+15:00', '2026-03-01T16:00:00+00:60'])
+    assert.match(await refused(single('2026-02-27', acquired_at), '2026-03-02T17:00:00Z'), /contract/, acquired_at);
+  assert.equal((await call({}, single('2028-02-29', '2028-02-29T23:00:00Z'), '2028-03-01T17:00:00Z')).status, 'available', 'a real leap day');
+  // 04:59:55 UTC is still Dec 29 in New York; the acquisition ten seconds later is Dec 30 and within tolerance.
+  assert.match(await refused(single('2026-12-30', '2026-12-30T05:00:05Z'), '2026-12-30T04:59:55Z'), /after today in New York/);
+  assert.equal((await call({}, single('2026-12-29', '2026-12-30T05:00:05Z'), '2026-12-30T04:59:55Z')).status, 'available', 'the tolerance itself still holds');
+  assert.equal((await call({}, single('2026-12-30', '2026-12-30T05:00:05Z'), '2026-12-30T05:00:05Z')).status, 'available');
+});
+
 test('the collector and the reader agree on the published identity', t => {
   const producer = require('node:fs').readFileSync(require('node:path').join(__dirname, '../market_data/live_market/overview_sources.py'), 'utf8');
   // #503 adds the producer; until it is merged the file is missing and there is nothing to compare.
