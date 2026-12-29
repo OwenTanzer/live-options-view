@@ -21,8 +21,7 @@ Rules:
   passed stays in the file with its value intact, as historical
   evidence against which the prediction can be judged — it is
   never published as a revision-2 null row. Past predictions
-  are carried forward for 7 days, then pruned (a bound on file
-  size, not a retraction). A reader judges a passed prediction
+  stay intact pending verified durable archival. A reader judges a passed prediction
   by its ``eventAt`` / ``availableAt`` and its value's
   ``target_start`` / ``target_end``. A producer run that lands
   after its target hour has already passed publishes the
@@ -134,8 +133,7 @@ def build_symbol_from_bars(symbol, bars, generated_at, now_ms,
                      oc.instant_ms(previous["generated_at"]) > now_ms):
         raise ValueError(f"Prior prediction file for {symbol} is incompatible with this run")
     rows = {row["eventAt"]: row for row in (previous or {}).get("observations", [])
-            if row["revision"] == 1 and row["value"] is not None
-            and now_ms - pred_mod.target_end_ms(row["eventAt"]) <= RETENTION_MS}
+            if row["revision"] == 1 and row["value"] is not None}
     reason = None
     if bars:
         target = oc.bar_end_ms(bars[-1], "1h")

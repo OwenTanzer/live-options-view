@@ -61,12 +61,12 @@ are written locally and the sidecar says `not_published`.
 
 Use the same durable output directory for successive production runs. The CLI
 locks it while building and publishing, retains the original estimate and
-issuance time per target, and prunes target hours older than seven days. A
-temporary gap in hourly inputs preserves earlier estimates through this window.
+issuance time per target, and holds issued history until a durable archive
+can replay it. Files can grow by one observation per symbol per hour.
 Archive mode reads up to 169 completed hourly candles per coin through the
 private One Clock reader, after the archive receipt cutoff. Price-only samples
 cannot supply OHLC. A stale archive produces no new historical forecasts.
-Previously issued rows still follow the seven-day retention rule. New
+The seven-day limit on new estimates from old inputs remains. New
 archive-derived predictions record the input snapshot digest.
 
 ## One Clock
