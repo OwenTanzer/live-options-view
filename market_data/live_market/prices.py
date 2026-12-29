@@ -511,8 +511,9 @@ def push_prices(s3, feed: DXLinkFeed, counters: Counters,
                 quote_registry: Optional[LiveQuoteRegistry] = None, *,
                 lane_context: Optional[dict] = None,
                 rolling_store=None,
-                now_utc: Optional[datetime] = None):
-    state, fh = feed.get_state(), feed.get_health()
+                now_utc: Optional[datetime] = None,
+                feed_snapshot: Optional[tuple[dict, dict]] = None):
+    state, fh = feed_snapshot if feed_snapshot is not None else (feed.get_state(), feed.get_health())
     ts_utc = now_utc or datetime.now(timezone.utc)
     last_event = fh["last_feed_event_time"]
     transport_stale = last_event is None or not 0 <= (ts_utc - last_event).total_seconds() <= STALE_FEED_SECS
