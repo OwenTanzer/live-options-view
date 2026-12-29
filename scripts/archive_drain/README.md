@@ -45,7 +45,7 @@ store or credential option. Keep generated directories out of commits.
   wrong device or identity, excess size or schema drift. Only the exact synthetic
   payload passes. The profile bounds each object at 64 KiB. Read and compare
   bytes and SHA-256 independently of ETags. Recheck the seal, file identities,
-  writer and returned versions before advancing. The lock assumes cooperative
+  writer and current object identities before advancing. The lock assumes cooperative
   clients in a private workspace. It cannot fence real producers.
 * Retry one read timeout after 50 ms. A failed or ambiguous PUT stops the pass.
   Replay with the same NAME after investigating. A matching partial set resumes
@@ -80,7 +80,7 @@ store or credential option. Keep generated directories out of commits.
 ## Measured example and gates
 
 On Python 3.12 the inspect pass reported 2,479 local bytes and 2,692 planned
-private bytes. First copy used four creates, eight versioned reads and one
+private bytes. First copy used four creates, eight current-object reads and one
 projection row in about 0.24 s including interpreter startup (about 11 kB/s
 for this single tiny local fixture). Repeat took about 0.17 s with four reads,
 zero creates and zero row changes. These are fixture costs. Determine production
@@ -115,9 +115,16 @@ retention decision. Neither incident authorizes deleting evidence.
 1. **Reconcile under a separate operational approval.** Wait for the News
    recovery owner to report the writer quiescent and the fence disposition.
    Pin the deployed revision, timer state, recovery copies and old index.
-   Take a consistent meter snapshot. Inventory authorized private and public
-   scopes separately to the last page, including versions, incomplete uploads
-   and unresolved sends. Match exact keys, lengths and digests to receipts.
+   Take a consistent meter snapshot. For each authorized private and public
+   scope, paginate ListObjectsV2 through the final page for current keys.
+   Separately paginate ListMultipartUploads and ListParts for each incomplete
+   upload. Account for unresolved sends without double counting parts.
+   Match current keys, lengths and independent SHA-256 hashes to the pinned
+   manifest and its receipt. The [R2 compatibility table](https://developers.cloudflare.com/r2/api/s3/api/)
+   marks GetBucketVersioning unsupported. Here get_versioned reads current
+   bytes plus ETag. It cannot enumerate or restore earlier versions. Require
+   immutable keys or independently verified recovery copies. An ETag alone
+   does not prove content identity.
    Missing permission, drift or ambiguous writes remain held. Record a reviewed
    opening occupancy plus outstanding reservations, with the previous ledger
    preserved. Never zero historical request or attempt counters.
