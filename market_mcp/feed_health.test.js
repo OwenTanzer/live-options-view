@@ -19,7 +19,7 @@ const RUN = '00000000-0000-4000-8000-000000000001';
 // Every feed healthy at `now`, inside a regular session.
 function healthy(now, day = '2026-12-29') {
   const fresh = iso(now - 5000), files = {};
-  const chain = symbol => ({ ...(symbol === 'SPY' ? { symbol } : {}), timestamp: iso(now - 40000), date: day, rows: [{}, {}], snapshot_key: 'k' });
+  const chain = symbol => ({ ...(symbol === 'SPY' ? { symbol } : {}), timestamp: iso(now - 40000), date: day, rows: [{ Bid: 1, Ask: 1.1 }, { Bid: 0, Ask: 0.01 }], snapshot_key: 'k' });
   files['intraday/health.json'] = { trade_date: day, updated_at: fresh, collector: { past_stop: false, loop_alive: true },
     feed: { connected: true, authorized: true, channel_open: true, feed_stale: false, reconnect_count: 0, last_error: null },
     uploads: { failure_count: 0, last_snapshot_upload_time: fresh }, cadence: { missed_snapshot_count: 0 }, symbols: { no_data_symbols: ['OVX'] } };
@@ -99,6 +99,46 @@ test('producer faults degrade a current feed and stay named', async () => {
   assert.deepEqual([rows.qqq_order_flow.status, ...rows.qqq_order_flow.reasons], ['degraded', 'open_gap', 'session_history_incomplete']);
   assert.deepEqual([rows.price_lane.status, ...rows.price_lane.reasons], ['degraded', 'state_backing_off']);
   assert.equal(out.status, 'partial'); assert.deepEqual(out.attention, ['chain_collector', 'price_lane', 'qqq_order_flow']);
+});
+
+test('zero usable coverage is never ok, however recent the file', async () => {
+  // CM-32's review case: healthy session, Nasdaq coverage 0 of 101, empty QQQ chain.
+  const files = healthy(TUESDAY); files['nasdaq/latest.json'].coverage.available = 0; files['intraday/latest.json'].rows = [];
+  const { consumer, calls } = setup(TUESDAY, files), out = await consumer.call('feed_health'), rows = byId(out);
+  assert.deepEqual([rows.nasdaq_snapshot.status, ...rows.nasdaq_snapshot.reasons], ['degraded', 'no_usable_rows']);
+  assert.deepEqual([rows.qqq_chain.status, ...rows.qqq_chain.reasons], ['degraded', 'no_rows']);
+  assert.deepEqual(out.attention, ['qqq_chain', 'nasdaq_snapshot']); assert.equal(out.status, 'partial'); assert.ok(calls.length <= LIMITS.requests);
+  for (const [id, reason, change] of [
+    ['chain_collector', 'no_symbols_with_data', f => { f['intraday/health.json'].symbols.price_symbols_with_data = 0; }],
+    ['spy_chain', 'no_two_sided_quotes', f => { f['intraday/spy/latest.json'].rows = [{ Bid: null, Ask: 1 }, { Bid: 2, Ask: 1 }]; }],
+    ['price_lane', 'no_usable_rows', f => { f['intraday/price_lane_health.json'].published_rows = 0; }],
+    ['qqq_order_flow', 'no_contracts', f => { f['order-flow/qqq/v1/recent.json'].session.contracts = {}; }],
+    ['nasdaq_snapshot', 'coverage_not_reported', f => { delete f['nasdaq/latest.json'].coverage; }],
+    ['nasdaq_snapshot', 'some_rows_unavailable', f => { f['nasdaq/latest.json'].coverage.available = 100; }],
+    ['crypto_snapshot', 'no_usable_rows', f => { f['crypto/latest.json'].counts.available = 0; }],
+    ['news_views', 'no_pages', f => { f[NEWS_INDEX_KEY].views = []; }]]) {
+    const f = healthy(TUESDAY); change(f); const result = await setup(TUESDAY, f).consumer.call('feed_health'), r = byId(result)[id];
+    assert.deepEqual([r.status, ...r.reasons], ['degraded', reason], id); assert.deepEqual(result.attention, [id]);
+  }
+});
+
+test('an empty file is not idle after the close, and a late one stays late', async () => {
+  const evening = Date.parse('2026-12-29T23:00:00Z'), files = healthy(Date.parse('2026-12-29T20:59:50Z'));
+  files['intraday/latest.json'].rows = [];
+  assert.deepEqual((r => [r.status, ...r.reasons])(byId(await setup(evening, files).consumer.call('feed_health')).qqq_chain), ['degraded', 'market_closed', 'no_rows']);
+  const late = healthy(TUESDAY); Object.assign(late['intraday/latest.json'], { rows: [], timestamp: iso(TUESDAY - 300000) });
+  assert.deepEqual((r => [r.status, ...r.reasons])(byId(await setup(TUESDAY, late).consumer.call('feed_health')).qqq_chain), ['late', 'older_than_cadence_allows', 'no_rows']);
+  const early = Date.parse('2026-12-29T13:00:00Z'), before = healthy(early); before['intraday/latest.json'].rows = [{ Bid: null, Ask: null }];
+  assert.equal(byId(await setup(early, before).consumer.call('feed_health')).qqq_chain.status, 'ok', 'options are not quoted before the open');
+});
+
+test('a complete Yahoo fallback is covered; missing prices are not', async () => {
+  const files = healthy(TUESDAY), nasdaq = files['nasdaq/latest.json']; nasdaq.price_coverage = { nasdaq: 0, yahoo_regular: 101, missing: 0 };
+  let r = byId(await setup(TUESDAY, files).consumer.call('feed_health')).nasdaq_snapshot;
+  assert.deepEqual([r.status, r.reasons, r.detail.price_providers.yahoo_regular], ['ok', [], 101]);
+  nasdaq.coverage.available = 60; nasdaq.price_coverage = { nasdaq: 0, yahoo_regular: 60, missing: 41 };
+  r = byId(await setup(TUESDAY, files).consumer.call('feed_health')).nasdaq_snapshot;
+  assert.deepEqual([r.status, r.reasons, r.detail.price_providers.missing], ['degraded', ['some_rows_unavailable'], 41]);
 });
 
 test('missing, malformed, undated and future evidence are never reported as current', async () => {
