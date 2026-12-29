@@ -243,9 +243,10 @@ class PriceLane:
         if counters is None:
             counters = _entry.Counters()
             self._counters = counters
-        self._publish(self._s3, self._feed, counters, self._quote_registry,
-                      lane_context=context, rolling_store=self._rolling, now_utc=now)
-        return len(PRICE_TICKERS)
+        # The published object also carries SPY outside PRICE_TICKERS.
+        # Count actual rows (including explicit gaps), never inferred successes.
+        return self._publish(self._s3, self._feed, counters, self._quote_registry,
+                             lane_context=context, rolling_store=self._rolling, now_utc=now)
 
     # -- connection ----------------------------------------------------------
     def _calendar_for(self, now_et: datetime):

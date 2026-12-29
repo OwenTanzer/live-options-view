@@ -107,7 +107,6 @@ class MultiUnderlying(unittest.TestCase):
   with self.assertRaises(Exception):
    one_clock.project_snapshot({'symbol':'SLV','snapshot_key':'intraday/slv/20261123/snapshot_1000.csv','timestamp':'2026-11-23T15:00:00+00:00'})
 
- @patch.object(quotes, 'datetime', FixedDatetime)
  def test_quote_payload_explains_every_absent_contract(self):
   # The 503 that made the option lane look broken was the service correctly
   # refusing to quote outside a feed session. Inside a session the remaining
@@ -170,6 +169,39 @@ class MultiUnderlying(unittest.TestCase):
   self.assertEqual(closed['health']['state'],'offline')
   self.assertEqual(closed['health']['session'],'uninitialized')
 
+ @patch.object(quotes, 'datetime', FixedDatetime)
+ def test_ticker_clocks_follow_the_selected_input(self):
+  old='2020-01-01T10:00:00+00:00'
+  new=FixedDatetime.now(timezone.utc).isoformat()
+  raw={'last':10,'last_ts':old,'last_observed_at':old,
+       'bid':11,'ask':13,'bid_ts':new,'ask_ts':new,'bid_observed_at':new}
+  class Feed:
+   def get_state(self): return {'QQQ':raw,'SPY':raw}
+   def get_health(self):
+    return {'last_feed_event_time':FixedDatetime.now(timezone.utc),
+            'connected':True,'authorized':True,'channel_open':True}
+  registry=quotes.LiveQuoteRegistry()
+  registry.set_session(Feed(),{})
+  last,spy=registry.quote_payload(['QQQ','SPY'])['quotes']
+  self.assertEqual((last['price'],last['quote_ts'],last['observed_at']),(10,old,old))
+  self.assertTrue(last['stale'])
+  self.assertEqual((spy['price'],spy['quote_ts'],spy['observed_at']),(12,new,None))
+  self.assertFalse(spy.get('stale'))
+  raw['last_ts']=new
+  delayed=registry.quote_payload(['QQQ'])['quotes'][0]
+  self.assertEqual(delayed['collector_received_at'],new)
+  self.assertTrue(delayed['stale'])
+  raw['last_observed_at']='2030-01-01T00:00:00+00:00'
+  self.assertTrue(registry.quote_payload(['QQQ'])['quotes'][0]['stale'])
+  del raw['last_ts']
+  self.assertEqual(registry.quote_payload(['QQQ'])['unavailable'],{'QQQ':'ticker_unavailable'})
+  del raw['last']
+  raw.update(bid_ts=old,ask_observed_at=old)
+  mid=registry.quote_payload(['QQQ'])['quotes'][0]
+  self.assertEqual((mid['price'],mid['quote_ts'],mid['observed_at']),(12,old,old))
+  del raw['ask_ts']
+  self.assertEqual(registry.quote_payload(['QQQ'])['unavailable'],{'QQQ':'ticker_unavailable'})
+
  def test_http_handler_separates_deliberate_stop_from_feed_failure(self):
   # The review concern: `offline` covers three different situations -- no
   # session yet, a session that died, and a session that ended on purpose.
@@ -220,6 +252,16 @@ class MultiUnderlying(unittest.TestCase):
    self.assertEqual(status,503)
    self.assertEqual(body['health']['session'],'session_failed')
    self.assertEqual(body['health']['state'],'offline')
+
+   # An independent cached ticker can still answer 200. Its receipt and
+   # source failure remain visible. The server time cannot refresh it.
+   old='2020-01-01T12:00:00+00:00'
+   registry.update_ticker_fallbacks({'QQQ':{'price':10,'quote_ts':old,'observed_at':None}},old)
+   status,body=get(port,'/live-quotes','QQQ')
+   self.assertEqual((status,body['health']['session']),(200,'session_failed'))
+   self.assertEqual(body['quotes'][0]['quote_ts'],old)
+   self.assertIsNone(body['quotes'][0]['observed_at'])
+   self.assertTrue(body['quotes'][0]['stale'])
 
    # 4. The deliberate end of the trading session: the only closed lane.
    registry.set_session(Feed(),{})
