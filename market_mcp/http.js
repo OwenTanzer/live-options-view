@@ -93,7 +93,10 @@ function createHttpServer(consumer, { policy = null, auth = null, logger = () =>
       try { message = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
       catch { reply(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error.' } }); return; }
       if (message?.method !== 'initialize' && version !== VERSION) { reply(400, { error: 'Send the negotiated MCP-Protocol-Version: ' + VERSION }); return; }
-      const protocol = new Protocol(consumer);
+      const allowance = policy ? () => ({ per_minute: HTTP_LIMITS.perMinute, per_utc_day: HTTP_LIMITS.perDay, used_today: dayCount,
+        remaining_today: Math.max(0, HTTP_LIMITS.perDay - dayCount), resets_at: new Date((day + 1) * 86400000).toISOString(),
+        scope: 'all authenticated MCP requests from every client, counted since this process started or the last UTC midnight' }) : null;
+      const protocol = new Protocol(consumer, { allowance });
       if (message?.method !== 'initialize') { protocol.initialized = true; protocol.ready = true; }
       const result = await protocol.handle(message);
       if (result === null) { reply(202); return; }

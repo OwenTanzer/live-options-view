@@ -26,11 +26,12 @@ const tools = [
   ['nasdaq_snapshot','Read the latest NASDAQ-100 snapshot (the current listings plus NDX) with per-stock news and explicit source-unavailable rows. Per-stock percent_change is Nasdaq\'s latest reported move (after-hours move after the close); the index percent_change is the regular-session move vs previous close. The two bases are labelled differently and are never reconciled. Freshness is measured from Nasdaq\'s last-trade timestamp when published, else collector receipt, on an hourly cadence.',schema({...paging,symbols:{type:'array',minItems:1,maxItems:50,items:str('^[A-Z][A-Z0-9.-]{0,9}$')},sort:{type:'string',enum:['strip','percent_desc','percent_asc'],default:'strip'}})],
   ['result_detail','Follow a server-issued reference for up to 15 minutes; the 64-reference/16 MiB cache may evict it sooner. Repeat the originating query after expiry, eviction or restart. Snapshot uses retained JSON; squeeze reads three exact run members; return path pages at most six sweeps, with change detection and byte limits. Window rows pin the summary/rankings and verify the matching paths row.',schema({...paging,reference:str('^[0-9a-f-]{36}$')},['reference'])],
   ['crypto_snapshot','Read the latest hourly crypto price snapshot: dynamic top 50 by market-cap rank (39 verified coins on fallback) with per-coin source, as-of time and freshness, plus the read-only trend-pattern section. A Coinbase price is never substituted for a CoinGecko price or vice versa.',schema({...paging,symbol:str('^[A-Z0-9]{1,10}$'),source:{type:'string',enum:['coinbase','coingecko']}})],
+  ['feed_health','Read one status row per published feed: ok, idle (market closed), pending, degraded, late, missing, failed or unknown. Each feed is judged against its own cadence and market hours, with the evidence time and the reason. Call this before treating a stale-looking value as a fault.',schema({})],
   observationTool,
 ].map(([name,description,inputSchema])=>({name,description,inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true}}));
 
 class Protocol {
-  constructor(consumer) { this.consumer=consumer;this.initialized=false;this.ready=false; }
+  constructor(consumer, {allowance=null}={}) { this.consumer=consumer;this.allowance=allowance;this.initialized=false;this.ready=false; }
   async handle(message) {
     const id=message?.id ?? null;
     const error=(code,message)=>({jsonrpc:'2.0',id,error:{code,message}});
@@ -52,6 +53,8 @@ class Protocol {
       const p=message.params;
       if(!object(p)||Object.keys(p).some(k=>!['name','arguments','_meta'].includes(k))||!tools.some(t=>t.name===p.name)||(p.arguments!==undefined&&!object(p.arguments)))return error(-32602,'Unknown tool or invalid call.');
       const value=await this.consumer.call(p.name,p.arguments??{});
+      // Only the hosted service has a shared request allowance; null elsewhere.
+      if(p.name==='feed_health')value.request_allowance=this.allowance?this.allowance():null;
       return {jsonrpc:'2.0',id,result:{content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value,isError:value.status==='failed' && value.errors.length>0}};
     }
     return error(-32601,'Method not found.');
