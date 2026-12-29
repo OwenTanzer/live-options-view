@@ -52,6 +52,23 @@ evaluates the new state. Crypto's Windows capture also takes a process lock.
 A whole-feed outage preserves the existing object, which expires in the UI.
 Service logs expose coverage and HTTP call counts without credentials.
 
+The crypto publisher records Linux arrival immediately after SSH returns. If
+the remote start has already passed and completion leads arrival by at most
+two seconds, Linux can wait once within the existing deadline and check its
+real clock again. Provider events are still capped at the earlier of row
+receipt and Linux arrival. A future completion at recheck, a larger lead,
+an expired capture or a backwards clock fails closed. Compare the service
+log's Linux arrival, check time and remote completion to diagnose drift.
+Check host clock synchronization if it persists. No timestamp is moved and
+no provider retry is added.
+
+UTC must also stay nondecreasing through prior-object readback, freshness
+assessment, journal preparation and confirmation. A rollback at assessment
+or preparation stops before the object write. A rollback at confirmation
+fails the run with a pending attempt. Replay withholds that minute until
+a subsequent read sees the exact stored bytes at or after the intent time.
+The confirmed time is the real verified readback time, never an estimate.
+
 To stop minute publication, disable both timers and stop any running minute
 services. Existing minute marks expire in the UI without deleting data.
 If needed, restore the prior approved API and assets versions through the

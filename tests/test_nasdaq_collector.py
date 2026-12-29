@@ -249,6 +249,10 @@ def test_publish_writes_snapshot_then_sidecar_keys():
     assert [key for _, key, _ in fake.puts] == result["keys"]
     assert fake.puts[0][2]["dataset"] == "nasdaq_snapshot"
     assert fake.puts[1][2]["schema"] == "snapshot_provenance.v1"
+    # The host launcher verifies exact receipt equality after publication.
+    assert fake.puts[1][2] == prov
+    assert prov["latest_published_at"] is not None
+    assert prov["publication"]["status"] == "published"
 
 
 # ------------------------------------------------------- candles: 9m et al
@@ -334,6 +338,160 @@ def test_change_1h_and_7d():
              {"close": 120.0}]
     assert candles_mod.change_7d_pct(daily) == pytest.approx((120 - 95) / 95 * 100)
     assert candles_mod.change_7d_pct([{"close": 100.0}]) is None
+
+
+def _sessions(count, last=datetime(2026, 12, 29, tzinfo=UTC)):
+    """The ``count`` weekdays ending at ``last``, oldest first."""
+    days, day = [], last
+    while len(days) < count:
+        if day.weekday() < 5:
+            days.insert(0, day.date())
+        day -= timedelta(days=1)
+    return days
+
+
+def _daily(count, volume=1000):
+    return [{"t": datetime(d.year, d.month, d.day, 14, 30, tzinfo=UTC), "close": 100.0 + i,
+             "high": 101.0 + i, "volume": volume} for i, d in enumerate(_sessions(count))]
+
+
+def test_daily_reference_is_dated_and_excludes_the_latest_session_from_the_average():
+    bars = _daily(30)
+    bars[-1]["volume"] = 7  # a part-day must not dilute the average
+    days = [d.isoformat() for d in _sessions(30)]
+    ref = candles_mod.daily_reference(bars, {"fiftyTwoWeekHigh": 200.0})
+    assert (ref["session"], ref["price"]) == ("2026-12-29", 129.0)
+    assert ref["change_5d_pct"] == pytest.approx((129 - 124) / 124 * 100)
+    assert ref["change_5d_pct"] == pytest.approx(candles_mod.change_7d_pct(bars))
+    assert ref["change_20d_pct"] == pytest.approx((129 - 109) / 109 * 100)
+    assert (ref["change_5d_from"], ref["change_20d_from"]) == (days[-6], days[-21])
+    assert ref["from_high_52w_pct"] == pytest.approx((129 - 200) / 200 * 100)
+    assert ref["average_volume_20d"] == 1000
+    assert (ref["average_volume_from"], ref["average_volume_to"]) == (days[-21], days[-2])
+
+
+def test_daily_reference_leaves_short_or_broken_history_null():
+    ref = candles_mod.daily_reference(_daily(12), {})
+    assert ref["change_5d_pct"] is not None
+    assert [ref[k] for k in ("change_20d_pct", "change_20d_from", "high_52w", "from_high_52w_pct",
+                             "average_volume_20d", "average_volume_from")] == [None] * 6
+    bars = _daily(30)
+    bars[-3]["volume"] = None
+    assert candles_mod.daily_reference(bars)["average_volume_20d"] is None
+    assert candles_mod.daily_reference([]) is None
+    assert candles_mod.daily_reference(_daily(1)) is None
+    # Yahoo can repeat the live day; it is one session, and the last bar wins.
+    bars = _daily(30)
+    repeated = candles_mod.daily_reference(bars + [{**bars[-1], "close": 150.0}])
+    assert repeated["price"] == 150.0
+    assert repeated["change_5d_from"] == _sessions(30)[-6].isoformat()
+
+
+def _pace_bars(minutes, volume):
+    et = candles_mod.ET
+    bars = []
+    for day, count, size in zip(_sessions(len(minutes)), minutes, volume):
+        start = datetime(day.year, day.month, day.day, 9, 30, tzinfo=et)
+        bars += [{"t": start + timedelta(minutes=i), "close": 1.0, "volume": size} for i in range(count)]
+    return bars
+
+
+def test_volume_pace_compares_the_same_minutes_and_drops_the_open_minute():
+    bars = _pace_bars([390, 390, 390, 390, 61], [10, 20, 30, 40, 50])
+    bars[-1]["volume"] = 999999  # the unfinished 10:30 minute
+    pace = candles_mod.volume_pace(bars)
+    assert pace["through"] == "2026-12-29T10:30:00-05:00"
+    assert (pace["volume"], pace["typical_volume"], pace["ratio"]) == (3000, 1500, 2.0)
+    assert pace["typical_sessions"] == [d.isoformat() for d in _sessions(5)[:-1]]
+
+
+def test_volume_pace_skips_early_closes_and_needs_three_sessions():
+    # 211 minutes is a 13:00 close: usable at 10:30, not at 15:00.
+    morning = candles_mod.volume_pace(_pace_bars([390, 390, 211, 390, 61], [10] * 5))
+    assert len(morning["typical_sessions"]) == 4
+    afternoon = candles_mod.volume_pace(_pace_bars([390, 390, 211, 390, 331], [10] * 5))
+    assert len(afternoon["typical_sessions"]) == 3
+    assert _sessions(5)[2].isoformat() not in afternoon["typical_sessions"]
+    assert candles_mod.volume_pace(_pace_bars([390, 211, 211, 390, 331], [10] * 5)) is None
+    assert candles_mod.volume_pace([]) is None
+    missing = _pace_bars([390, 390, 390, 390, 61], [10] * 5)
+    missing[-5]["volume"] = None
+    assert candles_mod.volume_pace(missing) is None
+
+
+def test_volume_pace_needs_every_minute_on_both_sides():
+    def drop(bars, session, *minutes):
+        day = _sessions(5)[session]
+        gone = {datetime(day.year, day.month, day.day, 9, 30, tzinfo=candles_mod.ET) + timedelta(minutes=m) for m in minutes}
+        return [bar for bar in bars if bar["t"] not in gone]
+
+    # CM-32's review case: earlier sessions hold only their 09:30 and 10:30 bars
+    # and the latest one every minute, all at 100 shares. That read as 60x.
+    sparse = _pace_bars([390, 390, 390, 390, 61], [100] * 5)
+    for session in range(4):
+        sparse = drop(sparse, session, *(m for m in range(390) if m not in (0, 60)))
+    assert candles_mod.volume_pace(sparse) is None
+
+    full = _pace_bars([390, 390, 390, 390, 61], [10, 20, 30, 40, 50])
+    assert candles_mod.volume_pace(full)["minutes"] == 60
+    days = [d.isoformat() for d in _sessions(5)]
+    for minute in (0, 1, 30, 59):  # one gap anywhere, the open included, removes that session
+        pace = candles_mod.volume_pace(drop(full, 0, minute))
+        assert (pace["typical_sessions"], pace["typical_volume"]) == (days[1:4], 1800)
+        assert candles_mod.volume_pace(drop(drop(full, 0, minute), 2, minute)) is None
+        assert candles_mod.volume_pace(drop(full, 4, minute)) is None
+    # Gaps at or after the cutoff do not matter; a repeated bar is one minute.
+    assert len(candles_mod.volume_pace(drop(full, 0, 60, 61, 200))["typical_sessions"]) == 4
+    assert candles_mod.volume_pace(full + [dict(full[5]), dict(full[-3])]) == candles_mod.volume_pace(full)
+    for bad in (float("nan"), -1, "10", True):
+        broken = [dict(bar) for bar in full]
+        broken[-5]["volume"] = bad
+        assert candles_mod.volume_pace(broken) is None
+
+
+def test_volume_pace_keeps_reported_zeros_and_drops_only_missing_minutes():
+    def at_0931(*first_minute):
+        # One complete minute (09:30) and the open 09:31 bar per session.
+        bars = _pace_bars([2] * len(first_minute), [100] * len(first_minute))
+        for session, volume in enumerate(first_minute):
+            bars[2 * session]["volume"] = volume
+        return bars
+
+    # CM-32's review cases: a complete session that reports zero is a peer.
+    pace = candles_mod.volume_pace(at_0931(0, 100, 100, 100, 100))
+    assert (len(pace["typical_sessions"]), pace["typical_volume"]) == (4, 75)
+    assert pace["ratio"] == pytest.approx(4 / 3)
+    pace = candles_mod.volume_pace(at_0931(0, 100, 100, 100))
+    assert (len(pace["typical_sessions"]), pace["ratio"]) == (3, pytest.approx(1.5))
+
+    # Every earlier session at zero: the volumes are known, the ratio is not.
+    pace = candles_mod.volume_pace(at_0931(0, 0, 0, 0, 100))
+    assert (pace["volume"], pace["typical_volume"], pace["ratio"]) == (100, 0, None)
+    assert len(pace["typical_sessions"]) == 4
+    assert candles_mod.volume_pace(at_0931(100, 100, 100, 100, 0))["ratio"] == 0
+    json.dumps(pace, allow_nan=False)
+
+    # Missing is not zero: a blank volume or an absent bar still removes the session.
+    pace = candles_mod.volume_pace(at_0931(None, 100, 100, 100, 100))
+    assert (len(pace["typical_sessions"]), pace["ratio"]) == (3, 1.0)
+    assert candles_mod.volume_pace(at_0931(None, 0, 100, 100)) is None
+    absent = at_0931(100, 0, 100, 100)
+    del absent[0]
+    assert candles_mod.volume_pace(absent) is None
+
+
+def test_snapshot_rows_carry_reference_fields_and_null_when_unavailable():
+    quotes = _quotes()
+    quotes["MSFT"] = None
+    data = {"bars_1m": _pace_bars([390, 390, 390, 390, 61], [10] * 5), "daily": _daily(30),
+            "daily_meta": {"fiftyTwoWeekHigh": 200.0}}
+    snap = build_snapshot(quotes, _index(), {}, {"AAPL": data, "MSFT": data}, now=NOW)
+    rows = {r["symbol"]: r for r in snap["stocks"]}
+    assert rows["AAPL"]["daily_reference"]["high_52w"] == 200.0
+    assert rows["AAPL"]["volume_pace"]["ratio"] == 1.0
+    for symbol in ("MSFT", "NVDA"):
+        assert rows[symbol]["daily_reference"] is None and rows[symbol]["volume_pace"] is None
+    json.dumps(snap, allow_nan=False)
 
 
 # ------------------------------------------------------------------- news
@@ -676,3 +834,264 @@ def test_collect_falls_back_to_embedded_universe_when_list_fails():
     assert "__membership__" in stats["errors"]
     assert stats["market_caps"] == 0  # no caps without the list response
 
+
+def test_collection_assesses_age_after_fetch_and_preserves_both_clocks(monkeypatch):
+    from market_data.nasdaq_collector import collector
+
+    event = NOW + timedelta(minutes=1)
+    received = event + timedelta(seconds=3)
+    completed = NOW + timedelta(minutes=3)
+    times = iter([NOW, completed])
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return next(times)
+
+    def quote(symbol, session, **kwargs):
+        row = _quote(symbol, 101, 1, None, received)
+        if symbol != "NDX":
+            row["provider_observed_at"] = event.isoformat()
+        return row
+
+    monkeypatch.setattr(collector, "datetime", Clock)
+    monkeypatch.setattr(collector, "fetch_nasdaq_quote", quote)
+    snapshot, _ = collect(symbols=["AAPL"], include_news=False, include_candles=False,
+                          session=object())
+    assert snapshot["as_of"] == snapshot["generated_at"] == completed.isoformat()
+    stock = snapshot["stocks"][0]
+    assert stock["freshness"]["age_seconds"] == 120
+    assert stock["provider_observed_at"] == event.isoformat()
+    assert snapshot["index"]["provider_observed_at"] is None
+    assert snapshot["index"]["freshness"]["age_seconds"] == 117
+    sidecar = build_provenance(snapshot)
+    for row in (stock, snapshot["index"], sidecar["stocks"]["AAPL"], sidecar["index"]):
+        assert row["collector_received_at"] == received.isoformat()
+
+    # Fixed-cutoff replay cannot convert future trades or receipts to fresh data.
+    replay, _ = collect(symbols=["AAPL"], include_news=False, include_candles=False,
+                        session=object(), now=NOW)
+    assert replay["as_of"] == NOW.isoformat()
+    for row in (replay["stocks"][0], replay["index"]):
+        assert row["freshness"]["status"] == "unknown"
+        assert row["freshness"]["age_seconds"] is None
+
+
+@pytest.mark.parametrize("day", [(11, 27), (12, 24)])
+def test_early_close_2026(day):
+    close = datetime(2026, *day, 18, tzinfo=UTC)
+    assert market_status(close - timedelta(seconds=1))["status"] == "open"
+    assert market_status(close)["status"] == "closed"
+
+
+@pytest.mark.parametrize("failure", [None, "nasdaq/latest.json", "nasdaq/latest.provenance.json"])
+def test_cli_publication_time_follows_snapshot_ack(monkeypatch, failure):
+    from market_data.nasdaq_collector import cli, publish
+
+    snapshot = build_snapshot(_quotes(), _index(), now=NOW)
+    ack = NOW + timedelta(seconds=8)
+    puts = []
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            assert [key for key, _ in puts] == ["nasdaq/latest.json"]
+            return ack
+
+    class Store:
+        def put_object(self, *, Key, Body, **kwargs):
+            puts.append((Key, json.loads(Body)))
+            if Key == failure:
+                raise OSError("write failed")
+
+    local_receipt = build_provenance(snapshot)
+    monkeypatch.setattr(cli, "build_provenance", lambda *args, **kwargs: local_receipt)
+    monkeypatch.setattr(cli, "collect", lambda **kwargs: (snapshot, {}))
+    monkeypatch.setattr(cli, "read_config", lambda: {"NASDAQ_R2_BUCKET": "offline"})
+    monkeypatch.setattr(publish, "make_client", lambda config: Store())
+    monkeypatch.setattr(publish, "datetime", Clock)
+    if failure:
+        with pytest.raises(OSError, match="write failed"):
+            cli.main(["collect", "--publish"])
+        assert puts[-1][0] == failure
+        assert local_receipt["publication"]["status"] == "not_published"
+        assert local_receipt["latest_published_at"] is None
+    else:
+        assert cli.main(["collect", "--publish"]) == 0
+        assert puts[1][1] == local_receipt
+        assert puts[1][1]["latest_published_at"] == ack.isoformat()
+        assert puts[1][1]["publication"] == {"status": "published", "reason": None}
+
+
+def test_quote_failures_reach_launcher_without_response_details(caplog):
+    import requests
+    from market_data.nasdaq_collector import collector
+
+    class Session:
+        def get(self, url, **kwargs):
+            symbol = url.split("/quote/")[1].split("/")[0]
+            if symbol == "AAPL":
+                raise requests.ReadTimeout("private-request")
+            if symbol == "MSFT":
+                response = requests.Response()
+                response.status_code = 503
+                raise requests.HTTPError("private-request", response=response)
+            if symbol == "NVDA":
+                return _ListResp({"data": {}})
+            if symbol == "META":
+                raise ValueError("private-request")
+            return _ListResp({"data": {"primaryData": {"lastSalePrice": "$10"}}})
+
+    _, stats = collector.collect(symbols=["AAPL", "MSFT", "NVDA", "META", "AMD"],
+                                 session=Session(), include_news=False, include_candles=False)
+    assert stats["quotes_ok"] == 1
+    assert stats["quotes_failed"] == 4
+    for symbol, reason in [("AAPL", "read_timeout"), ("MSFT", "http_503"),
+                           ("NVDA", "missing_primary"), ("META", "parse_error")]:
+        assert stats["errors"][symbol] == reason
+        assert reason in caplog.text
+    assert "untimed=1" in caplog.text
+    assert "private-request" not in caplog.text + str(stats)
+
+
+def test_invalid_last_sale_is_never_a_priced_row():
+    from market_data.nasdaq_collector import collector
+    for price in (True, "$0", "-1", "NaN", "Infinity", None):
+        data = {"primaryData": {"lastSalePrice": price}}
+        assert collector.parse_nasdaq_quote({"data": data}, "AAPL") is None
+
+
+def _chart_meta(symbol, now):
+    stamp = int(now.timestamp())
+    return {"symbol": symbol, "currency": "USD", "dataGranularity": "1m",
+            "instrumentType": "INDEX" if symbol == "^NDX" else "EQUITY",
+            "regularMarketPrice": 123.5, "regularMarketTime": stamp - 10,
+            "currentTradingPeriod": {"regular": {"start": stamp - 3600, "end": stamp + 3600}}}
+
+
+def test_yahoo_regular_guard():
+    from market_data.nasdaq_collector import collector as c
+    now = datetime.fromisoformat("2026-12-29T15:40:00+00:00")
+    meta = _chart_meta("AAPL", now)
+    stamp = int(now.timestamp())
+    for field, values in {
+        "regularMarketPrice": [False, 0, -1, float("nan"), float("inf"), "$123"],
+        "regularMarketTime": [None, stamp + 1, stamp - 1201, stamp * 1000],
+        "symbol": ["MSFT"], "currency": ["CAD"], "instrumentType": ["INDEX"],
+        "dataGranularity": ["1d"], "currentTradingPeriod": [{}, None],
+    }.items():
+        for value in values:
+            assert c._regular_quote("AAPL", {**meta, field: value}, now, now) is None
+    assert c._regular_quote("AAPL", meta, now - timedelta(seconds=11), now) is None
+    for day in ("2026-12-24T18:10", "2026-12-25T15:00", "2026-12-29T21:05"):
+        closed = datetime.fromisoformat(day + ":00+00:00")
+        assert c._regular_quote("AAPL", _chart_meta("AAPL", closed), closed, closed) is None
+
+
+def test_regular_fallback_full_universe_and_mixed(monkeypatch):
+    from market_data.nasdaq_collector import collector as c
+    from market_data.nasdaq_collector.provenance import build_provenance
+    now = datetime.fromisoformat("2026-12-29T15:40:00+00:00")
+    calls = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now
+
+    def chart(symbol, session):
+        calls.append(symbol)
+        return {"meta": _chart_meta(symbol, now), "bars": []}
+
+    def unavailable(*args, **kwargs):
+        raise TimeoutError()
+
+    monkeypatch.setattr(c, "datetime", Clock)
+    monkeypatch.setattr(c.candles_mod, "fetch_1m_bars", chart)
+    monkeypatch.setattr(c.candles_mod, "fetch_daily_bars", unavailable)
+    monkeypatch.setattr(c, "fetch_nasdaq_quote", unavailable)
+    symbols = [s for s, _ in c.SYMBOLS]
+    snap, stats = collect(symbols=symbols, session=object(), include_news=False)
+    assert sorted(calls) == sorted(symbols + ["^NDX"])
+    assert stats["quotes_failed"] == 101
+    assert snap["price_coverage"] == {"nasdaq": 0, "yahoo_regular": 101,
+                                      "missing": 0, "index": "yahoo_finance"}
+    assert snap["index"]["level"] == 123.5
+    assert snap["index"]["source_symbol"] == "^NDX"
+    assert snap["index"]["breadth"]["unchanged"] == 0
+    assert not snap["index"]["top_gainers"]
+    receipt = build_provenance(snap)
+    assert receipt["index"]["price_basis"] == c.YAHOO_BASIS
+    for row in snap["stocks"]:
+        assert row["freshness"]["age_seconds"] == 10
+        assert row["collector_received_at"] == now.isoformat()
+        assert receipt["stocks"][row["symbol"]]["price_provider"] == "yahoo_finance"
+        assert all(row[k] is None for k in ("change", "percent_change", "rank", "market_cap"))
+
+    def primary(symbol, session, **kw):
+        if symbol == "MSFT":
+            raise TimeoutError()
+        return _quote(symbol, 100, 2, None, now)
+
+    calls.clear()
+    monkeypatch.setattr(c, "fetch_nasdaq_quote", primary)
+    snap, _ = collect(symbols=["AAPL", "MSFT"], session=object(), include_news=False)
+    assert "^NDX" not in calls
+    assert snap["index"]["level"] == 100
+    assert [r["price"] for r in snap["stocks"]] == [100, 123.5]
+    assert len({r["percent_change_basis"] for r in snap["stocks"]}) == 1
+    assert snap["price_coverage"]["nasdaq"] == 1
+
+
+def test_offline_three_source_preview_isolated_from_public_snapshot():
+    from copy import deepcopy
+    import pytest
+    from market_data.nasdaq_collector import collector as c
+    from market_data.nasdaq_collector.source_preview import preview
+
+    now = datetime.fromisoformat("2026-12-29T16:00:00+00:00")
+    receipt = (now - timedelta(seconds=1)).isoformat()
+    updated = now - timedelta(seconds=3)
+    symbols = [s for s, _ in c.SYMBOLS]
+    quotes = {s: c._regular_quote(s, _chart_meta(s, now), now, now) for s in symbols}
+    ndx = c._regular_quote("NDX", _chart_meta("^NDX", now), now, now)
+    baseline = c.build_snapshot(quotes, ndx, now=now)
+    original = deepcopy(baseline)
+    items = [{"symbol": s, "instrument-type": "Index" if s == "NDX" else "Equity",
+              "last": "999.125", "updated-at": updated.isoformat()}
+             for s in symbols + ["NDX"]]
+
+    def batches(rows):
+        return [(receipt, {"data": {"items": rows[i:i+40]}}) for i in range(0, len(rows), 40)]
+
+    assert {x.provider for x in preview(baseline, now)} == {"yahoo_finance"}
+    result = preview(baseline, now, synthetic_batches=batches(items))
+    assert [x.symbol for x in result] == symbols + ["NDX"]
+    assert len(result) == 102
+    for x in result:
+        assert x.provider == "tastytrade" and x.basis == "snapshot_last"
+        assert x.price == 999.125 and x.observed_at is None
+        assert x.provider_updated_at == updated and x.received_at.isoformat() == receipt
+    assert "999.125" not in repr(result)
+    with pytest.raises(TypeError):
+        json.dumps(result)
+    assert baseline == original
+
+    quotes[symbols[0]] = _quote(symbols[0], 100, 2, None, now)
+    quotes[symbols[3]] = None
+    mixed = c.build_snapshot(quotes, ndx, now=now)
+    result = preview(mixed, now, synthetic_batches=batches(items[:2]))
+    assert [x.provider for x in result[:4]] == [
+        "nasdaq", "tastytrade", "yahoo_finance", "unavailable"]
+    assert result[0].price == 100 and result[-1].provider == "yahoo_finance"
+
+    for bad in [{"last": v} for v in (True, None, 0, "NaN", "inf", -1)] + [
+        {"symbol": "OTHER"}, {"instrument-type": "Equity"}, {"is-trading-halted": True},
+        {"updated-at": now.isoformat()}, {"updated-at": "2026-12-29T15:59:59"},
+        {"updated-at": (now - timedelta(seconds=61)).isoformat()},
+    ]:
+        batch = batches([{**items[-1], **bad}])
+        assert preview(mixed, now, synthetic_batches=batch)[-1].provider == "yahoo_finance"
+    for batch in (batches(items[-1:]*2), [(receipt, {})], [(receipt, {"data": None})]):
+        assert preview(mixed, now, synthetic_batches=batch)[-1].provider == "yahoo_finance"
+    assert preview(baseline, now + timedelta(hours=1), synthetic_batches=batches(items))[-1].price is None

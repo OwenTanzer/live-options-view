@@ -587,6 +587,12 @@ def test_runner_starts_live_capture_while_weekly_discovery_waits():
     with ExitStack() as stack:
         for name, value in stubs.items():
             stack.enter_context(patch.object(runner, name, value))
+        # Run the fixture inside its own exchange session even on overnight CI.
+        opened = runner.ET.localize(datetime(2026, 11, 30, 10))
+        clock = stack.enter_context(patch.object(runner, "datetime"))
+        clock.now.side_effect = lambda zone: opened.astimezone(zone)
+        stack.enter_context(patch.object(runner._entry, "_exchange_session_dates",
+                                         return_value={opened.date()}))
         stack.enter_context(patch.object(runner, "WEEKLY_UNDERLYINGS", all_tickers))
         stack.enter_context(patch.object(runner, "UNDERLYING_SESSIONS", {}))
         stack.enter_context(patch.object(runner._entry, "_load_calendar", return_value=set()))

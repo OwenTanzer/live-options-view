@@ -28,7 +28,10 @@ from .config import (
 )
 from .feed import DXLinkFeed
 from .price_sessions import EXTENDED_STATUSES
-from .quotes import LiveQuoteRegistry, _observed_spy_price_with_basis, _older_observed
+from .quotes import (
+    LiveQuoteRegistry, _flag_stale_ticker, _midpoint_clocks,
+    _observed_spy_price_with_basis, _older_observed,
+)
 from .state import Counters, QQQ_SESSION, _last_prices
 
 
@@ -449,10 +452,14 @@ def _attach_lane_observations(prices, lane_context, rolling_store, now):
         if asset_class == "crypto":
             reference = None
             if rolling_store is not None:
+                # Rolling samples are advertised as provider-event buckets.
+                # A receipt or cycle time cannot establish such a sample.
+                observed = _parse_instant(row.get("observed_at"))
+                receipt = _parse_instant(row.get("collector_received_at"))
                 if (row.get("price") is not None and row.get("source") == "dxlink"
-                        and not row.get("stale")):
-                    rolling_store.observe(label, row["price"],
-                                          row.get("observed_at") or row.get("quote_ts"))
+                        and not row.get("stale") and observed is not None and observed <= now
+                        and receipt is not None and receipt <= now):
+                    rolling_store.observe(label, row["price"], observed)
                 reference = rolling_store.reference(
                     label, now, instrument_id=row.get("instrument_id"),
                     source_symbol=row.get("source_symbol") or instrument.get("dxlink_symbol"))
@@ -504,11 +511,12 @@ def push_prices(s3, feed: DXLinkFeed, counters: Counters,
                 quote_registry: Optional[LiveQuoteRegistry] = None, *,
                 lane_context: Optional[dict] = None,
                 rolling_store=None,
-                now_utc: Optional[datetime] = None):
-    state, fh = feed.get_state(), feed.get_health()
+                now_utc: Optional[datetime] = None,
+                feed_snapshot: Optional[tuple[dict, dict]] = None):
+    state, fh = feed_snapshot if feed_snapshot is not None else (feed.get_state(), feed.get_health())
     ts_utc = now_utc or datetime.now(timezone.utc)
     last_event = fh["last_feed_event_time"]
-    feed_stale = last_event is None or (ts_utc - last_event).total_seconds() > STALE_FEED_SECS
+    transport_stale = last_event is None or not 0 <= (ts_utc - last_event).total_seconds() <= STALE_FEED_SECS
     sessions = (lane_context or {}).get("sessions") or {}
     session_starts = (lane_context or {}).get("session_starts") or {}
     prices = {}
@@ -550,15 +558,30 @@ def push_prices(s3, feed: DXLinkFeed, counters: Counters,
     raw_spy = state.get("SPY", {}) if COLLECT_SPY else {}
     prices["SPY"] = _dx_row("SPY", "SPY", raw_spy, _spy_selection(raw_spy),
                             market_session=sessions.get("SPY"), now=ts_utc)
+    midpoint_clocks = {}
     for label, row in prices.items():
+        if row.get("source") == "dxlink":
+            clocks = ()
+            if row.get("price_basis") == "bid_ask_midpoint":
+                raw = state.get(row["source_symbol"], {})
+                clocks = midpoint_clocks[label] = _midpoint_clocks(raw)
+            _flag_stale_ticker(row, ts_utc, clocks)
         _change(row)
         if row["price"] is not None and label != "SPY":
             # SPY is not a legacy macro CSV column or last-known tile.
             _last_prices[label] = copy.deepcopy(row)
+    # A heartbeat, carried value or daily fallback cannot certify live prices.
+    latest = max((
+        stamp for row in prices.values()
+        if row.get("source") == "dxlink" and row.get("price") is not None and not row.get("stale")
+        and (stamp := _parse_instant(row.get("observed_at"))) is not None and stamp <= ts_utc
+    ), default=None)
+    feed_stale = transport_stale or latest is None or (ts_utc - latest).total_seconds() > STALE_FEED_SECS
     if lane_context is not None:
         _attach_lane_observations(prices, lane_context, rolling_store, ts_utc)
     if quote_registry is not None:
-        quote_registry.update_ticker_fallbacks(prices, ts_utc.isoformat())
+        quote_registry.update_ticker_fallbacks(prices, ts_utc.isoformat(),
+                                               midpoint_clocks=midpoint_clocks)
     payload = {
         "schema_version": 2, "universe_version": UNIVERSE_VERSION, "timestamp": ts_utc.isoformat(),
         "snapshot_time": ts_utc.astimezone(ET).strftime("%H:%M ET"),
@@ -574,10 +597,18 @@ def push_prices(s3, feed: DXLinkFeed, counters: Counters,
     try:
         s3.put_object(Bucket=R2_BUCKET, Key="intraday/prices.json", Body=payload.encode(),
                       ContentType="application/json", CacheControl="no-cache, max-age=0")
+        if lane_context is not None and "publication" in lane_context:
+            lane_context["publication"].update(observed_at=latest, feed_stale=feed_stale)
         counters.inc_prices(ts_utc.isoformat())
     except Exception:
         counters.inc_failure()
         raise
+    try:
+        from .overview_sources import publish_treasury_curve
+        publish_treasury_curve(s3)
+    except Exception as error:  # optional daily file; retried on the next cycle
+        log.warning(f"Treasury curve upload failed: {type(error).__name__}")
+    return len(prices)
 
 
 def prices_loop(s3, feed: DXLinkFeed, counters: Counters,

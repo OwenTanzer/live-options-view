@@ -146,6 +146,8 @@ jobs:
           python -m unittest discover -s tests -p test_qqq_intraminute.py -v
       - name: Run OA-203 options return scanner suite
         run: python -m unittest discover -s tests -p test_oa203_return_scanner.py -v
+      - name: Tradier backup mapping
+        run: python -m unittest discover -s tests -p "test_tradier_backup*.py" -v
       - name: Run OA-203 active snapshot suite
         run: python -m unittest discover -s tests -p 'test_oa203_active*.py' -v
       - name: Run cross-market overview suite (#132)

@@ -18,6 +18,9 @@
       if (Number.isFinite(hourlyTime) && Number.isFinite(mark.price_usd) &&
           (!Number.isFinite(time) || time < hourlyTime)) return row;
       const price = Number.isFinite(mark.price_usd) && mark.price_usd > 0 ? mark.price_usd : null;
+      const fallback = feed === 'nasdaq' && row.price_basis === 'yahoo_regular_market_price';
+      if (fallback && (price === null || !Number.isFinite(time) || time > now ||
+          !['nasdaq_watchlist', 'nasdaq_primary'].includes(mark.source))) return row;
       const state = price === null ? 'missing' : Number.isFinite(time)
         ? (time <= now && now - time <= 60000 ? 'fresh' : 'stale')
         : (mark.freshness === 'stale' ? 'stale' : 'time unknown');
@@ -29,6 +32,10 @@
         provider_observed_at: observedAt,
         as_of: observedAt,
         freshness: observedAt === null ? 'unavailable' : state,
+      } : fallback ? {
+        price_provider: 'nasdaq', price_basis: mark.source, source_symbol: row.symbol,
+        provider_observed_at: observedAt, collector_received_at: mark.received_at || null,
+        freshness: {status: state, observed_at: observedAt, basis: mark.source}
       } : {};
       return {...row, ...timing, price, minuteLabel: 'Minute price · ' + state + age + ' · ' + when,
         status: price === null ? 'source_unavailable' : 'ok'};

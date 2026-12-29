@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timezone
 
 from .provenance import ARTIFACT_KEY, SIDECAR_KEY
 
@@ -51,8 +52,9 @@ def publish_snapshot(snapshot, provenance, config=None, client=None):
 
     ``config`` defaults to ``read_config()``; ``client`` may be injected
     (tests pass a fake). The snapshot is uploaded first, then the sidecar;
-    a sidecar failure is raised, not silently swallowed, so a published
-    snapshot is never left without its provenance claim.
+    the two writes are not atomic. A failed sidecar write propagates to
+    the caller. Update the supplied receipt only after both writes succeed
+    so launchers comparing it with the stored sidecar see the same stamp.
     """
     config = config or read_config()
     client = client or make_client(config)
@@ -60,7 +62,12 @@ def publish_snapshot(snapshot, provenance, config=None, client=None):
     body = json.dumps(snapshot, separators=(",", ":")).encode()
     client.put_object(Bucket=bucket, Key=ARTIFACT_KEY, Body=body,
                       ContentType="application/json")
-    sidecar_body = json.dumps(provenance, separators=(",", ":")).encode()
+    confirmed = {**provenance, "latest_published_at": datetime.now(timezone.utc).isoformat(),
+                 "publication": {"status": "published", "reason": None}}
+    sidecar_body = json.dumps(confirmed, separators=(",", ":")).encode()
     client.put_object(Bucket=bucket, Key=SIDECAR_KEY, Body=sidecar_body,
                       ContentType="application/json")
+    # The installed hourly launcher verifies the sidecar by exact equality
+    # with its in-memory receipt before promoting the local minute baseline.
+    provenance.update(confirmed)
     return {"bucket": bucket, "keys": [ARTIFACT_KEY, SIDECAR_KEY]}

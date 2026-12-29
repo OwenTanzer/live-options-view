@@ -8,6 +8,10 @@ market_mcp/**
 !market_mcp/source.js
 !market_mcp/consumer.js
 !market_mcp/overview.js
+!market_mcp/feed_health.js
+!market_mcp/order_flow.js
+!market_mcp/term_structure.js
+!market_mcp/treasury_curve.js
 !market_mcp/server.js
 !market_mcp/http.js
 !site/

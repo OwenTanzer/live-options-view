@@ -1,6 +1,6 @@
 """NASDAQ-100 snapshot collection from public sources only.
 
-Prices come from Nasdaq's official quote API (``api.nasdaq.com``) with a
+Primary prices come from Nasdaq's official quote API (``api.nasdaq.com``) with a
 browser-style User-Agent header; no account or auth. Candles come from the
 Yahoo Finance chart API and headlines from Google News RSS (see
 ``candles.py`` and ``news.py``).
@@ -10,9 +10,9 @@ America/New_York. ``market_status`` is ``open`` only inside those hours on
 a non-holiday weekday; otherwise ``closed`` with a reason (weekend,
 holiday, outside hours). The embedded holiday calendar covers 2026 only
 (NYSE holidays); for other years holidays are not asserted and the status
-falls back to the weekday/hours rule, labelled as such. A stock whose
-source is unavailable is reported with ``status: "source_unavailable"``
-and null price fields — a price is never substituted, carried forward, or
+falls back to the weekday/hours rule, labelled as such. When a primary quote fails, a validated same-session Yahoo regular
+price may be used, separately labeled. A stock without either source is reported with ``status: "source_unavailable"``
+and null price fields — a price is never carried forward or
 invented.
 
 The two percentage bases are labelled differently, as the tracker does:
@@ -46,6 +46,9 @@ records that fallback — a bad fetch never empties the snapshot.
 from __future__ import annotations
 
 import json
+import logging
+import math
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
@@ -89,6 +92,10 @@ HOLIDAYS_2026 = frozenset({
 })
 
 
+# Nasdaq 2026 exchange calendar. Both dates close at 13:00 Eastern.
+EARLY_CLOSES_2026 = frozenset({date(2026, 11, 27), date(2026, 12, 24)})
+
+
 def market_status(now=None):
     """Equity session state for ``now`` (aware datetime, default UTC now).
 
@@ -105,7 +112,8 @@ def market_status(now=None):
         return {"status": "closed", "reason": "weekend"}
     if day.year == 2026 and day in HOLIDAYS_2026:
         return {"status": "closed", "reason": "holiday_2026"}
-    if time(9, 30) <= et_now.time() < time(16, 0):
+    close = time(13) if day in EARLY_CLOSES_2026 else time(16)
+    if time(9, 30) <= et_now.time() < close:
         reason = "in_session"
         if day.year != 2026:
             reason = "outside_hours_holiday_calendar_unverified"
@@ -187,8 +195,9 @@ def parse_nasdaq_quote(payload, symbol):
     """
     data = (payload or {}).get("data") or {}
     primary = data.get("primaryData") or {}
-    price = _money(primary.get("lastSalePrice"))
-    if price is None:
+    raw = primary.get("lastSalePrice")
+    price = _money(raw)
+    if isinstance(raw, bool) or price is None or not math.isfinite(price) or price <= 0:
         return None
     change = _money(primary.get("netChange"))
     day_high = _money(primary.get("dayHigh"))
@@ -293,14 +302,21 @@ def live_universe():
         session.close()
 
 
+class _UnavailableQuote(ValueError):
+    """Fixed diagnostic code, safe to aggregate without response bodies."""
+
+
 def fetch_nasdaq_quote(symbol, session, asset_class="stocks"):
     """Fetch and parse one Nasdaq quote. Raises on transport/HTTP errors."""
     resp = session.get(NASDAQ_QUOTE_URL.format(symbol=symbol),
                        params={"assetclass": asset_class}, timeout=20)
     resp.raise_for_status()
-    quote = parse_nasdaq_quote(resp.json(), symbol)
+    payload = resp.json()
+    if not ((payload or {}).get("data") or {}).get("primaryData"):
+        raise _UnavailableQuote("missing_primary")
+    quote = parse_nasdaq_quote(payload, symbol)
     if quote is None:
-        raise ValueError(f"Nasdaq quote for {symbol} has no primary data")
+        raise _UnavailableQuote("invalid_price")
     quote["fetched_at"] = datetime.now(UTC).isoformat()
     return quote
 
@@ -320,8 +336,14 @@ def _freshness(fetched_at, now, observed_at=None):
         except ValueError:
             observed = None
     anchor = observed or fetched_at
-    age = max(0.0, (now - anchor).total_seconds()) if anchor else None
-    return {"status": "fresh" if age is not None and age <= STALE_AFTER_SECONDS else "stale",
+    # A future input is evidence of clock skew, never a zero-age trade.
+    age = (now - anchor).total_seconds() if anchor and anchor.tzinfo else None
+    if age is None or age < 0:
+        age = None
+        status = "unknown"
+    else:
+        status = "fresh" if age <= STALE_AFTER_SECONDS else "stale"
+    return {"status": status,
             "observed_at": anchor.isoformat() if anchor else None,
             "age_seconds": age,
             "stale_after_seconds": STALE_AFTER_SECONDS,
@@ -389,10 +411,12 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
                 "market_cap": None, "rank": None,
                 "day_high": None, "day_low": None, "volume": None,
                 "change_1h_pct": None, "change_7d_pct": None,
+                "daily_reference": None, "volume_pace": None,
                 "news": news_by_symbol.get(symbol) or [],
                 "status": "source_unavailable",
                 "price_basis": PRICE_BASIS,
                 "provider_observed_at": None,
+                "collector_received_at": None,
                 "freshness": {"status": "unknown", "observed_at": None,
                               "age_seconds": None,
                               "stale_after_seconds": STALE_AFTER_SECONDS,
@@ -401,7 +425,7 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
             continue
         day_high = quote.get("day_high")
         day_low = quote.get("day_low")
-        if (day_high is None or day_low is None) and daily:
+        if (day_high is None or day_low is None) and daily and quote.get("price_basis") != YAHOO_BASIS:
             # Fall back to the latest Yahoo daily bar's range; the quote
             # endpoint's keyStats.dayrange is preferred when present.
             day_high = day_high if day_high is not None else daily[-1].get("high")
@@ -416,10 +440,13 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
             "volume": quote.get("volume"),
             "change_1h_pct": candles_mod.change_1h_pct(bars_1m, now) if bars_1m else None,
             "change_7d_pct": candles_mod.change_7d_pct(daily) if daily else None,
+            "daily_reference": candles_mod.daily_reference(daily, candle_data.get("daily_meta")),
+            "volume_pace": candles_mod.volume_pace(bars_1m),
             "news": news_by_symbol.get(symbol) or [],
             "status": "available",
-            "price_basis": PRICE_BASIS,
+            **_price_identity(quote),
             "provider_observed_at": quote.get("provider_observed_at"),
+            "collector_received_at": fetched_at.isoformat() if fetched_at else None,
             "freshness": _freshness(fetched_at, now,
                                     observed_at=quote.get("provider_observed_at")),
         })
@@ -432,7 +459,7 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
     available = [r for r in rows if r["status"] == "available"]
     advancers = sum(1 for r in available if (r["percent_change"] or 0) > 0)
     decliners = sum(1 for r in available if (r["percent_change"] or 0) < 0)
-    unchanged = len(available) - advancers - decliners
+    unchanged = sum(r["percent_change"] == 0 for r in available)
     by_pct = sorted((r for r in available if r["percent_change"] is not None),
                     key=lambda r: r["percent_change"], reverse=True)
     index = {"symbol": INDEX_SYMBOL, "status": "available" if index_quote else "source_unavailable",
@@ -444,8 +471,9 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
              "day_high": index_quote.get("day_high") if index_quote else None,
              "day_low": index_quote.get("day_low") if index_quote else None,
              "market_status": market_status(now),
-             "price_basis": PRICE_BASIS,
+             **_price_identity(index_quote),
              "provider_observed_at": index_quote.get("provider_observed_at") if index_quote else None,
+             "collector_received_at": index_quote.get("fetched_at") if index_quote else None,
              "freshness": _freshness(
                  datetime.fromisoformat(index_quote["fetched_at"])
                  if index_quote and index_quote.get("fetched_at") else None, now,
@@ -461,6 +489,17 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
              "top_losers": [{"symbol": r["symbol"], "percent_change": r["percent_change"]}
                             for r in by_pct[-5:][::-1]]}
     as_of = now.isoformat()
+    yahoo_count = sum(r["price_basis"] == YAHOO_BASIS for r in available)
+    yahoo_index = index["price_basis"] == YAHOO_BASIS
+    # The snapshot contract has one percentage definition for all stocks.
+    if yahoo_count:
+        for row in rows:
+            row["percent_change_basis"] = STOCK_PCT_BASIS + " (unavailable for Yahoo prices)"
+            if row["price_basis"] == YAHOO_BASIS:
+                row["freshness"]["basis"] = "Yahoo regularMarketTime"
+    if yahoo_index:
+        index["percent_change_basis"] = "unavailable for Yahoo regular-session index"
+        index["freshness"]["basis"] = "Yahoo regularMarketTime"
     return {
         "schema_version": 1,
         "dataset": "nasdaq_snapshot",
@@ -489,13 +528,20 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
             "with_candles": sum(1 for s in candles_by_symbol
                                 if (candles_by_symbol[s] or {}).get("bars_1m")),
         },
+        **({"price_coverage": {"nasdaq": len(available) - yahoo_count,
+                               "yahoo_regular": yahoo_count,
+                               "missing": len(rows) - len(available),
+                               "index": index.get("price_provider")}}
+           if yahoo_count or yahoo_index else {}),
         "sources": {
-            "prices": "Nasdaq official quote API (api.nasdaq.com)",
+            "prices": ("Nasdaq primary / Yahoo Finance regular-session fallback by row"
+                       if yahoo_count or yahoo_index else "Nasdaq official quote API (api.nasdaq.com)"),
             "candles": "Yahoo Finance chart API (query1.finance.yahoo.com)",
             "news": "Google News RSS (news.google.com)",
-            "index": "Nasdaq official quote API (NDX)",
+            "index": ("Yahoo Finance regular session (^NDX)" if yahoo_index
+                      else "Nasdaq official quote API (NDX)"),
         },
-        "session": {"model": "US equity session, weekdays 09:30-16:00 America/New_York",
+        "session": {"model": "US equity session, weekdays 09:30-16:00 America/New_York (13:00 on 2026 early closes)",
                     "holiday_calendar": "NYSE holidays, 2026 only; other years not asserted",
                     "status": index["market_status"]},
         "notes": [
@@ -506,6 +552,48 @@ def build_snapshot(quotes, index_quote, news_by_symbol=None,
             "for any price move.",
         ],
     }
+
+
+YAHOO_BASIS = "yahoo_regular_market_price"
+
+
+def _regular_quote(symbol, meta, received, now):
+    """Accept only a timed regular-session observation from this collection."""
+    if not isinstance(meta, dict) or not received:
+        return None
+    index = symbol == INDEX_SYMBOL
+    source_symbol = "^NDX" if index else symbol
+    if (meta.get("symbol") != source_symbol or meta.get("dataGranularity") != "1m"
+            or meta.get("instrumentType") != ("INDEX" if index else "EQUITY")
+            or meta.get("currency") != "USD"):
+        return None
+    price, stamp = meta.get("regularMarketPrice"), meta.get("regularMarketTime")
+    if type(price) not in (int, float) or not 0 < price < math.inf or type(stamp) is not int:
+        return None
+    try:
+        period = meta["currentTradingPeriod"]["regular"]
+        start, end = period["start"], period["end"]
+        if type(start) is not int or type(end) is not int or not start <= stamp <= end:
+            return None
+        observed = datetime.fromtimestamp(stamp, UTC)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
+    if (not observed <= received <= now or (now - observed).total_seconds() > 1200
+            or observed.astimezone(ET).date() != now.astimezone(ET).date()
+            or market_status(observed)["status"] != "open"
+            or market_status(now)["status"] != "open"):
+        return None
+    return {"symbol": symbol, "source_symbol": source_symbol,
+            "price_basis": YAHOO_BASIS, "price": price, "change": None,
+            "percent_change": None, "provider_observed_at": observed.isoformat(),
+            "fetched_at": received.isoformat()}
+
+
+def _price_identity(quote):
+    if quote and quote.get("price_basis") == YAHOO_BASIS:
+        return {"price_basis": YAHOO_BASIS, "price_provider": "yahoo_finance",
+                "source_symbol": quote["source_symbol"]}
+    return {"price_basis": PRICE_BASIS, "price_provider": "nasdaq" if quote else None}
 
 
 def _session():
@@ -520,8 +608,8 @@ def collect(symbols=None, include_news=True, include_candles=True,
     """Fetch everything and build the snapshot.
 
     Returns ``(snapshot, stats)`` where ``stats`` counts fetched/failed
-    quotes, news and candles plus per-symbol errors. A failed source marks
-    its symbols source-unavailable; it never aborts the whole collection.
+    primary quotes, news and candles plus per-symbol errors. A failed
+    primary may use a separately labeled regular-session fallback.
     News is re-fetched fresh on every run (hourly, and on demand) and only
     headlines published within the last 12 hours are kept — see ``news.py``.
     Membership is dynamic: unless an explicit symbol subset is given, the
@@ -530,6 +618,9 @@ def collect(symbols=None, include_news=True, include_candles=True,
     garbled list fetch falls back to the embedded universe and records
     that fallback in the snapshot and in ``stats["membership"]``.
     """
+    # Resolve membership at run start. An injected now freezes both clocks
+    # for offline replay, while a live run assesses age after all requests.
+    fixed_now = now
     now = now or datetime.now(UTC)
     explicit = list(symbols) if symbols else None
     own_session = session is None
@@ -564,18 +655,23 @@ def collect(symbols=None, include_news=True, include_candles=True,
             futures = {pool.submit(_safe_quote, session, s): s for s in symbols}
             for future in as_completed(futures):
                 symbol = futures[future]
-                quote = future.result()
+                quote, reason = future.result()
                 if quote is None:
                     stats["quotes_failed"] += 1
-                    stats["errors"][symbol] = "quote unavailable"
+                    stats["errors"][symbol] = reason
                 else:
                     stats["quotes_ok"] += 1
                 quotes[symbol] = quote
-        try:
-            index_quote = fetch_nasdaq_quote(INDEX_SYMBOL, session, asset_class="index")
-        except Exception as exc:  # noqa: BLE001 - index failure is recorded, not fatal
-            index_quote = None
-            stats["errors"][INDEX_SYMBOL] = str(exc)
+        # The installed publisher discards stats. Keep one safe summary in stderr.
+        failures = Counter(stats["errors"][s] for s in symbols if quotes[s] is None)
+        untimed = sum(1 for q in quotes.values() if q and not q.get("provider_observed_at"))
+        if failures or untimed:
+            logging.getLogger(__name__).warning(
+                "Nasdaq stocks priced=%d untimed=%d failures=%s",
+                stats["quotes_ok"], untimed, dict(sorted(failures.items())))
+        index_quote, reason = _safe_quote(session, INDEX_SYMBOL, asset_class="index")
+        if index_quote is None:
+            stats["errors"][INDEX_SYMBOL] = reason
         news_by_symbol = {}
         if include_news:
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -591,7 +687,10 @@ def collect(symbols=None, include_news=True, include_candles=True,
                         news_by_symbol[symbol] = items
         candles_by_symbol = {}
         if include_candles:
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            # Bound chart concurrency during a Nasdaq outage. No additional
+            # stock requests or retries are needed for fallback prices.
+            workers = min(3, max_workers) if failures else max_workers
+            with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = {pool.submit(_safe_candles, session, s): s for s in symbols}
                 for future in as_completed(futures):
                     symbol = futures[future]
@@ -602,27 +701,55 @@ def collect(symbols=None, include_news=True, include_candles=True,
                     else:
                         stats["candles_ok"] += 1
                         candles_by_symbol[symbol] = data
+        # Reuse the existing chart response. NDX has no stock candle task.
+        index_chart = None
+        if include_candles and index_quote is None and market_status(fixed_now)["status"] == "open":
+            try:
+                index_chart = candles_mod.fetch_1m_bars("^NDX", session)
+                index_received = datetime.now(UTC)
+            except Exception:  # keep the primary failure and leave the index unavailable
+                stats["errors"]["^NDX"] = "chart_unavailable"
+        completed = fixed_now or datetime.now(UTC)
+        if index_chart:
+            index_quote = _regular_quote(INDEX_SYMBOL, index_chart.get("meta"),
+                                         index_received, completed)
+        for symbol, chart in candles_by_symbol.items():
+            if quotes[symbol] is None:
+                quotes[symbol] = _regular_quote(symbol, chart.get("meta"),
+                                                chart.get("received"), completed)
         # Market caps come from the list-type endpoint (one request, the
         # same fetch that resolved the universe); the quote endpoint does
         # not publish them. A fallback run leaves caps (and ranks) null
         # rather than guessed.
         for quote in quotes.values():
-            if quote is not None:
+            if quote is not None and quote.get("price_basis") != YAHOO_BASIS:
                 quote["market_cap"] = caps.get(quote["symbol"])
         snapshot = build_snapshot(quotes, index_quote, news_by_symbol,
-                                  candles_by_symbol, now=now,
+                                  candles_by_symbol, now=completed,
                                   universe=universe, membership=membership)
+        if "price_coverage" in snapshot:
+            stats["price_coverage"] = snapshot["price_coverage"]
+            logging.getLogger(__name__).warning("Stocks price coverage %s", stats["price_coverage"])
         return snapshot, stats
     finally:
         if own_session:
             session.close()
 
 
-def _safe_quote(session, symbol):
+def _safe_quote(session, symbol, asset_class="stocks"):
     try:
-        return fetch_nasdaq_quote(symbol, session)
-    except Exception:  # noqa: BLE001 - per-symbol failure is recorded by caller
-        return None
+        return fetch_nasdaq_quote(symbol, session, asset_class=asset_class), None
+    except _UnavailableQuote as exc:
+        return None, str(exc)
+    except Exception as exc:  # isolate failures and never log arbitrary request text
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if isinstance(status, int) and 400 <= status <= 599:
+            return None, f"http_{status}"
+        if isinstance(exc, (ValueError, TypeError, KeyError, AttributeError)):
+            return None, "parse_error"
+        if isinstance(exc, OSError):
+            return None, "read_timeout" if type(exc).__name__ == "ReadTimeout" else "transport_error"
+        return None, "unexpected_error"
 
 
 def _safe_news(session, symbol, now=None):
@@ -635,8 +762,14 @@ def _safe_news(session, symbol, now=None):
 def _safe_candles(session, symbol):
     try:
         bars = candles_mod.fetch_1m_bars(symbol, session)
-        daily = candles_mod.fetch_daily_bars(symbol, session)
-        return {"bars_1m": bars["bars"], "daily": daily["bars"]}
+        received = datetime.now(UTC)
+        try:
+            chart = candles_mod.fetch_daily_bars(symbol, session)
+            daily, daily_meta = chart["bars"], chart["meta"]
+        except Exception:  # a failed daily request cannot invalidate the minute receipt
+            daily, daily_meta = [], {}
+        return {"bars_1m": bars["bars"], "daily": daily, "daily_meta": daily_meta,
+                "meta": bars.get("meta"), "received": received}
     except Exception:  # noqa: BLE001 - per-symbol failure is recorded by caller
         return None
 

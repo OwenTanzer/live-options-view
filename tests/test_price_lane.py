@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import market_data.live_market as entry
-from market_data.live_market import price_history, price_lane, price_sessions, prices
+from market_data.live_market import feed, price_history, price_lane, price_sessions, prices, quotes
 from market_data.live_market.oauth import TastyAuthError
 from market_data.overview import INSTRUMENTS
 
@@ -294,6 +294,91 @@ class LanePayload(unittest.TestCase):
                                now_utc=datetime(2026, 11, 9, 15, 0, tzinfo=UTC))
         return sink.payload
 
+    def test_receipt_only_crypto_does_not_seed_provider_history(self):
+        now = datetime(2026, 11, 9, 15, 0, tzinfo=UTC)
+        store = price_history.RollingReferenceStore(clock=lambda: now)
+        symbol = prices.PRICE_TICKERS["BTC/USD"]
+        raw = {"last": 100, "last_ts": now.isoformat()}
+        sink = Sink()
+        with patch.object(entry, "fetch_yf_prices_bounded", return_value={}):
+            for event in (None, "invalid", now.isoformat()):
+                raw["last_observed_at"] = event
+                prices.push_prices(sink, FakeFeed({symbol: raw}), entry.Counters(),
+                                   lane_context={}, rolling_store=store, now_utc=now)
+                btc = sink.payload["prices"]["BTC/USD"]
+                self.assertEqual(btc["price"], 100)
+                self.assertEqual(btc["collector_received_at"], now.isoformat())
+                self.assertEqual(store.sample_count("BTC/USD"), int(event == now.isoformat()))
+
+    def test_selected_midpoint_clocks_through_ingestion_cache_and_rolling_history(self):
+        now = datetime(2026, 11, 23, 15, tzinfo=UTC)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz)
+
+        def millis(offset):
+            return None if offset is None else int((now.timestamp() + offset) * 1000)
+
+        labels = ("QQQ", "SPY", "BTC/USD")
+        # Both provider orders, incomplete clocks, invalid receipts and a trade
+        # which must not inherit a warning from an unselected quote.
+        for left, right, receipt, trade, stale, sample in (
+                (-1, 3600, 0, False, True, False),
+                (-121, None, 0, False, True, False),
+                (-119, None, 0, False, False, False),
+                (-1, -2, 1, False, True, False),
+                (-1, -2, 0, False, False, True),
+                (-1, 3600, 0, True, False, True)):
+            for swap in (False, True):
+                with self.subTest(left=left, right=right, receipt=receipt, trade=trade, swap=swap), \
+                        patch.object(feed, "datetime", Clock), patch.object(quotes, "datetime", Clock), \
+                        patch.object(prices, "COLLECT_SPY", True), \
+                        patch.object(entry, "fetch_yf_prices_bounded", return_value={}):
+                    stream = feed.DXLinkFeed("unused", "unused")
+                    bid, ask = (right, left) if swap else (left, right)
+                    for label in labels:
+                        symbol = prices.PRICE_TICKERS.get(label, label)
+                        stream._ingest([dict(eventType="Quote", eventSymbol=symbol,
+                                             bidPrice=100, askPrice=102,
+                                             bidTime=millis(bid), askTime=millis(ask))])
+                        if trade:
+                            stream._ingest([dict(eventType="Trade", eventSymbol=symbol,
+                                                 price=99, time=millis(-1))])
+                    if receipt:
+                        side = "bid_ts" if swap else "ask_ts"
+                        for raw in stream._state.values():
+                            raw[side] = (now + timedelta(seconds=receipt)).isoformat()
+                    registry = quotes.LiveQuoteRegistry()
+                    registry.set_session(stream, {})
+                    direct = registry.quote_payload(labels)["quotes"]
+                    store = price_history.RollingReferenceStore(clock=lambda: now)
+                    sink = Sink()
+                    prices.push_prices(sink, stream, entry.Counters(), registry, lane_context={},
+                                       rolling_store=store, now_utc=now)
+                    registry.clear_session("session_failed")
+                    cached = registry.quote_payload(labels)["quotes"]
+                    self.assertEqual(store.sample_count("BTC/USD"), int(sample))
+                    self.assertEqual(len(direct), len(labels))
+                    self.assertEqual(len(cached), len(labels))
+                    for rows in (direct, cached, [sink.payload["prices"][s] for s in labels]):
+                        for label, row in zip(labels, rows):
+                            last = trade and label != "SPY"
+                            self.assertEqual(row["price"], 99 if last else 101)
+                            self.assertEqual(bool(row.get("stale")), stale or (trade and label == "SPY"))
+                            self.assertNotIn("_midpoint_clocks", row)
+                            if right is None:
+                                self.assertIsNone(row["observed_at"])
+                    if left == -119:
+                        now += timedelta(seconds=2)
+                        try:
+                            aged = registry.quote_payload(labels)["quotes"]
+                            self.assertTrue(all(row.get("stale") for row in aged))
+                            self.assertFalse(any(row.get("stale") for row in cached))
+                        finally:
+                            now -= timedelta(seconds=2)
+
     def test_legacy_payload_keeps_its_exact_fields(self):
         payload = self.publish()
         self.assertNotIn("price_lane", payload)
@@ -395,6 +480,17 @@ class LaneRuntime(unittest.TestCase):
         self.assertEqual(health["option_symbols_subscribed"], 0)
         self.assertEqual(health["feed"]["connected"], True)
 
+    def test_health_counts_the_actual_payload_including_spy_and_missing_rows(self):
+        lane = self.make_lane(publish=prices.push_prices)
+        with patch.object(entry, "fetch_yf_prices_bounded", return_value={}), \
+                patch.dict(prices._last_prices, clear=True):
+            lane.cycle()
+        rows = self.sink.read("intraday/prices.json")["prices"]
+        self.assertIn("SPY", rows)
+        self.assertIsNone(rows["SPY"]["price"])
+        health = self.sink.read(entry.PRICE_LANE_HEALTH_KEY)
+        self.assertEqual(health["published_rows"], len(rows))
+
     def test_auth_failure_backs_off_and_respects_the_cycle_budget(self):
         frozen = [datetime(2026, 11, 9, 15, 0, tzinfo=UTC)]
         lane = self.make_lane(auth=TastyAuthError("oauth-token", detail="denied"),
@@ -406,6 +502,95 @@ class LaneRuntime(unittest.TestCase):
         self.assertEqual(delays[:2], [60, 120])
         self.assertTrue(all(delay <= 1800 for delay in delays), "backoff is capped")
         self.assertEqual(lane.health()["state"], "backing_off")
+
+    def test_rejected_grant_stops_without_republishing_or_leaking_detail(self):
+        lane = self.make_lane(auth=TastyAuthError("oauth-token", status=400,
+                                                detail="invalid_grant private-text"))
+        for _ in range(3):
+            lane.cycle()
+        health = lane.health()
+        self.assertEqual(len(self.auth_calls), 1)
+        self.assertEqual(health["state"], "grant_rejected")
+        self.assertIsNone(health["next_retry_at"])
+        self.assertEqual(health["last_error"], "tasty_auth:oauth-token:400:invalid_grant")
+        self.assertTrue(health["feed_stale"])
+        self.assertEqual(self.published, [])
+
+    def test_snapshot_clock_follows_feed_read_without_accepting_future_transport(self):
+        start = datetime(2026, 11, 9, 15, 0, tzinfo=UTC)
+        for delta, expected in ((0, False), (1, True), (-121000, True)):
+            with self.subTest(transport_offset_ms=delta):
+                clock = [start]
+                sample = start + timedelta(milliseconds=950)
+                feed = FakeFeed({"QQQ": dx_row("QQQ", 10, 9, start.isoformat())})
+                lane = self.make_lane(feed=feed, clock=lambda: clock[0], publish=prices.push_prices)
+
+                def read_health():
+                    clock[0] = sample
+                    return {"last_feed_event_time": sample + timedelta(milliseconds=delta)}
+
+                with patch.object(entry, "fetch_yf_prices_bounded", return_value={}), \
+                        patch.dict(prices._last_prices, clear=True), \
+                        patch.object(feed, "get_health", side_effect=read_health):
+                    lane.cycle()
+                    payload = self.sink.read("intraday/prices.json")
+                    health = self.sink.read(entry.PRICE_LANE_HEALTH_KEY)
+                    self.assertEqual(payload["feed_stale"], expected)
+                    self.assertEqual(health["feed_stale"], expected)
+                    self.assertEqual(payload["timestamp"], sample.isoformat())
+                    self.assertEqual(health["latest_price_observed_at"], start.isoformat())
+                    self.assertGreaterEqual(datetime.fromisoformat(health["last_success_at"]), sample)
+
+    def test_snapshot_dates_rolling_samples_by_event_across_the_open(self):
+        start = datetime(2026, 11, 9, 14, 29, 59, tzinfo=UTC)
+        snapshot = start + timedelta(seconds=1)
+        for age, stale in ((100, False), (-1, True)):
+            with self.subTest(provider_age_ms=age):
+                clock = [start]
+                event = snapshot - timedelta(milliseconds=age)
+                symbol = prices.PRICE_TICKERS["BTC/USD"]
+                raw = dx_row("BTC/USD", 101, 100, event.isoformat())
+                raw["last_ts"] = snapshot.isoformat()
+                feed = FakeFeed({symbol: raw})
+                store = price_history.RollingReferenceStore(clock=lambda: clock[0])
+                lane = self.make_lane(feed=feed, clock=lambda: clock[0],
+                                      publish=prices.push_prices, rolling_store=store)
+
+                def read_health():
+                    clock[0] = snapshot
+                    return {"last_feed_event_time": snapshot}
+
+                with patch.object(entry, "fetch_yf_prices_bounded", return_value={}), \
+                        patch.dict(prices._last_prices, clear=True), \
+                        patch.object(feed, "get_health", side_effect=read_health):
+                    lane.cycle()
+                    payload = self.sink.read("intraday/prices.json")
+                    btc = payload["prices"]["BTC/USD"]
+                    self.assertEqual(payload["timestamp"], snapshot.isoformat())
+                    self.assertEqual(payload["price_lane"]["sessions_by_label"]["QQQ"], "regular")
+                    self.assertEqual(btc["observed_at"], event.isoformat())
+                    self.assertEqual(btc["collector_received_at"], snapshot.isoformat())
+                    self.assertEqual(bool(btc.get("stale")), stale)
+                    self.assertEqual(payload["feed_stale"], stale)
+                    self.assertEqual(store.sample_count("BTC/USD"), int(not stale))
+                    if not stale:
+                        self.assertIn(price_history.bucket_for(event), store._samples["BTC/USD"])
+                        self.assertNotEqual(price_history.bucket_for(event), price_history.bucket_for(snapshot))
+
+    def test_health_ages_provider_time_independently_of_heartbeat(self):
+        now = [datetime(2026, 11, 9, 15, 0, tzinfo=UTC)]
+        for offset in (-300, 10, 0):
+            stamp = (now[0] + timedelta(seconds=offset)).isoformat()
+            feed = FakeFeed({"QQQ": dx_row("QQQ", 10, 9, stamp)})
+            lane = self.make_lane(feed=feed, clock=lambda: now[0], publish=prices.push_prices)
+            with patch.object(entry, "fetch_yf_prices_bounded", return_value={}), \
+                    patch.dict(prices._last_prices, clear=True), \
+                    patch.object(feed, "get_health", return_value={"last_feed_event_time": now[0]}):
+                lane.cycle()
+                self.assertEqual(self.sink.read("intraday/prices.json")["feed_stale"], offset != 0)
+                self.assertEqual(lane.health()["feed_stale"], offset != 0)
+        now[0] += timedelta(seconds=121)
+        self.assertTrue(lane.health()["feed_stale"])
 
     def test_feed_needing_reauth_is_replaced_with_a_bounded_budget(self):
         lane = self.make_lane()

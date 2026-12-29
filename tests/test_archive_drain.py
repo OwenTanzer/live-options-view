@@ -1,5 +1,5 @@
 """Offline tests. Every mutated path belongs to this test's TemporaryDirectory."""
-from contextlib import chdir, closing, redirect_stdout
+from contextlib import closing, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -10,6 +10,10 @@ import tempfile
 import unittest
 from unittest import mock
 
+if sys.platform != "linux" or sys.version_info < (3, 11):
+    raise unittest.SkipTest("archive drain fixture requires Linux and Python 3.11+")
+
+from contextlib import chdir
 from market_data.news import archive, reader
 from scripts.archive_drain import core, fixture, mediaflow, projection
 from scripts.archive_drain.__main__ import main
@@ -97,7 +101,7 @@ class DrainTest(unittest.TestCase):
         replay = self.command(self.root, COPY)
         self.assertEqual((replay["projection"], replay["puts"]), ("repaired", 0))
         with closing(sqlite3.connect(db_path)) as db:
-            db.execute("UPDATE drain_receipts SET receipt_key='stale'")
+            db.execute("UPDATE drain_receipts SET committed_at='stale'")
             db.commit()
         self.spool.rename("withheld")
         self.assertEqual(self.invoke("--restore")["projection"], "stale")
@@ -150,6 +154,97 @@ class DrainTest(unittest.TestCase):
         with mock.patch.object(fixture.PrivateRunStore, "get_versioned", damage):
             self.invoke(COPY, code=2)
         self.assertFalse((self.dest / "commit.json").exists())
+
+    def test_different_receipt_or_digest_quarantined_even_on_replay(self):
+        self.invoke(COPY)
+        with closing(sqlite3.connect(self.root / projection.DATABASE)) as db:
+            for column in ("receipt_key", "manifest_sha256"):
+                original = db.execute("SELECT * FROM drain_receipts").fetchone()
+                db.execute(f"UPDATE drain_receipts SET {column}='different'")
+                db.commit()
+                for flag in (COPY, "--replay-index"):
+                    report = self.command(self.root, flag, code=2)
+                    self.assertEqual(report["projection"], "conflict")
+                    self.assertEqual(db.execute(f"SELECT {column} FROM drain_receipts").fetchone(),
+                                     ("different",))
+                db.execute("UPDATE drain_receipts SET receipt_key=?, manifest_sha256=?", original[2:4])
+                db.commit()
+
+    def test_racing_insert_cannot_replace_conflicting_identity(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute(projection.CREATE)
+            db.execute(projection.UPSERT, ("p", "id", "first", "digest", "then"))
+            db.execute(projection.UPSERT, ("p", "id", "second", "digest", "now"))
+            self.assertEqual(db.execute(projection.LOOKUP, ("p", "id")).fetchone()[2:],
+                             ("first", "digest", "then"))
+
+    def test_lost_create_race_stops_after_verified_readback(self):
+        original = fixture.PrivateRunStore.put_if_absent
+
+        def compete(store, *args):
+            original(store, *args)
+            return False
+
+        with mock.patch.object(fixture.PrivateRunStore, "put_if_absent", compete):
+            result = self.invoke(COPY, code=2)
+        self.assertEqual(result["creates"], [])
+        self.assertEqual(result["create_races"], [next(iter(self.profile.files))])
+        self.assertEqual((result["gets"], result["in_doubt_bytes"]), (5, 0))
+        self.assertEqual(self.invoke(COPY)["puts"], 3)
+
+    def test_unexpected_sdk_error_keeps_durable_pending_record(self):
+        with mock.patch.object(fixture.PrivateRunStore, "put_if_absent",
+                               side_effect=RuntimeError("must not leak")):
+            result = self.invoke(COPY, code=2)
+        self.assertNotIn("must not leak", str(result))
+        self.assertGreater(result["in_doubt_bytes"], 0)
+        again = self.command(self.root, COPY, code=2)
+        self.assertEqual(again["ledger"]["unsettled_bytes"], result["in_doubt_bytes"])
+        self.assertEqual(again["puts"], 0)
+        self.assertFalse(list(self.dest.iterdir()))
+
+    def test_atomic_prepayment_survives_process_exit_and_retains_release(self):
+        self.meter.write_bytes(archive.encode_json(dict(fixture.METER, request_limit=37)))
+        result = self.command(self.root, COPY)
+        self.assertEqual(result["ledger"]["requests_prepaid"], 13)
+        self.assertEqual(result["ledger"]["attempted_bytes"], result["stored_bytes"])
+        self.assertEqual(result["ledger"]["unsettled_bytes"], 0)
+        again = self.command(self.root, COPY, code=2)
+        self.assertEqual(again["reason"], "request reserve exhausted")
+        self.assertNotIn("gets", again)
+
+    def test_torn_ledger_blocks_before_any_send(self):
+        (self.root / fixture.Ledger.name).write_bytes(b"[")
+        self.assertEqual(self.invoke(COPY, code=2)["reason"], "torn ledger")
+        self.assertFalse(list(self.dest.iterdir()))
+
+    def test_restore_calls_real_r2_reader_with_four_exact_keys(self):
+        self.invoke(COPY)
+        original = archive.R2ObjectStore.get_versioned
+        with mock.patch.object(archive.R2ObjectStore, "get_versioned",
+                               autospec=True, side_effect=original) as gets:
+            self.assertEqual(self.invoke("--restore")["restored"]["items"], 1)
+        self.assertEqual([c.args[1] for c in gets.call_args_list], list(self.profile.files))
+
+    def test_adapter_denies_403_excess_bytes_and_repeated_key(self):
+        class Denied(Exception):
+            response = {"Error": {"Code": "403"}}
+
+        client = mock.Mock()
+        key = next(iter(self.profile.files))
+        client.get_object.side_effect = Denied
+        store = fixture.ExactReads(client, "fixture-private", self.profile)
+        with self.assertRaises(Denied):
+            store.get_versioned(key)
+        with self.assertRaises(core.Hold):
+            store.get_versioned(key)
+        client.get_object.assert_called_once()
+        client.get_object.side_effect = None
+        stream = io.BytesIO(b"x" * 65537)
+        client.get_object.return_value = dict(Body=stream, ContentLength=65537, ETag="ignored")
+        with self.assertRaises(core.Hold):
+            fixture.ExactReads(client, "fixture-private", self.profile).get_versioned(key)
+        self.assertTrue(stream.closed)
 
     def test_no_live_expiry_or_delete_flags(self):
         for flag in ("--live", "--expire", "--delete", "--copy", "--feed", "--bucket"):
@@ -282,6 +377,9 @@ class DrainTest(unittest.TestCase):
             self.meter.write_bytes(archive.encode_json(dict(meter, cap_bytes=cap, request_limit=limit)))
             self.invoke(COPY, code=2)
             self.assertFalse(list(self.dest.iterdir()))
+            self.root = Path(fixture.initialize(self.profile))
+            self.dest = self.root / "private" / self.profile.prefix
+            self.meter = self.root / "meter.json"
         self.meter.write_bytes(archive.encode_json(dict(meter, cap_bytes=amount, request_limit=37)))
         self.assertTrue(self.invoke(COPY)["reclaim_eligible"])
 

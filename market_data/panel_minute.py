@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
 from .panel_prices import Capture, collect, crypto_time, utcnow, ET
 from .crypto_collector.publish import _error_code
@@ -14,6 +15,8 @@ from .crypto_collector import spot_receipts
 
 MAX_BYTES = 128 * 1024
 FEEDS = ("crypto", "nasdaq")
+MAX_CAPTURE_SECONDS = 55
+MAX_COMPLETION_LEAD = timedelta(seconds=2)
 
 
 def atomic(path, value):
@@ -137,6 +140,8 @@ def crypto_freshness(prices, assessed_at):
             bucket = row["freshness"] = "unknown_time"
         else:
             age = (assessed_at - observed).total_seconds()
+            if age < 0:
+                raise ValueError("Crypto assessment predates provider event")
             row["freshness"] = "fresh" if age <= 60 else "stale"
             bucket = "fresh" if age <= 60 else "stale_to_5m" if age <= 300 else "stale_over_5m"
             if stats["oldest_age_seconds"] is None or age > stats["oldest_age_seconds"]:
@@ -145,12 +150,31 @@ def crypto_freshness(prices, assessed_at):
     return {"assessed_at": assessed_at.isoformat(), "providers": providers}
 
 
-def publish(client, bucket, feed, candidate, now, *, crypto_receipts=None):
+def crypto_check_time(candidate, received_at, started):
+    """Wait once for a small cross-host completion lead. Never advance a clock."""
+    stamp = crypto_time(candidate.get("started_at"))
+    completed = crypto_time(candidate.get("completed_at"))
+    now = utcnow()
+    if stamp and completed and stamp <= received_at < completed:
+        lead = completed - received_at
+        delay = (completed - now).total_seconds()
+        if (lead <= MAX_COMPLETION_LEAD and now >= received_at and delay > 0
+                and (completed - stamp).total_seconds() <= MAX_CAPTURE_SECONDS
+                and time.monotonic() - started + delay < MAX_CAPTURE_SECONDS):
+            time.sleep(delay)
+            now = utcnow()
+    return now
+
+
+def publish(client, bucket, feed, candidate, now, *, crypto_receipts=None, received_at=None):
     if candidate.get("schema_version") != "panel_minute.v1" or candidate.get("feed") != feed:
         raise ValueError("Invalid capture identity")
     stamp = crypto_time(candidate.get("started_at"))
     completed = crypto_time(candidate.get("completed_at"))
-    if not stamp or not completed or not stamp <= completed <= now or (now - stamp).total_seconds() > 55:
+    if (not stamp or not completed or not stamp <= completed <= now
+            or (now - stamp).total_seconds() > MAX_CAPTURE_SECONDS
+            or (received_at is not None and not (
+                stamp <= received_at <= now and completed - received_at <= MAX_COMPLETION_LEAD))):
         print(json.dumps({
             "feed": feed, "outcome": "rejected_capture_time",
             "started_at": candidate.get("started_at"), "completed_at": candidate.get("completed_at"),
@@ -160,7 +184,21 @@ def publish(client, bucket, feed, candidate, now, *, crypto_receipts=None):
         raise ValueError("Expired or future minute capture")
     if not 0 < len(candidate["prices"]) <= (50 if feed == "crypto" else 150):
         raise ValueError("Bad coverage")
-    protect_observations(candidate, {"prices": {}}, feed, now)
+    # Waiting for the remote clock must never admit a post-arrival market event.
+    observed_by = received_at or now
+    previous_time = now
+
+    def publication_time(stage):
+        # Every sample is evidence, including the post-PUT acknowledgement.
+        # Never turn a clock regression into a fabricated availability time.
+        nonlocal previous_time
+        current = utcnow()
+        if current < previous_time:
+            raise ValueError(f"Crypto minute UTC regressed at {stage}")
+        previous_time = current
+        return current
+
+    protect_observations(candidate, {"prices": {}}, feed, observed_by)
     if not any(v["price_usd"] is not None for v in candidate["prices"].values()):
         raise ValueError("No priced rows")
     key = feed + "/prices.json"
@@ -179,25 +217,27 @@ def publish(client, bucket, feed, candidate, now, *, crypto_receipts=None):
     if previous:
         raw, etag = previous
         if feed == "crypto" and crypto_receipts is not None:
-            spot_receipts.reconcile(crypto_receipts, "minute", raw, utcnow())
+            spot_receipts.reconcile(crypto_receipts, "minute", raw, publication_time("readback"))
         prior = json.loads(raw)
         if crypto_time(prior["started_at"]) >= stamp:
             return "superseded"
         if crypto_time(prior["baseline_at"]) > crypto_time(candidate["baseline_at"]):
             return "older_baseline"
         condition = {"IfMatch": etag}
-        protect_observations(candidate, prior, feed, now)
+        protect_observations(candidate, prior, feed, observed_by)
     if feed == "crypto":
-        candidate["freshness_summary"] = crypto_freshness(candidate["prices"], utcnow())
+        candidate["freshness_summary"] = crypto_freshness(candidate["prices"], publication_time("assessment"))
     candidate["coverage"] = dict(Counter(v["freshness"] for v in candidate["prices"].values()))
     body = encode(candidate)
     attempt = None
     if feed == "crypto" and crypto_receipts is not None:
-        attempt = spot_receipts.prepare(crypto_receipts, "minute", body, utcnow())
+        attempt = spot_receipts.prepare(crypto_receipts, "minute", body, publication_time("preparation"))
     client.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json",
                       CacheControl="no-store", **condition)
     if attempt is not None:
-        spot_receipts.confirm(crypto_receipts, attempt, utcnow())
+        # If UTC regresses here, the object may exist. Leave the attempt
+        # unconfirmed until a subsequent read verifies the exact bytes.
+        spot_receipts.confirm(crypto_receipts, attempt, publication_time("confirmation"))
     return "published"
 
 
@@ -225,10 +265,13 @@ def main():
     if feed == "nasdaq" and not regular_session(json.loads((root / "sessions.json").read_bytes()), utcnow()):
         return
     hourly = root.parent / "optionsview-panel-publishers"
+    received_at = None
     if feed == "crypto":
+        started = time.monotonic()
         remote = (root / "msi-command.txt").read_text().strip()
         result = subprocess.run([str(hourly / "ssh-msi"), remote], capture_output=True,
                                 check=True, timeout=47)
+        received_at = utcnow()
         if len(result.stdout) > MAX_BYTES:
             raise ValueError("Remote capture exceeds limit")
         candidate = json.loads(result.stdout)
@@ -242,12 +285,20 @@ def main():
                           aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
                           aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
                           config=Config(connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1}))
-    outcome = publish(client, os.environ["NASDAQ_R2_BUCKET"], feed, candidate, utcnow(),
-                      crypto_receipts=root / "private" / "crypto-spot.sqlite3")
+    if feed == "crypto":
+        checked_at = crypto_check_time(candidate, received_at, started)
+        if time.monotonic() - started >= MAX_CAPTURE_SECONDS:
+            raise ValueError("Crypto minute validation deadline elapsed")
+    else:
+        checked_at = utcnow()
+    outcome = publish(client, os.environ["NASDAQ_R2_BUCKET"], feed, candidate, checked_at,
+                      crypto_receipts=root / "private" / "crypto-spot.sqlite3", received_at=received_at)
     report = dict(feed=feed, outcome=outcome, completed_at=candidate["completed_at"],
                   coverage=candidate["coverage"], calls=candidate["calls"],
                   failures=candidate["failures"], retry_after=candidate["retry_after"])
     if outcome == "published" and feed == "crypto":
+        report["linux_received_at"] = received_at.isoformat()
+        report["linux_checked_at"] = checked_at.isoformat()
         report["freshness_summary"] = candidate["freshness_summary"]
     print(json.dumps(report), flush=True)
 

@@ -4,6 +4,10 @@ const calendar = require('../site/squeeze-calendar.json');
 const { formatSqueezeScheduleStatus } = require('../site/shared.js');
 const { DataError, LIMITS, UUID, errorRecord } = require('./source');
 const overview = require('./overview');
+const feedHealth = require('./feed_health');
+const orderFlow = require('./order_flow');
+const termStructure = require('./term_structure');
+const treasury = require('./treasury_curve');
 
 const DATASETS = ['qqq_snapshot', 'spy_snapshot', 'scheduled_squeeze', 'options_returns', 'cross_market_overview', 'options_active', 'options_windows', 'crypto_snapshot', 'nasdaq_snapshot'];
 // Chain underlyings (#121). QQQ keeps its original artifact and dataset id, so
@@ -278,6 +282,10 @@ units.options_active = units.options_returns;
 units.nasdaq_snapshot = { price: 'USD/share', change: 'USD/share', percent_change: 'percentage points', market_cap: 'USD', volume: 'shares', change_1h_pct: 'percentage points', change_7d_pct: 'percentage points', 'index.level': 'index points', 'index.percent_change': 'percentage points' };
 units.options_windows = { '*_pct': 'fractional return (1 = 100%)', '*_entry, *_exit': 'USD/share', '*_ms': 'UTC epoch milliseconds', '*_entry_delay_from_boundary_s, *_exit_lead_before_close_s': 'seconds from the session boundary', '*_quote_age_s': 'seconds between quote observation and sample', '*_relative_spread': 'spread / midpoint', '*_size': 'contracts at quoted side', rank: 'producer ordinal rank within the selected basis', contracts_evaluated: 'contracts evaluated in this window, eligible plus excluded' };
 units.cross_market_overview = overview.units;
+units.qqq_order_flow = orderFlow.units;
+units.qqq_term_structure = termStructure.units;
+units.treasury_curve = treasury.units;
+units.feed_health = { age_seconds: 'seconds between the last evidence and this query', cadence_seconds: 'seconds between expected publications', late_after_seconds: 'age at which an expected feed is called late' };
 units.crypto_snapshot = { price: 'USD', high_24h: 'USD', low_24h: 'USD', change_24h_pct: 'percentage points', change_1h_pct: 'percentage points', change_7d_pct: 'percentage points', volume_24h: 'USD', market_cap: 'USD', rank: 'producer market-cap rank' };
 const warnings = {
   cross_market_overview: overview.warnings,
@@ -290,6 +298,10 @@ warnings.spy_snapshot = [...warnings.qqq_snapshot,
   'SPY RVOL reports insufficient_history/no_data until its own baseline has five completed collection sessions; QQQ baselines are never used for SPY.',
   'SPY is collected 0DTE only (no nearest-weekly archive). Live SPY collection must be observed before it is treated as supported in production.'];
 warnings.crypto_snapshot = ['A Coinbase price is never substituted for a CoinGecko price or vice versa; a missing source publishes a null price with status source_unavailable.', 'Rank, market cap and 1h/7d change are CoinGecko metadata, not the price basis.', 'Fear & Greed is best-effort; an unavailable feed publishes value null, never a fabricated value.', 'Crypto trades 24/7; freshness is judged against each provider observation time, not an equity session clock.'];
+warnings.feed_health = feedHealth.warnings;
+warnings.qqq_order_flow = orderFlow.warnings;
+warnings.qqq_term_structure = termStructure.warnings;
+warnings.treasury_curve = treasury.warnings;
 warnings.nasdaq_snapshot = ['Per-stock percent_change is Nasdaq\'s latest reported move (after-hours move after the close); the index percent_change is the regular-session move vs previous close. The two bases differ and are labelled on every row.',
   'Freshness is measured from Nasdaq\'s last-trade timestamp when published, else collector receipt; date-only stamps (as for NDX) carry no usable time.',
   'News headlines are evidence only; they do not establish a cause for any price move.',
@@ -310,9 +322,13 @@ class Consumer {
     source_mode: this.source.mode, retrieval_time: new Date(this.now()).toISOString(), producer_times: { observation: null, acquisition_start: null, acquisition_end: null, publication: null },
     status: 'missing', freshness: { status: 'unknown' }, coverage: null, units: units[dataset] || {}, warnings: [...(warnings[dataset] || [])], sources: q.evidence, pagination: null, errors: [] }; }
   async call(name, a = {}) {
+    if (name === 'one_clock_observations') {
+      try { return await this.source.observations(a); }
+      catch (e) { return {schema:'one-clock.observations.v1',status:'failed',errors:[errorRecord(e)]}; }
+    }
     const q = this.source.query();
     const marketDataset = supportedUnderlying(underlyingOf(a)) ? UNDERLYINGS[underlyingOf(a)].dataset : 'unsupported_underlying';
-    const dataset = ({market_context:marketDataset, squeeze_results:'scheduled_squeeze', return_rankings:'options_returns', active_rankings:'options_returns', window_rankings:'options_windows', market_overview:'cross_market_overview', crypto_snapshot:'crypto_snapshot', nasdaq_snapshot:'nasdaq_snapshot'})[name] || (name === 'discover_sources' ? 'source_catalog' : 'detail');
+    const dataset = ({market_context:marketDataset, squeeze_results:'scheduled_squeeze', return_rankings:'options_returns', active_rankings:'options_returns', window_rankings:'options_windows', market_overview:'cross_market_overview', crypto_snapshot:'crypto_snapshot', nasdaq_snapshot:'nasdaq_snapshot', feed_health:'feed_health', order_flow:'qqq_order_flow', qqq_term_structure:'qqq_term_structure', treasury_curve:'treasury_curve'})[name] || (name === 'discover_sources' ? 'source_catalog' : 'detail');
     let out = this.envelope(dataset, a, q);
     try {
       if (name === 'discover_sources') out = await this.discover(a, q, out);
@@ -324,6 +340,10 @@ class Consumer {
       else if (name === 'window_rankings') out = await this.window(a, q, out);
       else if (name === 'market_overview') out = await this.overview(a, q, out);
       else if (name === 'nasdaq_snapshot') out = await this.nasdaq(a, q, out);
+      else if (name === 'feed_health') out = await this.health(a, q, out);
+      else if (name === 'order_flow') out = await this.flow(a, q, out);
+      else if (name === 'qqq_term_structure') out = await this.termStructure(a, q, out);
+      else if (name === 'treasury_curve') out = await this.treasuryCurve(a, q, out);
       else if (name === 'result_detail') out = await this.detail(a, q, out);
       else throw new DataError('invalid_filter', 'Unknown tool.');
     } catch (e) { out.errors.push(errorRecord(e)); out.status = e.code === 'missing_artifact' ? 'missing' : 'failed'; }
@@ -354,6 +374,39 @@ class Consumer {
       out.errors.push(errorRecord(new DataError('excessive_response', 'Output limit exceeded; narrow filters or reduce limit.')));
     }
     return out;
+  }
+  async health(a, q, out) {
+    args(a, []);
+    const {rows, ...summary} = await feedHealth.read(q, this.now(), this.calendar);
+    Object.assign(out, summary, {rows});
+    out.coverage = {feeds: rows.length};
+    out.freshness = {status: 'per_row'};
+    // Every read failing is this service's problem, not a set of late feeds.
+    const failures = rows.filter(r => r.error && r.error.code !== 'missing_artifact');
+    if (failures.length === rows.length) out.errors = failures.map(r => r.error);
+    out.status = out.errors.length ? 'failed' : summary.attention.length ? 'partial' : 'available';
+    return out;
+  }
+  async flow(a, q, out) {
+    args(a, ['type','sort','limit','offset']); const {limit, offset} = page(a);
+    check(a.type === undefined || ['call','put'].includes(a.type), 'type must be call or put.', 'invalid_filter');
+    check(a.sort === undefined || orderFlow.SORTS.includes(a.sort), 'sort must be volume or strike.', 'invalid_filter');
+    const {rows, ...result} = await orderFlow.read(q, this.now(), a);
+    Object.assign(out, result); const paged = slice(rows, limit, offset);
+    out.rows = paged.rows; out.pagination = {...paged.pagination, sort: a.sort ?? 'volume'};
+    return out;
+  }
+  async termStructure(a, q, out) {
+    args(a, ['expiration','history_days']);
+    check(a.expiration === undefined || dates(a.expiration), 'Select a real YYYY-MM-DD expiration.', 'invalid_filter');
+    check(a.history_days === undefined || a.expiration !== undefined && Number.isInteger(a.history_days) && a.history_days >= 1 && a.history_days <= termStructure.MAX_HISTORY,
+      `history_days needs an expiration and must be 1..${termStructure.MAX_HISTORY}.`, 'invalid_filter');
+    return Object.assign(out, await termStructure.read(q, this.now(), exchangeDate(this.now()), csv, a));
+  }
+  async treasuryCurve(a, q, out) {
+    args(a, ['days']);
+    check(a.days === undefined || Number.isInteger(a.days) && a.days >= 1 && a.days <= treasury.MAX_DAYS, `days must be 1..${treasury.MAX_DAYS}.`, 'invalid_filter');
+    return Object.assign(out, await treasury.read(q, this.now(), exchangeDate, a.days));
   }
   async discover(a, q, out) {
     args(a, ['session']); if (a.session !== undefined) check(dates(a.session), 'Select a real YYYY-MM-DD session (2020..2100).', 'invalid_filter');
@@ -403,7 +456,7 @@ class Consumer {
       out.capabilities.push({ dataset: id, ...(chain ? {underlying: chain} : {}), producer_schema: chain ? 'unversioned collector snapshot (symbol-labeled since #121)' : id === 'scheduled_squeeze' ? 'schema_version=1/display_schema_version=1' : id === 'nasdaq_snapshot' ? 'schema_version=1, dataset nasdaq_snapshot' : 'oa203-returns-v1',
         availability: probe.error ? (probe.error.code === 'missing_artifact' ? 'missing_publication' : 'failed') : key ? 'available' : 'explicit_session_required',
         actual:probe.value ? chain?{underlying:chain,snapshot_timestamp:probe.value.timestamp,snapshot_key:probe.value.snapshot_key??null,session:probe.value.date}:id==='scheduled_squeeze'?{run_id:probe.value.run_id,archive:probe.value.archive,session:probe.value.session_date??null}:id==='nasdaq_snapshot'?{as_of:probe.value.as_of,listings:probe.value.universe?.listings??null,available:probe.value.coverage?.available??null,index_level:probe.value.index?.level??null,index_status:probe.value.index?.status??null}:{session:probe.value.trade_date,final:probe.value.final}:null,
-        freshness: probe.value ? chain ? age(probe.value.timestamp,this.now()) : id === 'scheduled_squeeze' ? {...age(probe.value.finished_at,this.now()),schedule_confirmation:'query squeeze_results for attempt/schedule/calendar status'} : id === 'nasdaq_snapshot' ? {...age(probe.value.as_of,this.now(),NASDAQ_STALE_SECONDS),basis:'collector receipt; hourly cadence'} : {status:'historical'} : {status:'unknown'},
+        freshness: probe.value ? chain ? age(probe.value.timestamp,this.now()) : id === 'scheduled_squeeze' ? await this.squeezeFreshness(q, probe.value) : id === 'nasdaq_snapshot' ? {...age(probe.value.as_of,this.now(),NASDAQ_STALE_SECONDS),basis:'collector receipt; hourly cadence'} : {status:'historical'} : {status:'unknown'},
         source_locator: key, error: probe.error, units: units[id], warnings: warnings[id],
         fields: chain ? ['symbol','timestamp','snapshot_key','underlying_market','rows'] : id === 'scheduled_squeeze' ? ['candidates','coverage','latest-attempt','latest-schedule','manifest','inputs','results'] : id === 'nasdaq_snapshot' ? ['symbol','name','price','change','percent_change','percent_change_basis','market_cap','rank','day_high','day_low','volume','change_1h_pct','change_7d_pct','news','status','index','coverage'] : ['summary','universe','leaderboard','qualified_ask_bid_v1','selected_contract_quote_path'],
         filters: chain ? ['underlying','expiry','type','strike','contract','limit','offset'] : id === 'scheduled_squeeze' ? ['limit','offset'] : id === 'nasdaq_snapshot' ? ['symbols','sort','limit','offset'] : ['session','underlying','type','view','limit','offset'],
@@ -436,8 +489,23 @@ class Consumer {
       historical_index:'explicit retained sweep only; no broad history listing'});
     out.underlyings = out.capabilities.filter(c => c.underlying).map(c => ({ symbol: c.underlying, dataset: c.dataset,
       availability: c.availability, default: c.underlying === 'QQQ', selector: 'market_context.underlying' }));
-    out.unsupported = ['shared_PCR','shared_max_pain','shared_reference_OI_skew','historical_VWAP_RVOL','account_trading_momentum','buy_only_Black_Scholes','private_accounts_positions_orders'];
+    out.observation_window = {tool:'one_clock_observations',schema:'one-clock.observations.v1',
+      measures:['price','skew','regime-flow','shortlist'],availability:'query required',max_window_ms:600000};
+    out.treasury_curve = {tool:'treasury_curve',dataset:'treasury_curve',source_locator:treasury.KEY,measures:['yields','change_bp','spreads_bp'],availability:'query required'};
+    out.term_structure = {tool:'qqq_term_structure',dataset:'qqq_term_structure',underlying:'QQQ',measures:['atm_iv','put_25_delta','call_25_delta','skew_25_delta'],availability:'query required'};
+    out.order_flow = {tool:'order_flow',dataset:'qqq_order_flow',underlying:'QQQ',windows_minutes:orderFlow.WINDOWS,availability:'query required'};
+    out.feed_health = {tool:'feed_health',scope:'every published feed judged against its own cadence and market hours'};
+    out.unsupported = ['shared_PCR','shared_max_pain','historical_VWAP_RVOL','account_trading_momentum','buy_only_Black_Scholes','private_accounts_positions_orders'];
     out.limits = LIMITS; out.status = out.capabilities.some(c => ['missing_publication','failed'].includes(c.availability)) ? 'partial' : 'available'; return out;
+  }
+  // Two scans a day are never 'fresh' against a 120-second age rule, so the
+  // catalog uses the same slot-aware status as squeeze_results.
+  async squeezeFreshness(q, pointer) {
+    const {value: attempt} = await q.optionalJson(feedHealth.SQUEEZE.attempt), {value: schedule} = await q.optionalJson(feedHealth.SQUEEZE.schedule);
+    const state = feedHealth.squeezeState(pointer, attempt, schedule, this.calendar, this.now());
+    const {observed_at, age_seconds} = age(pointer.finished_at, this.now());
+    return {status: state.status === 'ok' ? 'fresh' : state.status === 'late' ? 'stale' : state.status, observed_at, age_seconds, stale_after_seconds: null,
+      basis: 'latest due 09:00 or 12:00 ET exchange slot', message: state.message};
   }
   // Field ages are measured at retrieval, so a detail call reports the same
   // fields as market_context, aged to the detail's own retrieval time.

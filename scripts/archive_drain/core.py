@@ -28,8 +28,7 @@ class Profile:
     recovery: int = 32 * 1024
 
 
-def capacity(mount, expected, free, inodes, *, peak, backlog, recovery):
-    require(mount == expected, "wrong writer mount")
+def capacity(mount, free, inodes, *, peak, backlog, recovery):
     require(all(type(v) is int and v >= 0 for v in (free, inodes, peak, backlog, recovery)),
             "unknown capacity")
     floor = peak + backlog + recovery
@@ -53,7 +52,7 @@ def reserve(meter, stored, missing, requests):
                 <= meter["cap_bytes"], "storage reserve exhausted")
 
 
-def drain(profile, store, mode, meter, recheck, report):
+def drain(profile, store, mode, meter, recheck, report, ledger=None):
     """Caller holds the exclusive namespace lock through return. No automatic PUT retry."""
     keys = list(profile.files)
     manifest, receipt = keys[-2:]
@@ -62,7 +61,11 @@ def drain(profile, store, mode, meter, recheck, report):
     # transient read retry across the whole run. Keep one extra op for recovery.
     reserve(meter, 0, 0, len(keys) + 1)
     report["meter"] = meter
-    report.update(gets=0, puts=0, put_bytes=0, in_doubt_bytes=0)
+    report.update(gets=0, puts=0, creates=[], create_races=[], put_bytes=0, in_doubt_bytes=0)
+    copying = mode == "copy-fixture"
+    if copying:
+        require(ledger is not None, "missing ledger")
+        ledger.append("requests", len(keys) + 1)
     retried = False
 
     def read(key):
@@ -86,6 +89,8 @@ def drain(profile, store, mode, meter, recheck, report):
         return body
 
     verified = {key: read(key) for key in keys}
+    if ledger is not None:
+        ledger.reconcile(verified, copying)
     missing = [k for k in keys if verified[k] is None]
     delta = sum(len(profile.files[k]) for k in missing)
     stored = sum(len(body) for body in verified.values() if body is not None)
@@ -104,19 +109,26 @@ def drain(profile, store, mode, meter, recheck, report):
             report.update(state="ready_to_copy")
             return
         require(mode == "copy-fixture", "copy disabled")
+        ledger.append("requests", 2 * len(missing))
         for key in missing:
             recheck()
             body = profile.files[key]
+            ledger.append("send", key)
             report["in_doubt_bytes"] = len(body)
             report["puts"] += 1
             report["put_bytes"] += len(body)
             # A lost response stops the run. On restart the versioned inventory
             # resolves it. A lost create race still requires byte verification.
-            store.put_if_absent(key, body, "application/gzip" if key.endswith(".gz") else "application/json")
+            kind = "application/gzip" if key.endswith(".gz") else "application/json"
+            created = store.put_if_absent(key, body, kind)
+            require(type(created) is bool, "unknown conditional result")
+            report["creates" if created else "create_races"].append(key)
             verified[key] = read(key)
             require(verified[key] is not None, "missing readback")
             report["stored_bytes"] += len(body)
+            ledger.append("verified", key)
             report["in_doubt_bytes"] = 0
+            require(created, "conditional create race, recheck ownership")
     report["restored"] = profile.restore(verified)
     recheck()
     return verified[receipt]

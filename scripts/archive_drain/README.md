@@ -54,8 +54,9 @@ store or credential option. Keep generated directories out of commits.
   A successful reload and archive-mode query must return the expected revision.
 * The receipt on private storage is authoritative. [Projection SQL](projection.py)
   stores only profile, run ID, receipt key, manifest SHA-256 and committed time
-  in `fixture-d1.sqlite`. Copy replay repairs a missing or stale row after
-  verification. With the spool withheld, restore stays read-only and replay-index
+  in `fixture-d1.sqlite`. Replay repairs missing rows and stale commit times after
+  verification. Conflicting receipt keys or manifest hashes block the run
+  and preserve the old row. With the spool withheld, restore stays read-only and replay-index
   repairs from the four objects alone using the fixture marker and budget.
   Check the projection field independently. Unavailable leaves the archive valid
   and the index outstanding. No D1 migration, KV, pointer-based archive trust
@@ -64,8 +65,13 @@ store or credential option. Keep generated directories out of commits.
   other keys, reservations and uncertain storage separately from historical
   PUT bytes and monthly requests. Reserve all missing bytes plus a recovery
   floor, request overhead and one cleanup operation before writing. The local
-  lock releases on close without a quota call. Retry costs, billed usage and
-  cross-process reservations require a real provider-specific ledger in a pilot.
+  lock releases on close without a quota call. The fixture ledger serializes cooperating
+  copy processes under that lock. It appends and fsyncs request reservations
+  and per-key send intent before I/O. It conservatively keeps unused request
+  credits charged. A torn log or absent previously sent object holds the run.
+  Inspect, restore and replay-index use only local reads for archive access.
+  One disposable budget epoch is supported, with no cross-host coordination,
+  provider billing integration or tamper-resistant ledger.
   Space uses fstatvfs on the opened run and destination. The illustrative
   229,376-byte floor sums peak chunk, bounded backlog and recovery, with at
   least 16 free inodes. Banana models /data shrinking from 500,000 to 100,000
@@ -92,3 +98,52 @@ the old index and producer pinned. Stop on disagreement, timeout, pressure,
 unknown ownership or changed protection. Disable the canary, ignore the
 projection and retain all evidence. Verify supervised and natural receipts
 under the approved cadence before any activation decision.
+
+## December 29 handoff and staged adoption
+
+The existing News writer already sends the archive to private R2. Its
+[budget hook](../../market_data/news/budget.py) charges attempted PUT bytes
+before transmission. Failed attempts, retries and repeated writes to one key
+can increase that total without increasing retained bytes. The reported
+19,999,999,934 out of 20,000,000,000 leaves 66 bytes against a 71-byte
+fence release. Another export cannot restore that allowance. The separate
+#479 fix prepays cleanup before taking ownership. Its presence on master
+does not establish installation or release of a stranded fence. Banana's
+suspended full 5 GB volume instead needs a verified writer mount and local
+retention decision. Neither incident authorizes deleting evidence.
+
+1. **Reconcile under a separate operational approval.** Wait for the News
+   recovery owner to report the writer quiescent and the fence disposition.
+   Pin the deployed revision, timer state, recovery copies and old index.
+   Take a consistent meter snapshot. Inventory authorized private and public
+   scopes separately to the last page, including versions, incomplete uploads
+   and unresolved sends. Match exact keys, lengths and digests to receipts.
+   Missing permission, drift or ambiguous writes remain held. Record a reviewed
+   opening occupancy plus outstanding reservations, with the previous ledger
+   preserved. Never zero historical request or attempt counters.
+2. **Read-only canary.** Obtain explicit data access, retention and reuse
+   authority for one sealed run. Independently pin the two object hashes,
+   sizes, manifest digest, receipt identity, revision and cutoff. Approve a
+   private read-only client with per-request timeouts and SDK retries disabled.
+   Allow four exact GETs, no list or writes. Require independent archive-mode
+   replay of the expected revision. This CLI exercises the real R2ObjectStore
+   interface with a local transport. It lacks a live binding, an independently
+   supplied production manifest and a bounded decompressor for external input.
+3. **One authorized writer.** Measure peak growth, inode and byte headroom,
+   restore speed and operation limits. Use a single transactional authority
+   for all writers sharing the allowance. Atomically reserve net new retained
+   bytes, request attempts, staging and cleanup before sending. Journal intent
+   by immutable key and digest, settle only after authoritative readback,
+   retain ambiguous charges and reconcile after crashes. A remote PUT cannot
+   participate in a local database transaction. Keep a separate attempt and
+   monthly cost history. Trial one approved synthetic run, at most four
+   conditional creates, eight reads, zero automatic retries, no public output.
+4. **Projection and recovery.** Approve the D1 schema and one-row budget
+   separately. Withhold the spool and projection, verify archive restore and
+   rebuild the row. Compare the previous index and repeat with zero object
+   writes. On conflict stop, preserve both identities and ignore the projection.
+5. **Retention gate.** Confirm supervised and natural receipts and throughput
+   above growth. Recheck owner release, same file identity, no open writer,
+   pending work, quarantine, rollback pin or compliance hold. Independently
+   approve a bounded local cleanup trial only then. Disable the canary on
+   error and retain both archive and local evidence. No cleanup code here.

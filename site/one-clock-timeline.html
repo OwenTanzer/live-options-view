@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>One Clock · Observation timeline · Options View</title>
+  <link rel="stylesheet" href="/one-clock-timeline.css">
+</head>
+<body>
+<header>
+  <a href="/">← OPTIONS VIEW</a>
+  <span>RESEARCH &nbsp; / &nbsp; ONE CLOCK</span>
+</header>
+<main>
+  <div class="intro">
+    <h1>One Clock</h1>
+    <p>What became knowable, and when?</p>
+    <a id="history" href="/#clock-regime">Open Historical</a>
+  </div>
+  <form id="window">
+    <label>Instrument<input id="instrument" maxlength="15" autocomplete="off" required></label>
+    <label>New York date<input id="session" type="date" required></label>
+    <label>From · ET<input id="from" type="text" placeholder="12:00:00.000" maxlength="12" required></label>
+    <label>Through · ET<input id="through" type="text" placeholder="12:01:21.171" maxlength="12" required></label>
+    <button class="apply">Read window</button>
+  </form>
+  <nav aria-label="Replay examples">
+    <span>Try a replay</span>
+    <button id="noon">QQQ · Dec 22</button>
+    <button id="before">XRX · 1 ms before</button>
+    <button id="after">XRX · publication</button>
+    <span>Up to 10 min · inclusive</span>
+  </nav>
+  <p id="message" role="status" aria-live="polite">Reading the archive…</p>
+  <section id="results" hidden>
+    <div class="scope"><h2 id="title"></h2><span id="count"></span></div>
+    <details id="coverage">
+      <summary id="summary"></summary>
+      <div id="sources"></div>
+    </details>
+    <div class="desk">
+      <section aria-label="Observations in availability order">
+        <div class="legend"><b>Available · ET ↓</b><span>○ Event &nbsp; ━ &nbsp; ◆ Available</span></div>
+        <div class="scale" aria-hidden="true"><span id="start"></span><span id="end"></span></div>
+        <ol id="tape"></ol>
+        <p id="empty" hidden></p>
+        <div id="paging">
+          <button id="prev">← Previous page</button><span id="position"></span><button id="next">Next page →</button>
+        </div>
+        <p class="note">Times mark source eligibility. Observer receipt may be later or unknown. Age is measured at the window end.</p>
+      </section>
+      <aside aria-label="Observation inspector" id="inspect">
+        <div class="kicker" id="index"></div>
+        <h2 id="name" tabindex="-1"></h2>
+        <p id="context"></p>
+        <dl id="times"></dl>
+        <p id="publication"></p>
+        <div class="tools">
+          <button id="record" aria-pressed="true">Record</button>
+          <button id="response" aria-pressed="false">MCP page</button>
+          <button id="copy">Copy JSON</button>
+          <a id="save" download="one-clock.json">Save</a>
+        </div>
+        <p id="what"></p>
+        <pre id="json" tabindex="0" aria-label="Exact structured JSON"></pre>
+        <button id="back">↑ Return to selection</button>
+      </aside>
+    </div>
+  </section>
+  <noscript>JavaScript is required to request historical observations.</noscript>
+</main>
+<script type="module" src="/js/one-clock-timeline.js"></script>
+</body>
+</html>

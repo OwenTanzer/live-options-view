@@ -28,7 +28,7 @@ from .config import (
     PRICE_LANE_HEALTH_SECS, PRICE_LANE_MAX_AUTH_CYCLES,
     PRICE_LANE_MAX_BACKOFF_SECS, PRICE_LANE_MIN_BACKOFF_SECS,
     PRICE_LANE_CONTRACT_REFRESH_SECS, PRICE_LANE_RETRY_WINDOW_SECS,
-    PRICE_LANE_TIMESALE,
+    PRICE_LANE_TIMESALE, STALE_FEED_SECS,
     CONTRACT_RESOLVE_RETRY_MIN_SECS, CONTRACT_RESOLVE_RETRY_MAX_SECS, R2_BUCKET,
     log,
 )
@@ -36,7 +36,7 @@ from .feed import DXLinkFeed
 from .oauth import TastyAuthError, tasty_auth
 from .price_history import RollingReferenceStore
 from .price_sessions import (
-    ExchangeCalendarUnavailable, build_equity_calendar, lane_summary,
+    ExchangeCalendarUnavailable, build_equity_calendar,
     lane_summary_payload, session_for, session_start_for,
 )
 from .overview_sources import futures_snapshot, resolution_status
@@ -132,6 +132,7 @@ class PriceLane:
         self._calendar_day = None
         self._backoff = LaneBackoff()
         self._state = "starting"
+        self._publication = {}
         self._last_error: Optional[str] = None
         self._last_cycle_at: Optional[datetime] = None
         self._last_success_at: Optional[datetime] = None
@@ -180,6 +181,9 @@ class PriceLane:
         """Authenticate/connect if needed, publish once, and return idle delay."""
         now = self._clock()  # production clock is UTC; keep it for history/publication
         now_et = now.astimezone(ET)
+        if self._state == "grant_rejected":
+            self._write_health(now)
+            return PRICE_LANE_MAX_BACKOFF_SECS
         self._last_cycle_at = now
         try:
             calendar = self._calendar_for(now_et)
@@ -189,7 +193,6 @@ class PriceLane:
             # equity session labels rather than guessing.
             calendar = None
             self._last_error = f"exchange_calendar_unavailable:{exc}"
-        summary = lane_summary(now_et, calendar)
         self._summary_payload = lane_summary_payload(now_et, calendar)
         try:
             self._ensure_feed()
@@ -200,22 +203,29 @@ class PriceLane:
                     self._btc.schedule_refresh(self._feed, self._resolution_token(now), now)
                 except Exception:
                     self._btc.status = "subscription_unavailable"
-            published = self._publish_once(now, now_et, calendar, summary)
+            published = self._publish_once(calendar)
             self._published_rows = published
             if self._rolling is not None:
                 # Throttled inside the store; this is the restart-persistence
                 # path for the bounded crypto history.
                 self._rolling.persist()
-            self._mark_success(now)
+            self._mark_success(self._clock())
             return self._cadence
         except TastyAuthError as exc:
-            return self._fail(f"tasty_auth:{exc.phase}", now, auth_failure=True)
+            reason = f"tasty_auth:{exc.phase}:{exc.status}:{exc.category}"
+            return self._fail(reason, now, auth_failure=True, rejected=exc.grant_rejected)
         except Exception as exc:
             return self._fail(f"{type(exc).__name__}", now)
 
-    def _publish_once(self, now: datetime, now_et: datetime, calendar, summary) -> int:
+    def _publish_once(self, calendar) -> int:
         if self._feed is None:
             raise RuntimeError("price_lane_feed_unavailable")
+        # Feed events may advance while setup runs or between the reads.
+        # Date the copied inputs from our clock, never from a provider value.
+        snapshot = self._feed.get_state(), self._feed.get_health()
+        now = self._clock()
+        now_et = now.astimezone(ET)
+        self._summary_payload = lane_summary_payload(now_et, calendar)
         sessions = {}
         session_starts = {}
         for label in list(PRICE_TICKERS) + ["SPY"]:
@@ -230,16 +240,19 @@ class PriceLane:
             "writer_id": self._writer_id,
             "summary": self._summary_payload,
             "sessions": sessions,
+            "publication": self._publication,
             "session_starts": session_starts,
-            "mode": summary["mode"],
+            "mode": self._summary_payload["mode"],
         }
         counters = getattr(self, "_counters", None)
         if counters is None:
             counters = _entry.Counters()
             self._counters = counters
-        self._publish(self._s3, self._feed, counters, self._quote_registry,
-                      lane_context=context, rolling_store=self._rolling, now_utc=now)
-        return len(PRICE_TICKERS)
+        # The published object also carries SPY outside PRICE_TICKERS.
+        # Count actual rows (including explicit gaps), never inferred successes.
+        return self._publish(self._s3, self._feed, counters, self._quote_registry,
+                             lane_context=context, rolling_store=self._rolling,
+                             now_utc=now, feed_snapshot=snapshot)
 
     # -- connection ----------------------------------------------------------
     def _calendar_for(self, now_et: datetime):
@@ -327,7 +340,10 @@ class PriceLane:
             self._auth_cycles += 1
             auth = self._auth(self._token_manager)
         except Exception as exc:
-            log.warning(f"price lane resolution token refresh failed: {type(exc).__name__}")
+            if isinstance(exc, TastyAuthError):
+                log.error(f"resolution auth {exc.phase} status={exc.status} category={exc.category}")
+            else:
+                log.warning(f"price lane resolution token refresh failed: {type(exc).__name__}")
             return (self._auth_payload or {}).get("access_token")
         # Persist the renewed credentials for every later REST attempt. The live
         # feed keeps the streamer token it connected with; the refreshed payload
@@ -491,7 +507,8 @@ class PriceLane:
         self._next_retry_at = None
         self._write_health(now)
 
-    def _fail(self, reason: str, now: datetime, auth_failure: bool = False) -> float:
+    def _fail(self, reason: str, now: datetime, auth_failure: bool = False,
+              rejected: bool = False) -> float:
         delay = self._backoff.fail()
         self._consecutive_failures += 1
         self._last_error = reason
@@ -505,16 +522,27 @@ class PriceLane:
                     feed.stop()
                 except Exception:
                     pass
-        log.error(f"price lane cycle failed ({reason}); retry in {int(delay)}s")
+        if rejected:
+            self._state = "grant_rejected"
+            self._next_retry_at = None
+            delay = PRICE_LANE_MAX_BACKOFF_SECS
+            log.critical(f"price lane blocked ({reason}), verify read-only authorization")
+        else:
+            log.error(f"price lane cycle failed ({reason}); retry in {int(delay)}s")
         self._write_health(now, force=True)
         return delay
 
     def health(self) -> dict:
         feed_health = self._feed.get_health() if self._feed is not None else None
+        observed = self._publication.get("observed_at")
+        stale = (self._state != "streaming" or self._publication.get("feed_stale", True)
+                 or observed is None or not 0 <= (self._clock() - observed).total_seconds() <= STALE_FEED_SECS)
         return {
             "state": self._state,
             "writer_id": self._writer_id,
             "last_cycle_at": _iso(self._last_cycle_at),
+            "latest_price_observed_at": _iso(observed),
+            "feed_stale": stale,
             "last_success_at": _iso(self._last_success_at),
             "last_error": self._last_error,
             "consecutive_failures": self._consecutive_failures,

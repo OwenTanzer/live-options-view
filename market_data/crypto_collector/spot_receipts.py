@@ -43,9 +43,12 @@ def reconcile(database, stream, body, now):
         return
     with closing(sqlite3.connect(database)) as db, db:
         db.execute(SCHEMA)
+        # A new process may still have a clock behind the original attempt.
+        # Matching bytes alone cannot establish an earlier availability.
+        at = utc_key(now)
         db.execute("""UPDATE spot_attempts SET confirmed=? WHERE confirmed IS NULL AND digest=?
-            AND id=(SELECT MAX(id) FROM spot_attempts WHERE stream=?)""",
-                   (utc_key(now), hashlib.sha256(body).hexdigest(), stream))
+            AND started<=? AND id=(SELECT MAX(id) FROM spot_attempts WHERE stream=?)""",
+                   (at, hashlib.sha256(body).hexdigest(), at, stream))
 
 
 def read_as_of(database, cutoff):

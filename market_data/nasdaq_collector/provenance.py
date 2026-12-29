@@ -6,8 +6,8 @@ Mirrors the live-market collector's sidecar shape (see
 (``published``, or ``not_published`` with a reason), per-stock
 ``price_basis``, ``provider_observed_at``, ``freshness`` and the source
 label, plus the snapshot's as-of time. A missing sidecar means unknown
-provenance; a stale or source-unavailable stock is labelled, never filled
-with a substituted price.
+provenance; Yahoo regular-session fallback rows retain their separate
+provider identity and observation time.
 """
 
 from __future__ import annotations
@@ -29,8 +29,11 @@ def build_provenance(snapshot, publication_status="not_published",
     stocks = {}
     for row in snapshot.get("stocks", []):
         stocks[row["symbol"]] = {
+            "price_provider": row.get("price_provider"),
+            "source_symbol": row.get("source_symbol"),
             "price_basis": row.get("price_basis"),
             "provider_observed_at": row.get("provider_observed_at"),
+            "collector_received_at": row.get("collector_received_at"),
             "freshness": row.get("freshness"),
             "status": row.get("status"),
         }
@@ -50,11 +53,15 @@ def build_provenance(snapshot, publication_status="not_published",
         "index_changes": snapshot.get("index_changes"),
         "index": {
             "symbol": index.get("symbol"),
+            "price_provider": index.get("price_provider"),
+            "source_symbol": index.get("source_symbol"),
             "price_basis": index.get("price_basis"),
             "provider_observed_at": index.get("provider_observed_at"),
+            "collector_received_at": index.get("collector_received_at"),
             "freshness": index.get("freshness"),
             "status": index.get("status"),
         },
         "stocks": stocks,
+        **({"price_coverage": snapshot["price_coverage"]} if "price_coverage" in snapshot else {}),
         "coverage": snapshot.get("coverage"),
     }

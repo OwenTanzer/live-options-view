@@ -409,7 +409,8 @@ def test_rate_limited_carries_retry_after():
 def test_fetch_newer_refreshes_the_newest_stored_bar():
     raw = _raw_intraday("2026-08-10", 100)
     session = FakeTiingoSession({("intraday", "AAPL"): raw})
-    client = TiingoClient(token="fake-token", session=session)
+    # Keep the fixture inside the rolling 120-day lookback.
+    client = TiingoClient(token="fake-token", session=session, today=NOW.date())
     bars, _ = client.fetch_base("AAPL", "1m", max_pages=1)
     assert len(bars) == 100
     after = bars[-1]["t"]

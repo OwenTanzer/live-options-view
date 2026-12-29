@@ -27,7 +27,7 @@ def main(argv=None):
         else:
             mode = "restore" if args.restore else "copy-fixture" if args.copy_fixture else "inspect"
             fixture.run(args.fixture, "replay-index" if args.replay_index else mode, report)
-    except (Hold, OSError, ValueError, TypeError, RecursionError) as exc:
+    except Exception as exc:  # Preserve accounting even on unexpected SDK/reader errors.
         report.update(state="protected", reclaim_eligible=False,
                       reason=str(exc) if isinstance(exc, Hold) else type(exc).__name__)
     if "mode" in report:

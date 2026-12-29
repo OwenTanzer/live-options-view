@@ -26,9 +26,9 @@ UPSERT = """
 INSERT INTO drain_receipts (profile, run_id, receipt_key, manifest_sha256, committed_at)
 VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(profile, run_id) DO UPDATE SET
-    receipt_key = excluded.receipt_key,
-    manifest_sha256 = excluded.manifest_sha256,
     committed_at = excluded.committed_at
+WHERE drain_receipts.receipt_key = excluded.receipt_key
+  AND drain_receipts.manifest_sha256 = excluded.manifest_sha256
 """
 
 
@@ -36,11 +36,14 @@ def project(db, row, repair):
     current = db.execute(LOOKUP, row[:2]).fetchone()
     if current == row:
         return "current"
+    if current is not None and current[2:4] != row[2:4]:
+        return "conflict"
     if not repair:
         return "missing" if current is None else "stale"
     with db:
         db.execute(UPSERT, row)
-    require(db.execute(LOOKUP, row[:2]).fetchone() == row, "index readback failed")
+    if db.execute(LOOKUP, row[:2]).fetchone() != row:
+        return "conflict"
     return "repaired"
 
 

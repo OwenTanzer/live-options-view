@@ -3,6 +3,7 @@ import sys
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -188,28 +189,20 @@ def test_per_side_quote_timestamps_and_registry_lifecycle():
 
 
 def test_prices_feed_stale_flags():
-    # Populate every configured DXLink ticker so this unit test never reaches
-    # the external yfinance fallback.
-    state = {
-        symbol: {"bid": 100.0, "ask": 100.2, "prev_close": 99.0}
-        for symbol in collector.PRICE_TICKERS.values()
-    }
-
-    stale_s3 = FakeS3()
-    collector.push_prices(
-        stale_s3,
-        FakeFeed(state=state, last_event_time=datetime.now(timezone.utc) - timedelta(seconds=collector.STALE_FEED_SECS + 5)),
-        collector.Counters(),
-    )
-    assert_equal(stale_s3.json_objects("intraday/prices.json")[-1]["feed_stale"], True, "stale price flag")
-
-    fresh_s3 = FakeS3()
-    collector.push_prices(
-        fresh_s3,
-        FakeFeed(state=state, last_event_time=datetime.now(timezone.utc)),
-        collector.Counters(),
-    )
-    assert_equal(fresh_s3.json_objects("intraday/prices.json")[-1]["feed_stale"], False, "fresh price flag")
+    now = datetime(2026, 12, 23, 15, 4, tzinfo=timezone.utc)
+    old = now - timedelta(seconds=collector.STALE_FEED_SECS + 5)
+    for heartbeat, observation, expected in (
+        (old, now, True), (now, None, True), (now, old, True), (now, now, False),
+    ):
+        state = {"QQQ": {"last": 100.0, "last_ts": now.isoformat(),
+                         "last_observed_at": observation.isoformat() if observation else None}}
+        sink = FakeS3()
+        with patch.object(collector, "fetch_yf_prices_bounded", return_value={}), \
+                patch.dict(collector._last_prices, clear=True):
+            collector.push_prices(sink, FakeFeed(state=state, last_event_time=heartbeat),
+                                  collector.Counters(), now_utc=now)
+        assert_equal(sink.json_objects("intraday/prices.json")[-1]["feed_stale"],
+                     expected, f"heartbeat={heartbeat}, provider={observation}")
 
 
 def test_last_known_price_preserves_observation_time():

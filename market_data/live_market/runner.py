@@ -15,7 +15,7 @@ import tempfile
 import secrets
 import threading
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from queue import Queue
 
 import market_data.live_market as _entry  # entry indirection for main()'s test patch points
@@ -42,7 +42,8 @@ from .config import (
     past_stop,
 )
 from .feed import DXLinkFeed
-from .oauth import OAuthTokenManager, TastyAuthError, tasty_auth
+from .oauth import OAuthTokenManager, TastyAuthError, startup_authenticate, tasty_auth
+from .sessions import _session_is_eligible
 from .tiers import classify_tier
 from .chain import load_chain, load_collection_chains
 from .steo import eia_steo_loop
@@ -137,7 +138,15 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
     QQQ_SESSION.rvol_baseline = load_rvol_baseline(s3, QQQ_SESSION)
     QQQ_SESSION.rvol_today = {}
 
-    auth    = tasty_auth(token_manager)
+    def window_open(delay):
+        at = datetime.now(ET) + timedelta(seconds=delay)
+        return at.date() == today and _session_is_eligible(at)
+
+    # Only initial authentication can repeat. Never replay a partial session.
+    auth = startup_authenticate(
+        lambda: tasty_auth(token_manager), window_open,
+        (300, 900) + (1800,) * 18, log.warning,
+    )
     from .overview_sources import resolve_futures
     resolve_futures(auth["access_token"])
     tier    = classify_tier(today)

@@ -1,7 +1,8 @@
 'use strict';
 
 // This module is the market-artifact I/O boundary. No credential/environment lookup,
-// Worker API, directory listing, provider request, or client-selected URL.
+// directory listing, provider request, or client-selected URL. The only Worker
+// route is the exact public read-only observation window.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const https = require('node:https');
@@ -9,6 +10,11 @@ const zlib = require('node:zlib');
 const { createHash } = require('node:crypto');
 
 const ORIGIN = 'https://pub-4d5c916b8cb74ffb8c0abd7dfadb02cf.r2.dev';
+// News pages live in their own public bucket (backend/browser-data.js
+// NEWS_R2_ORIGIN). Only the fixed index is readable here.
+const NEWS_ORIGIN = 'https://pub-102bfd9119094f0092ad5c4c0a204200.r2.dev';
+const NEWS_INDEX_KEY = 'news/v2/views/index.json';
+const originFor = key => key === NEWS_INDEX_KEY ? NEWS_ORIGIN : ORIGIN;
 const LIMITS = Object.freeze({ artifact_bytes: 4 * 1024 * 1024, expanded_artifact_bytes: 48 * 1024 * 1024, query_bytes: 64 * 1024 * 1024,
   output_bytes: 256 * 1024, requests: 12, timeout_ms: 15000, rows: 50, path_sweeps: 6,
   input_bytes: 16384, references: 64, reference_bytes: 16 * 1024 * 1024, reference_ttl_ms: 15 * 60 * 1000,
@@ -16,7 +22,7 @@ const LIMITS = Object.freeze({ artifact_bytes: 4 * 1024 * 1024, expanded_artifac
   csv_rows: 10000, csv_columns: 192, csv_cell_chars: 4096 });
 const PATH_LINE_BYTES = 64 * 1024;
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const KEY = new RegExp('^(?:crypto/latest\\.json|intraday/(?:spy/)?latest\\.json|intraday/prices\\.json|nasdaq/latest\\.json|nasdaq/latest\\.provenance\\.json|squeeze-scanner/v1/scheduled/(?:latest(?:-attempt|-schedule)?\\.json|runs/' + UUID + '/(?:manifest|results|inputs)\\.json)|oa203/scanner/\\d{4}-\\d{2}-\\d{2}/(?:summary\\.json|universe\\.json|leaderboard\\.csv|qualified_ask_bid_v1\\.csv|sweeps/(?:manifest\\.jsonl|sweep_\\d{4}\\.jsonl\\.gz)|inprogress/(?:latest(?:-attempt)?\\.json|sweep_\\d{4}(?:\\.json|/rev_[0-9a-f]{64}/(?:summary\\.json|leaderboard\\.csv|qualified_ask_bid_v1\\.csv|manifest\\.jsonl))))|oa203/windows/oa203-windows-v1/(?:weekly_cheapest/weekly-\\d{4}-W\\d{2}-cheapest|weekly_fixed/weekly-\\d{4}-W\\d{2}-fixed|weekly_cheapest_best_exit/weekly-\\d{4}-W\\d{2}-cheapest_best_exit|overnight/overnight-\\d{4}-\\d{2}-\\d{2}_\\d{4}-\\d{2}-\\d{2}|sessions_2/sessions2-\\d{4}-\\d{2}-\\d{2}_\\d{4}-\\d{2}-\\d{2}|sessions_3/sessions3-\\d{4}-\\d{2}-\\d{2}_\\d{4}-\\d{2}-\\d{2})/(?:summary\\.json|rankings\\.csv|paths\\.csv\\.gz|latest\\.json))$');
+const KEY = new RegExp('^(?:manifest\\.json|raw/weekly/\\d{8}/qqq_chain_\\d{8}_\\d{12}\\.csv|crypto/latest\\.json|intraday/(?:spy/)?latest\\.json|intraday/(?:prices|health|price_lane_health|treasury_curve)\\.json|order-flow/qqq/(?:v1/recent|regime/v1/\\d{13})\\.json|news/v2/views/index\\.json|nasdaq/latest\\.json|nasdaq/latest\\.provenance\\.json|squeeze-scanner/v1/scheduled/(?:latest(?:-attempt|-schedule)?\\.json|runs/' + UUID + '/(?:manifest|results|inputs)\\.json)|oa203/scanner/\\d{4}-\\d{2}-\\d{2}/(?:summary\\.json|universe\\.json|leaderboard\\.csv|qualified_ask_bid_v1\\.csv|sweeps/(?:manifest\\.jsonl|sweep_\\d{4}\\.jsonl\\.gz)|inprogress/(?:latest(?:-attempt)?\\.json|sweep_\\d{4}(?:\\.json|/rev_[0-9a-f]{64}/(?:summary\\.json|leaderboard\\.csv|qualified_ask_bid_v1\\.csv|manifest\\.jsonl))))|oa203/windows/oa203-windows-v1/(?:weekly_cheapest/weekly-\\d{4}-W\\d{2}-cheapest|weekly_fixed/weekly-\\d{4}-W\\d{2}-fixed|weekly_cheapest_best_exit/weekly-\\d{4}-W\\d{2}-cheapest_best_exit|overnight/overnight-\\d{4}-\\d{2}-\\d{2}_\\d{4}-\\d{2}-\\d{2}|sessions_2/sessions2-\\d{4}-\\d{2}-\\d{2}_\\d{4}-\\d{2}-\\d{2}|sessions_3/sessions3-\\d{4}-\\d{2}-\\d{2}_\\d{4}-\\d{2}-\\d{2})/(?:summary\\.json|rankings\\.csv|paths\\.csv\\.gz|latest\\.json))$');
 
 class DataError extends Error {
   constructor(code, message, key = null) { super(message); this.code = code; this.key = key; }
@@ -39,7 +45,7 @@ function publicRead(key, remaining, timeout, request = https.get, onResponse = (
   return new Promise((resolve, reject) => {
     let settled = false;
     const fail = e => { if (!settled) { settled = true; reject(e); } };
-    const req = request(ORIGIN + '/' + key, { headers: { Accept: '*/*', 'Cache-Control': 'no-cache' } }, res => {
+    const req = request(originFor(key) + '/' + key, { headers: { Accept: '*/*', 'Cache-Control': 'no-cache' } }, res => {
       if (res.statusCode !== 200) {
         fail(new DataError(res.statusCode === 404 ? 'missing_artifact' : res.statusCode === 429 ? 'rate_limited' : 'upstream_failure',
           `Public artifact returned HTTP ${res.statusCode}; redirects are never followed.`, key));
@@ -103,11 +109,52 @@ async function selectWeeklyPath(raw, symbol, key, deadline, remainingBytes) {
 }
 
 class Source {
-  constructor({ directory = null, publicAccess = false, read = null } = {}) {
+  constructor({ directory = null, publicAccess = false, read = null, observationFetch = null } = {}) {
     if (!directory && !publicAccess && !read) throw new Error('Choose an explicit fixture directory or --public.');
     this.directory = directory && path.resolve(directory);
     this.mode = directory ? 'local_artifacts' : read ? 'injected_test_artifacts' : 'public_anonymous';
+    this.observationFetch = observationFetch ?? (this.mode==='public_anonymous' ? fetch : null);
     this.reader = read; // injectable only from code for hermetic tests
+  }
+  async observations(args) {
+    const {parseScope, ROUTE, VERSION} = await import('../site/shared/one-clock-observation-query.js');
+    const invalid = () => new DataError('invalid_filter','Invalid One Clock window.');
+    if (!args || typeof args.session!=='string' || typeof args.instrument!=='string' ||
+        !Number.isSafeInteger(args.from) || !Number.isSafeInteger(args.through) ||
+        ('limit' in args && !Number.isSafeInteger(args.limit)) ||
+        ('cursor' in args && typeof args.cursor!=='string') ||
+        Object.keys(args).some(k=>!['session','instrument','from','through','limit','cursor'].includes(k))) throw invalid();
+    const params = new URLSearchParams(args);
+    const scope = parseScope(params);
+    if (!scope) throw invalid();
+    if (!this.observationFetch) throw new DataError('missing_artifact','No observation fixture configured.');
+    const url = new URL(ROUTE,'https://options.moopertonic.net');
+    url.search = params.toString();
+    let response;
+    try {
+      response = await this.observationFetch(url,{method:'GET',redirect:'error',credentials:'omit',
+        headers:{Accept:'application/json'},signal:AbortSignal.timeout(LIMITS.timeout_ms)});
+    } catch { throw new DataError('upstream_failure','Observation service unavailable.'); }
+    if (response.status===409) throw new DataError('snapshot_changed','Restart this window without a cursor.');
+    if (response.status!==200 || !response.headers.get('content-type')?.startsWith('application/json'))
+      throw new DataError('upstream_failure','Observation service unavailable.');
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      if ((size+=chunk.length)>LIMITS.output_bytes) throw new DataError('excessive_response','Observation limit exceeded.');
+      chunks.push(chunk);
+    }
+    const page = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const [pin,position] = scope.cursor?.split('.') ?? [page.pagination?.snapshot,'0'];
+    if (page.schema!==VERSION || !['partial','unavailable'].includes(page.status) ||
+        !/^[a-f0-9]{64}$/.test(pin) || page.pagination?.snapshot!==pin || page.pagination.offset!==+position ||
+        ['session','instrument','from','through','limit'].some(k=>page.query?.[k]!==scope[k]) ||
+        !Array.isArray(page.coverage) || !Array.isArray(page.rows) || page.rows.length>scope.limit ||
+        page.rows.some(row=>row.instrument!==scope.instrument || row.session!==scope.session ||
+          row.origin!=='recorded' || !Number.isSafeInteger(row.availableAt) || !Number.isSafeInteger(row.eventAt) ||
+          row.availableAt<scope.from || row.availableAt>scope.through || row.eventAt>row.availableAt))
+      throw new DataError('incompatible_schema','Unexpected observation response or scope.');
+    return page;
   }
   query() {
     const started = Date.now(); let requests = 0, bytes = 0;
@@ -152,7 +199,7 @@ class Source {
       bytes += raw.length;
       if (cutoff !== null && (!Number.isSafeInteger(availableAt) || availableAt < 1e12 || availableAt > cutoff))
         throw new DataError('unavailable_at_cursor', 'This retained revision has no qualifying availability evidence at the requested cutoff.', key);
-      const entry = { locator: key, link: this.mode === 'public_anonymous' ? ORIGIN + '/' + key : null,
+      const entry = { locator: key, link: this.mode === 'public_anonymous' ? originFor(key) + '/' + key : null,
         retrieval_time: new Date().toISOString(), bytes: raw.length, retrieved_sha256: hash(raw),
         checksum_verification: 'not_verified_against_producer' };
       if (cutoff !== null) {
@@ -187,6 +234,6 @@ class Source {
 function errorRecord(e, key = null) {
   return { code: e.code || 'incompatible_schema', message: e instanceof DataError ? e.message : 'Artifact does not satisfy the supported contract.', locator: e.key || key };
 }
-module.exports = { Source, DataError, LIMITS, ORIGIN, UUID, hash, permitted, publicRead, revisionReceipt, errorRecord };
+module.exports = { Source, DataError, LIMITS, ORIGIN, NEWS_ORIGIN, NEWS_INDEX_KEY, UUID, hash, permitted, publicRead, revisionReceipt, errorRecord };
 
 

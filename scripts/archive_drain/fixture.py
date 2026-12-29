@@ -12,6 +12,8 @@ import tempfile
 from market_data.news import archive
 from market_data.news.launch import FENCE_KEY
 from . import mediaflow, projection
+from .reservation import Ledger
+from .readback import DirectoryClient, ExactReads
 from .core import capacity, drain, require
 
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
@@ -57,7 +59,7 @@ def read_file(parent, name, limit=65536):
 def space(fd, mount, profile):
     stats = os.fstatvfs(fd)
     return dict(device=os.fstat(fd).st_dev, **capacity(
-        mount, mount, stats.f_bavail * stats.f_frsize, stats.f_favail,
+        mount, stats.f_bavail * stats.f_frsize, stats.f_favail,
         peak=profile.max_chunk, backlog=profile.backlog, recovery=profile.recovery))
 
 
@@ -75,7 +77,8 @@ def writer_capacity(writer, mounts):
     names = [name for name in mounts if path.is_relative_to(name)]
     require(names, "writer filesystem unknown")
     mount = max(names, key=len)
-    return capacity(mount, "/data", *mounts[mount], peak=65536, backlog=131072, recovery=32768)
+    require(mount == "/data", "wrong writer mount")
+    return capacity(mount, *mounts[mount], peak=65536, backlog=131072, recovery=32768)
 
 
 class PrivateRunStore:
@@ -151,6 +154,7 @@ def initialize(profile):
     with directory_cwd(root.name) as fd, directory(fd, "private/" + profile.prefix) as dest:
         _, ids, _ = snapshot(fd, profile)
         (root / "fixture.json").write_bytes(fixture_marker(profile, fd, dest))
+        (root / Ledger.name).touch(mode=0o600, exist_ok=False)
         (root / "meter.json").write_bytes(archive.encode_json(METER))
         (root / "seal.json").write_bytes(archive.encode_json(seal(profile, ids, dest)))
     return root.name
@@ -214,10 +218,21 @@ def run(name, mode, report):
                 require(read_file(root, "seal.json") == control, "seal or hold changed")
                 require(snapshot(root, profile)[1] == ids, "source identity changed")
 
+        receipt_key = profile.prefix + "commit.json"
+        report["projection"] = projection.reconcile(root, profile, receipt_key,
+                                                     profile.files[receipt_key], False)
+        require(report["projection"] != "conflict", "projection identity conflict, quarantine")
         store = PrivateRunStore(dest, profile)
-        receipt = drain(profile, store, mode, meter, recheck, report)
+        ledger = None
+        reader = store
+        if mode in ("restore", "replay-index"):
+            reader = ExactReads(DirectoryClient(store), "fixture-private", profile)
+        else:
+            ledger = Ledger(root, read_file(root, Ledger.name), profile, meter, report)
+        receipt = drain(profile, reader, mode, meter, recheck, report, ledger)
         if receipt is not None:
             repair = mode in ("copy-fixture", "replay-index") and space(root, "index", profile)["ready"]
             report["projection"] = projection.reconcile(root, profile, report["receipt_key"], receipt, repair)
+            require(report["projection"] != "conflict", "projection identity conflict, quarantine")
             recheck()
             report.update(state="verified", reclaim_eligible=mode in ("inspect", "copy-fixture"))

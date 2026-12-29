@@ -10,6 +10,11 @@ const scannerCutoff = {as_of_ms:{type:'integer',minimum:1000000000000,descriptio
 const date = str('^\\d{4}-\\d{2}-\\d{2}$');
 const type = {type:'string',enum:['call','put']};
 const schema = (properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
+const timestamp = {type:'integer',minimum:1000000000000,description:'UTC epoch milliseconds, inclusive'};
+const observationTool = ['one_clock_observations','Read a window of up to 10 minutes of public source availability in one New York session. Native chain price/skew, QQQ flow samples and scheduled shortlist changes. Partial coverage. Pass the same scope and limit with pagination.next as cursor.',schema({
+    session:date,instrument:str('^[A-Z][A-Z0-9.-]{0,14}$'),from:timestamp,through:timestamp,
+    limit:{type:'integer',minimum:1,maximum:20,default:20},cursor:str('^[a-f0-9]{64}[.][1-9][0-9]{0,2}$')
+  },['session','instrument','from','through'])];
 const tools = [
   ['discover_sources','Discover fixed market datasets, source availability, units, limits and unsupported producer capabilities.',schema({session:date})],
   ['market_context','Read the latest QQQ or SPY underlying context and a bounded chain page (underlying defaults to QQQ; no other symbol is substituted). Field timestamps and unknown Greeks/quote times remain explicit.',schema({...paging,underlying:{type:'string',enum:['QQQ','SPY'],default:'QQQ'},expiry:date,type,strike:{type:'number',exclusiveMinimum:0,maximum:100000},contract:str('^[A-Z0-9.]{1,10}\\d{6}[CP]\\d{8}$')})],
@@ -21,10 +26,15 @@ const tools = [
   ['nasdaq_snapshot','Read the latest NASDAQ-100 snapshot (the current listings plus NDX) with per-stock news and explicit source-unavailable rows. Per-stock percent_change is Nasdaq\'s latest reported move (after-hours move after the close); the index percent_change is the regular-session move vs previous close. The two bases are labelled differently and are never reconciled. Freshness is measured from Nasdaq\'s last-trade timestamp when published, else collector receipt, on an hourly cadence.',schema({...paging,symbols:{type:'array',minItems:1,maxItems:50,items:str('^[A-Z][A-Z0-9.-]{0,9}$')},sort:{type:'string',enum:['strip','percent_desc','percent_asc'],default:'strip'}})],
   ['result_detail','Follow a server-issued reference for up to 15 minutes; the 64-reference/16 MiB cache may evict it sooner. Repeat the originating query after expiry, eviction or restart. Snapshot uses retained JSON; squeeze reads three exact run members; return path pages at most six sweeps, with change detection and byte limits. Window rows pin the summary/rankings and verify the matching paths row.',schema({...paging,reference:str('^[0-9a-f-]{36}$')},['reference'])],
   ['crypto_snapshot','Read the latest hourly crypto price snapshot: dynamic top 50 by market-cap rank (39 verified coins on fallback) with per-coin source, as-of time and freshness, plus the read-only trend-pattern section. A Coinbase price is never substituted for a CoinGecko price or vice versa.',schema({...paging,symbol:str('^[A-Z0-9]{1,10}$'),source:{type:'string',enum:['coinbase','coingecko']}})],
+  ['feed_health','Read one status row per published feed: ok, idle (market closed), pending, degraded, late, missing, failed or unknown. Each feed is judged against its own cadence and market hours, with the evidence time and the reason. Call this before treating a stale-looking value as a fault.',schema({})],
+  ['order_flow','Read a bounded QQQ option-trade summary: session call and put volume with inferred buy/sell sides, direction over the last 5, 15, 30 and 60 minutes, premium for the newest trades only, collection gaps, and contracts paged by volume or strike. Totals, never raw prints. Side is inferred, not reported.',schema({...paging,type,sort:{type:'string',enum:['volume','strike'],default:'volume'}})],
+  ['qqq_term_structure','Read at-the-money IV, 25-delta put and call IV and 25-delta skew for each published QQQ expiration after today, with quote receipt times and the strikes used. Set expiration and history_days for the last capture of each recent day. Computed from two-sided quotes; tenors that are not collected are listed as missing.',schema({expiration:date,history_days:{type:'integer',minimum:1,maximum:8,description:'Requires expiration.'}})],
+  ['treasury_curve','Read the official U.S. Treasury daily par yield curve, 1 month to 30 years, newest day first, with the change from the previous published day and the 2s10s, 5s30s and 3m10y spreads in basis points. End-of-day values with a date, not live yields.',schema({days:{type:'integer',minimum:1,maximum:40,default:5}})],
+  observationTool,
 ].map(([name,description,inputSchema])=>({name,description,inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true}}));
 
 class Protocol {
-  constructor(consumer) { this.consumer=consumer;this.initialized=false;this.ready=false; }
+  constructor(consumer, {allowance=null}={}) { this.consumer=consumer;this.allowance=allowance;this.initialized=false;this.ready=false; }
   async handle(message) {
     const id=message?.id ?? null;
     const error=(code,message)=>({jsonrpc:'2.0',id,error:{code,message}});
@@ -46,6 +56,8 @@ class Protocol {
       const p=message.params;
       if(!object(p)||Object.keys(p).some(k=>!['name','arguments','_meta'].includes(k))||!tools.some(t=>t.name===p.name)||(p.arguments!==undefined&&!object(p.arguments)))return error(-32602,'Unknown tool or invalid call.');
       const value=await this.consumer.call(p.name,p.arguments??{});
+      // Only the hosted service has a shared request allowance; null elsewhere.
+      if(p.name==='feed_health')value.request_allowance=this.allowance?this.allowance():null;
       return {jsonrpc:'2.0',id,result:{content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value,isError:value.status==='failed' && value.errors.length>0}};
     }
     return error(-32601,'Method not found.');

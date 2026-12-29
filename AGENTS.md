@@ -24,6 +24,22 @@ configuration and historical receipts do not prove current provider state.
 Read only the facts needed for the action at hand; do not turn routine site work
 into a fresh infrastructure audit.
 
+## One Clock MCP releases and Stocks data rights
+
+- **Live One Clock reader (#491).** The [isolated MCP publisher](.github/workflows/publish-market-mcp-one-clock-484.yml)
+  reconstructs the reviewed source tree from a pinned baseline and the #484
+  delta. Keep the source and tag guards intact. Pull requests verify the build.
+  Manual dispatch publishes the image and verifies the registry digest.
+  Check the running consumer and connected tool separately from image publication.
+  Site, API and collector releases remain independent.
+- **Offline Stocks selector (#496).** The staged `source_preview.py` under
+  `market_data/nasdaq_collector/` tests Nasdaq, Tastytrade and Yahoo selection
+  with synthetic inputs only. Production Stocks uses Nasdaq with the labeled
+  Yahoo regular-session fallback (#490). Keep Tastytrade disconnected from
+  this selector and publisher until rights for recurring collection and
+  retention, and separately for display and redistribution, are established.
+  Read-only API access alone does not establish either permission.
+
 ## Keep site releases independent of capture
 
 - Ordinary site releases use the protected staged asset workflow,

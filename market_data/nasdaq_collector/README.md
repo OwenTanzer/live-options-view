@@ -69,7 +69,14 @@ measurement, and the snapshot never lets a reader confuse them.
 
 ## Session model
 
-US equity sessions, weekdays 09:30–16:00 America/New_York.
+Snapshot `as_of` and `generated_at` use the assessment time after collection.
+Each priced row keeps its own `collector_received_at` and, when known,
+`provider_observed_at`. A future freshness anchor has unknown age. The sidecar's
+`latest_published_at` records acknowledgement of the snapshot write. The
+sidecar is a separate write and can fail independently.
+
+US equity sessions run weekdays 09:30–16:00 America/New_York, with a
+13:00 close on November 27 and December 24 in 2026.
 `market_status` is `open` only inside those hours on a non-holiday
 weekday; otherwise `closed` with a reason (`weekend`, `holiday_2026`,
 `outside_hours`). The embedded holiday calendar covers **2026 only**
@@ -115,3 +122,27 @@ and dynamic membership (live-list parsing, the added/removed diff, the
 embedded fallback, and an end-to-end `collect()` with a fake session). No test touches a
 provider or R2.
 
+
+## Offline three-source preview
+
+`source_preview.preview` is a synthetic test of Nasdaq primary, Tastytrade
+snapshot second, Yahoo regular-session third. It consumes a #490-shaped
+fixture and optional simulated by-type response batches. No credentials,
+network adapter, live activation switch, storage, or publishing path are
+included. The production collector and minute overlay never import it.
+
+The staging policy accepts a positive last value with a provider update no
+more than 60 seconds old during regular hours. The update describes a
+snapshot and does not date the last trade. Output deliberately omits Nasdaq
+percentage moves, cap, rank and market membership claims from broker data.
+
+The [Open API agreement](https://assets.tastyworks.com/production/documents/open_api_terms_and_conditions.pdf)
+§8(2–4, 6, 10–11) restricts use to the permitted purpose, excludes broad
+market subscriptions for collection, and limits redistribution including
+substitutable derived data. A successful read is insufficient evidence of
+either permission. Before adding any live adapter, establish whether a
+written grant covers repeated collection and retention of 101 equities
+and NDX for owner research. Separately establish whether Tastytrade and
+the relevant exchanges or data providers permit anonymous display, archive
+access and downstream API/MCP redistribution, including any delay or
+attribution requirements. No such grant has been verified.
