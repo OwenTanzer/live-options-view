@@ -16,7 +16,7 @@ const contract = (q1, q5, low, U, prints = 3) => { const total = [...q1, ...q5, 
 function payload() {
   return { lastReceived: LAST, cap: 2048,
     rows: [{ t: LAST, size: 2, price: 1.5, symbol: 'QQQ261229C00600000', type: 'C' }, { t: LAST - 30000, size: 1, price: 2, symbol: 'QQQ261229P00600000', type: 'P' }],
-    session: { day: '2026-12-29', first: OPEN + 5, last: LAST, prints: 9, gaps: [], rebuilt: { status: 'rebuilt', session_open: OPEN },
+    session: { day: '2026-12-29', first: OPEN + 5, last: LAST, prints: 9, gaps: [], rebuilt: { status: 'rebuilt', session_open: OPEN, at: OPEN - 40000, through: null, segments: 0 },
       contracts: { QQQ261229C00600000: contract([100, 40], [20, 10], [3, 2], 1), QQQ261229C00605000: contract([10, 5], [0, 0], [0, 0], 0), QQQ261229P00600000: contract([30, 50], [5, 5], [1, 1], 2) } } };
 }
 // bullish = calls bought + puts sold = 130 + 55; bearish = calls sold + puts bought = 55 + 35
@@ -77,8 +77,36 @@ test('early in the session a window starts at the open; an incomplete history is
 
 test('a collection gap marks only the windows it touches', async () => {
   const store = files(); store[KEY].session.gaps = [{ start: LAST - 25 * 60000, end: LAST - 24 * 60000, reason: 'stream_gap' }];
+  for (const minutes of [5, 15]) store[sample(at(minutes))].partial = true; // the producer flags every sample after a gap
   const out = await setup(store).consumer.call('order_flow');
+  assert.deepEqual(out.windows.map(w => w.reasons), [['earlier_gap_outside_window'], ['earlier_gap_outside_window'], ['collection_gap_inside_window'], ['collection_gap_inside_window']]);
   assert.deepEqual(out.windows.map(w => w.status), ['ok', 'ok', 'partial', 'partial']); assert.equal(out.coverage.gaps[0].reason, 'stream_gap'); assert.equal(out.status, 'partial');
+});
+
+test('a partial baseline is a window caveat unless continuity is established', async () => {
+  // CM-32's review case: only the five-minute sample is partial and the session now records no gap.
+  let store = files(); store[sample(at(5))].partial = true;
+  let out = await setup(store).consumer.call('order_flow');
+  assert.deepEqual([windowOf(out, 5).status, windowOf(out, 5).reasons, windowOf(out, 5).flow.bullish], ['partial', ['baseline_incomplete'], 5]);
+  assert.deepEqual([15, 30, 60].map(m => windowOf(out, m).status), ['ok', 'ok', 'ok']); assert.equal(out.status, 'partial');
+  const early = { start: OPEN, end: OPEN + 600000, reason: 'collector_restart:rebuilt' };
+  for (const [reason, change] of [
+    ['the history was rebuilt after the sample', s => { s.gaps = [early]; s.rebuilt.at = at(5) + 60000; }],
+    ['the rebuild failed', s => { s.gaps = [early]; s.rebuilt.status = 'rebuild_failed'; }],
+    ['the rebuild time is not published', s => { s.gaps = [early]; delete s.rebuilt.at; }]]) {
+    store = files(); store[sample(at(5))].partial = true; change(store[KEY].session); out = await setup(store).consumer.call('order_flow');
+    assert.deepEqual([windowOf(out, 5).status, windowOf(out, 5).reasons], ['partial', ['baseline_incomplete']], reason);
+  }
+  store = files(); store[KEY].session.gaps = [early]; store[sample(at(5))].partial = true; out = await setup(store).consumer.call('order_flow');
+  assert.deepEqual([windowOf(out, 5).status, windowOf(out, 5).reasons], ['ok', ['earlier_gap_outside_window']]);
+  assert.equal(out.status, 'partial', 'the session itself still has a gap');
+  store = files(); delete store[sample(at(5))].partial; out = await setup(store).consumer.call('order_flow');
+  assert.deepEqual([windowOf(out, 5).status, windowOf(out, 5).reasons], ['unavailable', ['sample_does_not_match_session']]);
+});
+
+test('a session file without contracts is named, not shown as a quiet market', async () => {
+  const store = files(); store[KEY].session.contracts = {}; for (const k of Object.keys(store)) if (k !== KEY) Object.assign(store[k], { bullish: 0, bearish: 0, unclassified: 0 });
+  const out = await setup(store).consumer.call('order_flow'); assert.equal(out.status, 'partial'); assert.ok(out.coverage.problems.includes('no_contracts'));
 });
 
 test('premium is given for the newest trades only and never invented for the session', async () => {

@@ -48,13 +48,22 @@ function side(rows) {
 const direction = (bullish, bearish, unclassified) => ({ bullish, bearish, unclassified, total: bullish + bearish + unclassified,
   bullish_share: share(bullish, bullish + bearish) });
 
+// The producer marks a sample partial when any gap or incomplete rebuild came
+// before it. The trades it lacks cancel out of the difference only if the totals
+// now still lack the same ones: every recorded gap ended before the sample, and
+// the last rebuild finished before it too. Anything else is not established.
+function continuous(session, from) {
+  return session.rebuilt?.status === 'rebuilt' && stamp(session.rebuilt.at) && session.rebuilt.at <= from &&
+    session.gaps.length > 0 && session.gaps.every(g => g.end !== null && g.end <= from);
+}
+
 // Difference between the session totals now and the producer sample nearest to
 // `minutes` earlier. A missing sample falls back one minute, then the window is
 // unavailable; nothing is interpolated and `seconds` states the real length.
 async function windowFlow(q, minutes, session, totals, through, open) {
   const base = { minutes, status: 'unavailable', reasons: [], from: null, through: iso(through), seconds: null, flow: null };
   const target = through - minutes * MINUTE;
-  let from, start;
+  let from, start, caveat = null;
   if (open !== null && target <= open) {
     if (session.rebuilt?.status !== 'rebuilt') return { ...base, reasons: ['session_history_incomplete'] };
     [from, start] = [open, { bullish: 0, bearish: 0, unclassified: 0 }]; base.reasons.push('session_shorter_than_window');
@@ -63,16 +72,19 @@ async function windowFlow(q, minutes, session, totals, through, open) {
       const key = `order-flow/qqq/regime/v1/${minute}.json`, probe = await q.optionalJson(key), v = probe.value;
       if (probe.error?.code === 'missing_artifact') continue;
       if (probe.error) return { ...base, reasons: [probe.error.code] };
-      const valid = object(v) && v.session === session.day && stamp(v.capturedAt) && v.capturedAt >= minute && v.capturedAt < minute + 2 * MINUTE &&
+      const valid = object(v) && v.session === session.day && stamp(v.capturedAt) && v.capturedAt >= minute && v.capturedAt < minute + 2 * MINUTE && typeof v.partial === 'boolean' &&
         ['bullish', 'bearish', 'unclassified'].every(k => count(v[k]) && v[k] <= totals[k]);
       if (!valid) return { ...base, reasons: ['sample_does_not_match_session'] };
-      [from, start] = [v.capturedAt, v]; break;
+      [from, start] = [v.capturedAt, v];
+      if (v.partial) caveat = continuous(session, from) ? 'earlier_gap_outside_window' : 'baseline_incomplete';
+      break;
     }
     if (from === undefined) return { ...base, reasons: ['sample_not_published'] };
   }
   const gap = session.gaps.some(g => g.start < through && (g.end ?? Infinity) > from);
   if (gap) base.reasons.push('collection_gap_inside_window');
-  return { ...base, status: gap ? 'partial' : 'ok', from: iso(from), seconds: (through - from) / 1000,
+  if (caveat) base.reasons.push(caveat);
+  return { ...base, status: gap || caveat === 'baseline_incomplete' ? 'partial' : 'ok', from: iso(from), seconds: (through - from) / 1000,
     flow: direction(totals.bullish - start.bullish, totals.bearish - start.bearish, totals.unclassified - start.unclassified) };
 }
 
@@ -93,8 +105,8 @@ async function read(q, now, { type = null, sort = 'volume' } = {}) {
   const through = session.last ?? p.lastReceived, open = stamp(session.rebuilt?.session_open) ? session.rebuilt.session_open : null;
   const windows = [];
   for (const minutes of WINDOWS) windows.push(await windowFlow(q, minutes, session, totals, through, open));
-  const evidence = FEED.read(p), verdict = judge({ ...evidence, lateAfter: FEED.lateAfter, window: FEED.window }, now);
-  const strikes = all.map(r => r.strike), problems = [...evidence.problems, ...(session.gaps.length ? ['collection_gaps_today'] : [])];
+  const { empty, ...evidence } = FEED.read(p), verdict = judge({ ...evidence, lateAfter: FEED.lateAfter, window: FEED.window }, now);
+  const strikes = all.map(r => r.strike), problems = [...empty, ...evidence.problems, ...(session.gaps.length ? ['collection_gaps_today'] : [])];
   const rows = all.filter(r => !type || r.type === type)
     .sort((a, b) => (sort === 'volume' ? b.volume - a.volume : 0) || a.strike - b.strike || a.type.localeCompare(b.type) || a.expiration.localeCompare(b.expiration));
   return {
@@ -116,5 +128,6 @@ const units = { volume: 'contracts', bought: 'contracts traded above the midpoin
 const warnings = ['Side is inferred from the quote before each trade. It does not say who traded, whether a position was opened or closed, or where price will go.',
   'Covers the QQQ contracts the collector subscribes to, listed under coverage, not every QQQ expiration.',
   'Windows end at the last trade received and start at the producer sample named in from. They are not aligned to clock boundaries; seconds gives the real length.',
+  'A window is partial when a collection gap falls inside it, or when its starting sample was incomplete and nothing shows the same trades are still missing now (baseline_incomplete). Its flow may then include trades from before the window.',
   'latest_trades covers only the newest trades the producer keeps, often about a minute in active trading.'];
 module.exports = { KEY, WINDOWS, SORTS, read, validate, units, warnings };
