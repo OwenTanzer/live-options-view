@@ -91,15 +91,15 @@ class Activation(unittest.TestCase):
         s3.get_object.side_effect = self._missing()
         with patch.object(sources, '_CURVE', state):
             self.assertFalse(sources.publish_treasury_curve(s3))
-            state['latest'] = {'days': [day], 'acquired_at': 'a'}
+            state['latest'] = {'days': [day], 'acquired_at': '2026-12-29T01:00:00+00:00'}
             s3.put_object.side_effect = RuntimeError('down')
             with self.assertRaises(RuntimeError):
                 sources.publish_treasury_curve(s3)
             s3.put_object.side_effect = None
             self.assertTrue(sources.publish_treasury_curve(s3))
-            state['latest'] = {'days': [dict(day)], 'acquired_at': 'b'}
+            state['latest'] = {'days': [dict(day)], 'acquired_at': '2026-12-29T02:00:00+00:00'}
             self.assertFalse(sources.publish_treasury_curve(s3), 'a new download of the same days is not a change')
-            state['latest'] = {'days': [day, {'date': '2026-12-29', 'yields': {'2Y': 4.9}}], 'acquired_at': 'c'}
+            state['latest'] = {'days': [day, {'date': '2026-12-29', 'yields': {'2Y': 4.9}}], 'acquired_at': '2026-12-30T01:00:00+00:00'}
             self.assertTrue(sources.publish_treasury_curve(s3))
         self.assertEqual(s3.put_object.call_args.kwargs['Key'], 'intraday/treasury_curve.json')
         self.assertEqual(s3.put_object.call_count, 3)
@@ -209,6 +209,67 @@ class Activation(unittest.TestCase):
             with patch.object(sources, '_CURVE', {'latest': curve, 'published': None}):
                 self.assertTrue(sources.publish_treasury_curve(store), body)
             self.assertEqual([d['date'] for d in store.days()], ['2027-02-01'])
+
+    def _january(self, acquired_at='2027-02-01T17:00:00+00:00'):
+        """The 21 January rows a Feb 1 download contains."""
+        days = [f'2027-01-{d:02d}' for d in range(1, 30) if datetime(2027, 1, d).weekday() < 5]
+        curve = sources.treasury_curve([self._xml(*((d, {'BC_2YEAR': '4.5'}) for d in days))], acquired_at)
+        self.assertEqual((len(curve['days']), curve['days'][-1]['date']), (21, '2027-01-29'))
+        return curve
+
+    def _restart(self, stored, curve):
+        """Publish twice after a restart that finds ``stored``; returns (store, file)."""
+        import json
+        store = self._Store(json.dumps(stored).encode())
+        with patch.object(sources, '_CURVE', {'latest': curve, 'published': None}):
+            written = sources.publish_treasury_curve(store)
+            self.assertFalse(sources.publish_treasury_curve(store), 'the second cycle has nothing to add')
+        self.assertEqual((store.reads, store.writes), (1, int(written)))
+        return store, json.loads(store.body)
+
+    def test_restart_reuses_rows_only_from_a_file_with_the_full_identity(self):
+        # CM-32's review case: one Dec 31 row, with only its source (or time zone, or granularity) changed.
+        curve = self._january()
+        good = {**curve, 'acquired_at': '2027-01-04T17:00:00+00:00', 'days': [{'date': '2026-12-31', 'yields': {'2Y': 4.25}}]}
+        self.assertEqual(self._restart(good, curve)[1]['days'], good['days'] + curve['days'])
+        for field in sources.TREASURY_CURVE_IDENTITY:
+            absent = {k: v for k, v in good.items() if k != field}
+            for foreign in ({**good, field: 'other'}, {**good, field: None}, absent):
+                self.assertEqual(self._restart(foreign, curve)[1], curve, field)
+        self.assertEqual(self._restart({**good, 'schema_version': True}, curve)[1], curve)
+        for acquired_at in (None, '', '2027-01-04', '2027-01-04T17:00:00', '2027-02-30T17:00:00+00:00', '0001-01-01T00:00:00+00:00', 1):
+            self.assertEqual(self._restart({**good, 'acquired_at': acquired_at}, curve)[1], curve, acquired_at)
+
+    def test_restart_drops_impossible_dates_and_keeps_the_rest(self):
+        curve = self._january()
+        december = [{'date': f'2026-12-{d}', 'yields': {'2Y': 4.25}} for d in (28, 29, 30, 31)]
+        future = {'date': '2027-02-03', 'yields': {'2Y': 9.9}}
+        # CM-32's review case: a stored Feb 3 row and a Feb 1 acquisition, whatever the stored file claims.
+        for acquired_at in ('2027-01-29T23:00:00+00:00', '2027-02-04T01:00:00+00:00'):
+            _, out = self._restart({**curve, 'acquired_at': acquired_at, 'days': december + curve['days'] + [future]}, curve)
+            self.assertEqual(out['days'], december + curve['days'])
+            self.assertEqual(out['acquired_at'], curve['acquired_at'])
+        # Dated after the file's own acquisition, though not after this one.
+        early = {**curve, 'acquired_at': '2026-12-30T23:00:00+00:00', 'days': december}
+        self.assertEqual(self._restart(early, curve)[1]['days'], december[:3] + curve['days'])
+        # 04:30 UTC on Feb 2 is still Feb 1 in New York.
+        late = self._january('2027-02-02T04:30:00+00:00')
+        self.assertEqual(self._restart({**late, 'days': december + [{**future, 'date': '2027-02-02'}]}, late)[1]['days'], december + late['days'])
+        # One broken row costs itself, not the history.
+        for broken in ({'date': '2026-12-30', 'yields': {'2Y': '4'}}, {'date': '2026-02-30', 'yields': {'2Y': 4}}, {'date': '2026-12-30', 'yields': {}}, {'date': '2026-12-30', 'yields': {'2Y': 10 ** 400}}, None):
+            rows = december[:2] + [broken] + december[3:]
+            self.assertEqual(self._restart({**curve, 'days': rows}, curve)[1]['days'], december[:2] + december[3:] + curve['days'])
+
+    def test_a_lagging_response_keeps_valid_stored_days_and_an_unchanged_file_is_not_rewritten(self):
+        full = self._january()
+        lagging = {**full, 'days': full['days'][:10]}
+        store, out = self._restart(full, lagging)
+        self.assertEqual((store.writes, out), (0, full))
+        # Same days, but a file the reader would refuse is replaced.
+        store, out = self._restart({**full, 'acquired_at': '2027-02-09T17:00:00+00:00'}, full)
+        self.assertEqual((store.writes, out), (1, full))
+        store, out = self._restart({**full, 'days': full['days'] + [{'date': '2027-02-03', 'yields': {'2Y': 9.9}}]}, full)
+        self.assertEqual((store.writes, out), (1, full))
 
     def test_a_date_after_the_acquisition_day_is_not_an_observation(self):
         xml = self._xml(('2027-02-01', {'BC_2YEAR': '4.7'}), ('2027-02-02', {'BC_2YEAR': '4.8'}))

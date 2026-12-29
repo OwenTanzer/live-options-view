@@ -35,8 +35,15 @@ TREASURY_TENORS = {
     'BC_10YEAR': '10Y', 'BC_20YEAR': '20Y', 'BC_30YEAR': '30Y',
 }
 _CURVE_LOCK = threading.Lock()
-# published: the days in storage, or None until they have been read once.
-_CURVE = {'latest': None, 'published': None}
+# What the file is. The market MCP reader (#502) refuses anything else.
+TREASURY_CURVE_IDENTITY = {
+    'schema_version': 1, 'dataset': 'treasury_par_curve', 'source': 'treasury',
+    'source_series': 'daily_treasury_yield_curve', 'unit': 'percent',
+    'observation_granularity': 'day', 'observation_timezone': 'America/New_York',
+}
+# published: the usable days in storage, or None until they have been read once.
+# intact: False while the stored file itself still has to be replaced.
+_CURVE = {'latest': None, 'published': None, 'intact': True}
 
 
 def _resolution_failed(reason, now):
@@ -194,7 +201,7 @@ def treasury_curve(documents, now=None):
     A date after the acquisition day cannot be an observation and is dropped.
     """
     acquired_at = now or datetime.now(timezone.utc).isoformat()
-    today = datetime.fromisoformat(acquired_at).astimezone(ZoneInfo('America/New_York')).date().isoformat()
+    today = _new_york_day(acquired_at)
     days = {}
     for xml in documents:
         for node in ElementTree.fromstring(xml).iter():
@@ -217,15 +224,38 @@ def treasury_curve(documents, now=None):
                 days[date] = yields
     if not days:
         raise ValueError('no dated Treasury curve')
-    return {'schema_version': 1, 'dataset': 'treasury_par_curve', 'source': 'treasury',
-            'source_series': 'daily_treasury_yield_curve', 'unit': 'percent',
-            'observation_granularity': 'day', 'observation_timezone': 'America/New_York',
-            'acquired_at': acquired_at,
+    return {**TREASURY_CURVE_IDENTITY, 'acquired_at': acquired_at,
             'days': [{'date': d, 'yields': days[d]} for d in sorted(days)[-TREASURY_CURVE_DAYS:]]}
 
 
-def _stored_curve_days(s3):
-    """Days already published, read once per process so a restart keeps them.
+def _new_york_day(instant):
+    """New York date of an ISO instant; ValueError unless it is a real time with an offset."""
+    at = datetime.fromisoformat(instant)
+    if at.tzinfo is None:
+        raise ValueError('instant has no offset')
+    return at.astimezone(ZoneInfo('America/New_York')).date().isoformat()
+
+
+def _curve_day(day):
+    """One stored row in published form, or None when it is not one."""
+    try:
+        date, yields = datetime.strptime(day['date'], '%Y-%m-%d').date().isoformat(), day['yields']
+        known = yields and all(tenor in TREASURY_TENORS.values() and type(value) in (int, float)
+                               and math.isfinite(value) for tenor, value in yields.items())
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
+        return None
+    return {'date': date, 'yields': dict(yields)} if known else None
+
+
+def _stored_curve(s3, acquired_at):
+    """(days, intact) from storage, read once per process so a restart keeps them.
+
+    Days are reused only from a file with the full published identity and a
+    real acquisition time, because the next write calls all of them U.S.
+    Treasury data. Of those, a day after the file's own acquisition or after
+    ``acquired_at`` (the download about to be written) cannot be an observation
+    and is left out. ``intact`` is False when the file has to be replaced even
+    if no day changed.
 
     An absent file is an empty history. Any other read failure raises: writing
     without knowing what is stored could drop days the Treasury download for
@@ -236,53 +266,55 @@ def _stored_curve_days(s3):
     except Exception as error:
         code = str((getattr(error, 'response', None) or {}).get('Error', {}).get('Code'))
         if code in ('404', 'NoSuchKey', 'NotFound'):
-            return []
+            return [], False
         raise
     try:
         stored = json.loads(body)
-        if (stored['schema_version'], stored['dataset'], stored['source_series'], stored['unit']) != (
-                1, 'treasury_par_curve', 'daily_treasury_yield_curve', 'percent'):
-            raise ValueError('unsupported contract')
-        days = {}
-        for day in stored['days']:
-            date = datetime.strptime(day['date'], '%Y-%m-%d').date().isoformat()
-            if not day['yields'] or any(tenor not in TREASURY_TENORS.values() or type(value) not in (int, float)
-                                        or not math.isfinite(value) for tenor, value in day['yields'].items()):
-                raise ValueError('unsupported day')
-            days[date] = dict(day['yields'])
-        return [{'date': d, 'yields': days[d]} for d in sorted(days)]
-    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        for field, value in TREASURY_CURVE_IDENTITY.items():
+            if type(stored[field]) is not type(value) or stored[field] != value:
+                raise ValueError(field)
+        last = min(_new_york_day(stored['acquired_at']), _new_york_day(acquired_at))
+        rows = [_curve_day(day) for day in stored['days']]
+        days = {row['date']: row for row in rows if row and row['date'] <= last}
+        days = [days[date] for date in sorted(days)]
+        later = datetime.fromisoformat(stored['acquired_at']) > datetime.fromisoformat(acquired_at)
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as error:
         log.warning(f'Stored Treasury curve unusable, starting over: {type(error).__name__}')
-        return []
+        return [], False
+    if days != stored['days']:
+        log.warning(f"Stored Treasury curve: kept {len(days)} of {len(stored['days'])} days")
+    return days, days == stored['days'] and not later
 
 
-def _with_stored_days(stored, downloaded):
-    """Newest TREASURY_CURVE_DAYS of both. The download decides every date it
-    spans; stored days outside that span are kept, so neither the February
-    rollover nor a lagging response can shorten the history."""
+def _with_stored_days(stored, downloaded, today):
+    """Newest TREASURY_CURVE_DAYS of both, none after ``today``. The download
+    decides every date it spans; stored days outside that span are kept, so
+    neither the February rollover nor a lagging response can shorten the
+    history."""
     first, last = downloaded[0]['date'], downloaded[-1]['date']
     kept = [day for day in stored if not first <= day['date'] <= last]
-    return sorted(kept + downloaded, key=lambda day: day['date'])[-TREASURY_CURVE_DAYS:]
+    merged = [day for day in kept + downloaded if day['date'] <= today]
+    return sorted(merged, key=lambda day: day['date'])[-TREASURY_CURVE_DAYS:]
 
 
 def publish_treasury_curve(s3):
     """Write the curve when its dated content changed. Returns True on a write."""
     with _CURVE_LOCK:
-        curve, stored = _CURVE['latest'], _CURVE['published']
+        curve, stored, intact = _CURVE['latest'], _CURVE['published'], _CURVE.get('intact', True)
     if curve is None:
         return False
     if stored is None:
-        stored = _stored_curve_days(s3)
+        stored, intact = _stored_curve(s3, curve['acquired_at'])
         with _CURVE_LOCK:
-            _CURVE['published'] = stored
-    days = _with_stored_days(stored, curve['days'])
-    if days == stored:
+            _CURVE.update(published=stored, intact=intact)
+    days = _with_stored_days(stored, curve['days'], _new_york_day(curve['acquired_at']))
+    if not days or (intact and days == stored):
         return False
     s3.put_object(Bucket=R2_BUCKET, Key=TREASURY_CURVE_KEY,
                   Body=json.dumps({**curve, 'days': days}, allow_nan=False).encode(),
                   ContentType='application/json', CacheControl='no-cache, max-age=0')
     with _CURVE_LOCK:
-        _CURVE['published'] = days
+        _CURVE.update(published=days, intact=True)
     return True
 
 
