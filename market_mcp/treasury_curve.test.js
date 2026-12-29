@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { Consumer } = require('./consumer');
 const { Source, DataError, permitted } = require('./source');
 const { tools } = require('./server');
-const { KEY, TENORS } = require('./treasury_curve');
+const { KEY, TENORS, IDENTITY } = require('./treasury_curve');
 
 const flat = (base, extra = {}) => ({ ...Object.fromEntries(TENORS.map((t, i) => [t, Number((base + i * 0.05).toFixed(2))])), ...extra });
 const curve = (over = {}) => ({ schema_version: 1, dataset: 'treasury_par_curve', source: 'treasury', source_series: 'daily_treasury_yield_curve', unit: 'percent',
@@ -30,7 +30,7 @@ test('a tenor that was not published stays null', async () => {
 
 test('freshness follows the official date, with room for weekends and one bond holiday', async () => {
   for (const [now, status, behind] of [['2026-12-28T23:59:00Z', 'fresh', 0], ['2026-12-29T17:00:00Z', 'fresh', 1], ['2026-12-30T17:00:00Z', 'fresh', 2], ['2026-12-31T17:00:00Z', 'stale', 3]]) {
-    const { freshness } = await call({}, curve(), now); assert.deepEqual([freshness.status, freshness.weekdays_since_observation, freshness.observation_date], [status, behind, '2026-12-28']);
+    const { freshness } = await call({}, curve({ acquired_at: '2026-12-28T23:00:00+00:00' }), now); assert.deepEqual([freshness.status, freshness.weekdays_since_observation, freshness.observation_date], [status, behind, '2026-12-28']);
   }
 });
 
@@ -41,6 +41,39 @@ test('bad input, a missing file and a changed contract fail closed', async () =>
   for (const over of [{ schema_version: 2 }, { unit: 'bp' }, { days: [] }, { days: [d[1], d[0]] }, { days: [{ date: '2026-02-30', yields: {} }] }, { days: [{ date: '2026-12-28', yields: { '10Y': '4.5' } }] }, { days: [{ date: '2026-12-28', yields: { '9Y': 4 } }] }, { acquired_at: null }]) {
     const out = await call({}, curve(over)); assert.equal(out.status, 'failed'); assert.equal(out.errors[0].code, 'incompatible_schema');
   }
+});
+
+const refused = async (payload, now) => {
+  const out = await call({}, payload, now);
+  assert.deepEqual([out.status, out.errors[0]?.code, out.rows, out.actual?.source, out.freshness.status], ['failed', 'incompatible_schema', undefined, undefined, 'unknown'], JSON.stringify(out.errors));
+  return out.errors[0].message;
+};
+test('every identity field must match the producer before anything is attributed to the Treasury', async () => {
+  // CM-32's review case changed source and series together; each mismatch is tested alone.
+  for (const field of Object.keys(IDENTITY)) {
+    assert.match(await refused(curve({ [field]: 'other' })), new RegExp(`${field} is not`), field);
+    const absent = curve(); delete absent[field]; assert.match(await refused(absent), new RegExp(`${field} is not`), field);
+  }
+});
+
+test('observation and acquisition dates must agree with each other and with now', async () => {
+  const jan5 = [...curve().days, { date: '2027-01-05', yields: flat(4) }];
+  // CM-32's review case: a Jan 5 observation acquired and read on Dec 29.
+  assert.match(await refused(curve({ days: jan5 })), /dated after it was acquired/);
+  assert.match(await refused(curve({ days: jan5, acquired_at: '2027-01-06T16:00:00+00:00' })), /acquisition time is in the future/);
+  assert.match(await refused(curve({ acquired_at: '2026-12-29T17:01:00+00:00' })), /acquisition time is in the future/);
+  assert.match(await refused(curve({ acquired_at: '2026-12-27T16:00:00+00:00' })), /dated after it was acquired/);
+  // 02:00 UTC on Dec 29 is still Dec 28 in New York, the observation date, and Dec 28 02:00 UTC is Dec 27.
+  assert.equal((await call({}, curve({ acquired_at: '2026-12-29T02:00:00+00:00' }))).status, 'available');
+  assert.match(await refused(curve({ acquired_at: '2026-12-28T02:00:00+00:00' })), /dated after it was acquired/);
+  for (const acquired_at of ['2026-12-29', '2026-12-29T16:00:00', 'Dec 29 2026 16:00 GMT', 1798560000000]) assert.match(await refused(curve({ acquired_at })), /contract/, String(acquired_at));
+});
+
+test('the collector and the reader agree on the published identity', t => {
+  const producer = require('node:fs').readFileSync(require('node:path').join(__dirname, '../market_data/live_market/overview_sources.py'), 'utf8');
+  // #503 adds the producer; until it is merged the file is missing and there is nothing to compare.
+  if (!producer.includes('def treasury_curve(')) return t.skip('the producer in #503 is not on this branch');
+  for (const [field, value] of Object.entries(IDENTITY)) assert.ok(producer.includes(`'${field}': ${typeof value === 'number' ? value : `'${value}'`}`), field);
 });
 
 test('the file is allowlisted exactly and the tool is read-only', () => {

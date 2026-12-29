@@ -6,17 +6,29 @@ const { DataError } = require('./source');
 const KEY = 'intraday/treasury_curve.json';
 const TENORS = Object.freeze(['1M', '2M', '3M', '4M', '6M', '1Y', '2Y', '3Y', '5Y', '7Y', '10Y', '20Y', '30Y']);
 const SPREADS = Object.freeze([['2s10s', '2Y', '10Y'], ['5s30s', '5Y', '30Y'], ['3m10y', '3M', '10Y']]);
-const MAX_DAYS = 40, DAY_MS = 86400000;
+const MAX_DAYS = 40, DAY_MS = 86400000, FUTURE_TOLERANCE_MS = 30000;
+// The producer's exact identity (market_data/live_market/overview_sources.py,
+// #503). Nothing is called U.S. Treasury data unless all of it matches.
+const IDENTITY = Object.freeze({ schema_version: 1, dataset: 'treasury_par_curve', source: 'treasury', source_series: 'daily_treasury_yield_curve',
+  unit: 'percent', observation_granularity: 'day', observation_timezone: 'America/New_York' });
+const INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const bp = (to, from) => Number.isFinite(to) && Number.isFinite(from) ? Number(((to - from) * 100).toFixed(2)) : null;
 const realDate = d => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d;
 
-function validate(p) {
-  const ok = object(p) && p.schema_version === 1 && p.dataset === 'treasury_par_curve' && p.unit === 'percent' && p.observation_granularity === 'day' &&
-    Number.isFinite(Date.parse(p.acquired_at)) && Array.isArray(p.days) && p.days.length > 0 && p.days.length <= MAX_DAYS &&
+const refuse = (ok, message) => { if (!ok) throw new DataError('incompatible_schema', message, KEY); };
+// dayOf turns an instant into its New York date, the zone the dates are in.
+function validate(p, now, dayOf) {
+  refuse(object(p), 'Unsupported Treasury curve contract.');
+  for (const [field, value] of Object.entries(IDENTITY)) refuse(p[field] === value, `Treasury curve ${field} is not the published ${JSON.stringify(value)}.`);
+  const ok = typeof p.acquired_at === 'string' && INSTANT.test(p.acquired_at) && Number.isFinite(Date.parse(p.acquired_at)) && Array.isArray(p.days) && p.days.length > 0 && p.days.length <= MAX_DAYS &&
     p.days.every((d, i) => object(d) && realDate(d.date) && (i === 0 || d.date > p.days[i - 1].date) && object(d.yields) &&
       Object.entries(d.yields).every(([tenor, value]) => TENORS.includes(tenor) && Number.isFinite(value)));
-  if (!ok) throw new DataError('incompatible_schema', 'Unsupported Treasury curve contract.', KEY);
+  refuse(ok, 'Unsupported Treasury curve contract.');
+  const acquired = Date.parse(p.acquired_at);
+  refuse(acquired <= now + FUTURE_TOLERANCE_MS, 'Treasury curve acquisition time is in the future.');
+  // Days are sorted, so the last one bounds them all, and acquisition is not after now.
+  refuse(p.days.at(-1).date <= dayOf(acquired), 'Treasury curve holds an observation dated after it was acquired.');
   return p;
 }
 function weekdaysAfter(date, today) {
@@ -24,8 +36,8 @@ function weekdaysAfter(date, today) {
   for (let t = Date.parse(date) + DAY_MS; t <= Date.parse(today); t += DAY_MS) if (![0, 6].includes(new Date(t).getUTCDay())) count++;
   return count;
 }
-async function read(q, today, days = 5) {
-  const p = validate(await q.json(KEY)), all = p.days, latest = all.at(-1), behind = weekdaysAfter(latest.date, today);
+async function read(q, now, dayOf, days = 5) {
+  const p = validate(await q.json(KEY), now, dayOf), all = p.days, latest = all.at(-1), behind = weekdaysAfter(latest.date, dayOf(now));
   const rows = all.map((d, i) => {
     const prior = all[i - 1];
     return { date: d.date, yields: Object.fromEntries(TENORS.map(t => [t, d.yields[t] ?? null])),
@@ -38,9 +50,9 @@ async function read(q, today, days = 5) {
     freshness: { status: behind > 2 ? 'stale' : 'fresh', observation_date: latest.date, weekdays_since_observation: behind, acquired_at: p.acquired_at,
       basis: 'official end-of-day date; published after the bond market closes, so today is normally absent until evening' },
     coverage: { returned_days: rows.length, published_days: all.length, first_date: all[0].date, last_date: latest.date, missing_tenors: missing },
-    actual: { source: 'U.S. Treasury daily par yield curve', source_series: p.source_series ?? null, acquired_at: p.acquired_at } };
+    actual: { source: 'U.S. Treasury daily par yield curve', source_series: p.source_series, acquired_at: p.acquired_at } };
 }
 const units = { yields: 'percent per year, par yield', change_bp: 'basis points from previous_date', spreads_bp: 'basis points, longer minus shorter tenor' };
 const warnings = ['Official end-of-day par yields. They are not live quotes and must not be compared with an intraday price as if taken at the same time.',
   'A tenor the Treasury did not publish for a date is null; it is never interpolated.'];
-module.exports = { KEY, MAX_DAYS, TENORS, read, validate, units, warnings };
+module.exports = { KEY, MAX_DAYS, TENORS, IDENTITY, read, validate, units, warnings };

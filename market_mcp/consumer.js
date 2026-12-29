@@ -406,7 +406,7 @@ class Consumer {
   async treasuryCurve(a, q, out) {
     args(a, ['days']);
     check(a.days === undefined || Number.isInteger(a.days) && a.days >= 1 && a.days <= treasury.MAX_DAYS, `days must be 1..${treasury.MAX_DAYS}.`, 'invalid_filter');
-    return Object.assign(out, await treasury.read(q, exchangeDate(this.now()), a.days));
+    return Object.assign(out, await treasury.read(q, this.now(), exchangeDate, a.days));
   }
   async discover(a, q, out) {
     args(a, ['session']); if (a.session !== undefined) check(dates(a.session), 'Select a real YYYY-MM-DD session (2020..2100).', 'invalid_filter');
