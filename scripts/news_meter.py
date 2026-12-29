@@ -148,7 +148,7 @@ def latest(db):
 
 
 def initialize(db):
-    """Only used inside the disposable rehearsal. Leave the writer's usage schema alone."""
+    """Initialize once, inside the caller’s transaction. Leave the writer's usage schema alone."""
     db.execute("CREATE TABLE news_meter_history(at INTEGER PRIMARY KEY, receipt TEXT NOT NULL)")
     db.execute("""CREATE TRIGGER prevent_replace BEFORE INSERT ON news_meter_history
                   WHEN EXISTS (SELECT 1 FROM news_meter_history WHERE at >= NEW.at)
@@ -158,10 +158,10 @@ def initialize(db):
                        BEGIN SELECT RAISE(ABORT, 'immutable meter history'); END""")
 
 
-def daily(db, now, source=None):
+def daily(db, now, source=None, *, opening=None):
     """One transaction under the same SQLite write lock as budget.install.
 
-    The fixture supervisor also excludes already-admitted writers through
+    The supervisor also excludes already-admitted writers through
     commit. A SQLite transaction alone cannot prove an idle producer.
     """
     with source.exclusive() if source is not None else nullcontext():
@@ -169,6 +169,13 @@ def daily(db, now, source=None):
         try:
             counters = usage(db)
             current = counters["bytes"]
+            if opening is not None:
+                # Import the signed-off daily sample atomically with the first adjustment.
+                require(source is not None and forecast(opening, now, current)["due"], "invalid opening")
+                initialize(db)
+                initial = dict(at=opening["at"], after=opening["after"], state="opening",
+                               requests=opening["requests"], attempted_since_start=0)
+                db.execute("INSERT INTO news_meter_history VALUES (?, ?)", (initial["at"], encode(initial)))
             prior = latest(db)
             if prior:
                 require(all(counters.get(k, -1) >= v for k, v in prior["requests"].items()),
