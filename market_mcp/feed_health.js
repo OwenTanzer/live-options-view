@@ -29,7 +29,13 @@ function lastOpenedSession(now) {
 //         'collector' main collector hours, judged from 06:30 to 16:15 ET
 //         'regular'   regular session hours only
 // expected: an explicit producer statement that overrides the calendar.
-function judge({ at, lateAfter, window, expected = null, problems = [] }, now) {
+// empty: the file holds nothing usable. A recent timestamp cannot make that ok,
+// and a closed market cannot make it idle.
+function judge({ empty = [], ...evidence }, now) {
+  const verdict = judgeTime({ ...evidence, problems: [...empty, ...(evidence.problems ?? [])] }, now);
+  return empty.length && ['ok', 'idle'].includes(verdict.status) ? { ...verdict, status: 'degraded' } : verdict;
+}
+function judgeTime({ at, lateAfter, window, expected = null, problems = [] }, now) {
   const ms = instant(at);
   if (ms === null) return { status: 'unknown', reasons: ['no_usable_timestamp', ...problems], age: null };
   if (ms > now + FUTURE_TOLERANCE_MS) return { status: 'unknown', reasons: ['timestamp_in_future', ...problems], age: null };
@@ -50,10 +56,20 @@ function judge({ at, lateAfter, window, expected = null, problems = [] }, now) {
   return as('idle', 'market_closed');
 }
 
+// Published counts of usable rows. Which provider supplied a price is detail:
+// a complete Yahoo fallback is covered, a missing price is not.
+function coverage(available, total) {
+  if (!Number.isInteger(available) || !Number.isInteger(total)) return { empty: ['coverage_not_reported'] };
+  if (available <= 0 || total <= 0) return { empty: ['no_usable_rows'] };
+  return { problems: available < total ? ['some_rows_unavailable'] : [] };
+}
 function chainSnapshot(symbol) {
   return p => {
     check(object(p) && typeof p.timestamp === 'string' && Array.isArray(p.rows) && (p.symbol ?? 'QQQ') === symbol, 'Unsupported snapshot contract.');
-    return { at: p.timestamp, detail: { session: p.date ?? null, rows: p.rows.length, snapshot_key: p.snapshot_key ?? null } };
+    const quoted = p.rows.filter(r => r?.Bid > 0 && r.Ask >= r.Bid).length, at = instant(p.timestamp);
+    // Options are not quoted before 09:30 ET, so missing quotes are a fault only in the session.
+    return { at: p.timestamp, empty: !p.rows.length ? ['no_rows'] : !quoted && at !== null && equitySession(at) === 'regular' ? ['no_two_sided_quotes'] : [],
+      detail: { session: p.date ?? null, rows: p.rows.length, two_sided_rows: quoted, snapshot_key: p.snapshot_key ?? null } };
   };
 }
 
@@ -69,6 +85,7 @@ const FEEDS = Object.freeze([
       if (p.feed.feed_stale === true) problems.push('producer_marked_feed_stale');
       // After its scheduled 16:15 ET stop the collector disconnects on purpose.
       return { at: p.updated_at, problems: p.collector.past_stop === true ? [] : problems,
+        empty: p.collector.past_stop !== true && p.symbols?.price_symbols_with_data === 0 ? ['no_symbols_with_data'] : [],
         detail: { trade_date: p.trade_date ?? null, past_stop: p.collector.past_stop ?? null, last_error: p.feed.last_error ?? null,
           reconnects: p.feed.reconnect_count ?? null, missed_snapshots_today: p.cadence?.missed_snapshot_count ?? null,
           upload_failures_today: p.uploads?.failure_count ?? null, last_snapshot_upload_at: p.uploads?.last_snapshot_upload_time ?? null,
@@ -87,7 +104,7 @@ const FEEDS = Object.freeze([
       if (eligible !== false && p.feed_stale === true) problems.push('producer_marked_feed_stale');
       if (p.consecutive_failures > 0) problems.push('recent_cycle_failures');
       if (!alive) problems.push('health_file_not_updating');
-      return { at: p.latest_price_observed_at ?? p.updated_at, expected: alive ? eligible : null, problems,
+      return { at: p.latest_price_observed_at ?? p.updated_at, expected: alive ? eligible : null, problems, empty: eligible !== false && p.published_rows === 0 ? ['no_usable_rows'] : [],
         detail: { state: p.state, updated_at: p.updated_at, published_rows: p.published_rows ?? null, last_error: p.last_error ?? null,
           groups_open: p.lane?.groups_open ?? null, next_transition_at: p.lane?.next_transition_at ?? null } };
     } },
@@ -97,8 +114,9 @@ const FEEDS = Object.freeze([
       const gaps = list(p.session?.gaps), problems = [];
       if (gaps.some(g => g?.end === null)) problems.push('open_gap');
       if (p.session && p.session.rebuilt?.status !== 'rebuilt') problems.push('session_history_incomplete');
-      return { at: p.lastReceived, problems, detail: { session: p.session?.day ?? null, trades: p.session?.prints ?? null,
-        contracts: object(p.session?.contracts) ? Object.keys(p.session.contracts).length : null, gaps_today: gaps.length } };
+      const contracts = object(p.session?.contracts) ? Object.keys(p.session.contracts).length : null;
+      return { at: p.lastReceived, problems, empty: contracts ? [] : ['no_contracts'],
+        detail: { session: p.session?.day ?? null, trades: p.session?.prints ?? null, contracts, gaps_today: gaps.length } };
     } },
   { id: 'options_scanner', name: 'Options return scanner', key: now => `oa203/scanner/${lastOpenedSession(now) ?? dayOf(now)}/inprogress/latest.json`, cadence: 1800, lateAfter: 3600, window: 'regular',
     basis: 'in-progress snapshot publication time',
@@ -109,19 +127,19 @@ const FEEDS = Object.freeze([
   { id: 'nasdaq_snapshot', name: 'Nasdaq-100 snapshot', key: 'nasdaq/latest.json', cadence: 3600, lateAfter: 7200, window: 'regular', basis: 'collector receipt time',
     read: p => {
       check(object(p) && p.dataset === 'nasdaq_snapshot' && typeof p.as_of === 'string', 'Unsupported NASDAQ snapshot contract.');
-      return { at: p.as_of, detail: { listings: p.coverage?.listings ?? null, available: p.coverage?.available ?? null, price_providers: p.price_coverage ?? null } };
+      return { at: p.as_of, ...coverage(p.coverage?.available, p.coverage?.listings), detail: { listings: p.coverage?.listings ?? null, available: p.coverage?.available ?? null, price_providers: p.price_coverage ?? null } };
     } },
   { id: 'crypto_snapshot', name: 'Crypto snapshot', key: 'crypto/latest.json', cadence: 3600, lateAfter: 7200, window: 'always', basis: 'collector construction time',
     read: p => {
       check(object(p) && p.schema_version === 'crypto_snapshot.v1' && typeof p.constructed_at === 'string', 'Unsupported crypto snapshot contract.');
-      return { at: p.constructed_at, detail: { coins: p.counts?.coins ?? null, available: p.counts?.available ?? null } };
+      return { at: p.constructed_at, ...coverage(p.counts?.available, p.counts?.coins), detail: { coins: p.counts?.coins ?? null, available: p.counts?.available ?? null } };
     } },
   // Publisher cycles with nothing new leave the index unchanged (#412), so only
   // an age of more than a day is called late.
   { id: 'news_views', name: 'News pages', key: 'news/v2/views/index.json', cadence: 1800, lateAfter: 86400, window: 'always', basis: 'news build cutoff time',
     read: p => {
       check(object(p) && p.schema_version === 'news-view-index/v2' && typeof p.build_as_of === 'string' && Array.isArray(p.views), 'Unsupported news index contract.');
-      return { at: p.build_as_of, problems: p.complete === true ? [] : ['producer_marked_incomplete'],
+      return { at: p.build_as_of, problems: p.complete === true ? [] : ['producer_marked_incomplete'], empty: p.views.length ? [] : ['no_pages'],
         detail: { state: p.state ?? null, latest_date: p.views.map(v => v?.date).filter(d => typeof d === 'string').sort().at(-1) ?? null, label: p.data_label ?? null } };
     } },
 ]);
