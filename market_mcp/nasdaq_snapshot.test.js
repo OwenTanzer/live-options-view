@@ -176,3 +176,28 @@ test('tools/list exposes nine read-only tools including nasdaq_snapshot', async 
   assert.equal(out.result.isError, false);
   assert.equal(JSON.parse(out.result.content[0].text).rows[0].symbol, 'AAPL');
 });
+
+const REFERENCE = { basis: 'Yahoo daily bars: split-adjusted, not dividend-adjusted', session: '2026-11-23', price: 350, change_5d_pct: 1.5, change_5d_from: '2026-11-16', change_20d_pct: null, change_20d_from: null,
+  high_52w: 400, from_high_52w_pct: -12.5, average_volume_20d: 1000, average_volume_from: '2026-10-23', average_volume_to: '2026-11-20' };
+const PACE = { basis: 'Yahoo regular-session minute bars, same minutes of each day', session: '2026-11-23', through: '2026-11-23T09:59:00-05:00', minutes: 29, volume: 300, typical_volume: 200, ratio: 1.5, typical_sessions: ['2026-11-18', '2026-11-19', '2026-11-20'] };
+const withFields = fields => { const p = snapshot(); Object.assign(p.stocks[0], fields[0]); Object.assign(p.stocks[1], fields[1] ?? {}); return setup({ files: { 'nasdaq/latest.json': JSON.stringify(p) } }).consumer; };
+
+test('multi-day context and volume pace pass through with counts and units', async () => {
+  const out = await withFields([{ daily_reference: REFERENCE, volume_pace: PACE }, { daily_reference: { ...REFERENCE, average_volume_20d: null, average_volume_from: null, average_volume_to: null }, volume_pace: null }]).call('nasdaq_snapshot', {});
+  assert.deepEqual(out.errors, []); const [aapl, msft] = out.rows; assert.deepEqual(aapl.daily_reference, REFERENCE); assert.deepEqual(aapl.volume_pace, PACE); assert.equal(msft.volume_pace, null);
+  assert.deepEqual(out.coverage.volume_fields, { status: 'published', with_daily_reference: 2, with_volume_pace: 1, withheld: [] }); assert.ok(out.units['volume_pace.ratio']);
+});
+
+test('a snapshot from before those fields is unchanged', async () => {
+  const out = await setup().consumer.call('nasdaq_snapshot', {}); assert.deepEqual(out.errors, []);
+  assert.equal(out.coverage.volume_fields.status, 'not_in_this_snapshot'); for (const r of out.rows) { assert.ok(!Object.hasOwn(r, 'daily_reference')); assert.ok(!Object.hasOwn(r, 'volume_pace')); }
+});
+
+test('a volume field that does not add up is withheld without losing the price', async () => {
+  for (const [field, value] of [['volume_pace', { ...PACE, ratio: 1.6 }], ['volume_pace', { ...PACE, typical_volume: 0, ratio: 0 }], ['volume_pace', { ...PACE, typical_sessions: ['2026-11-20'] }], ['volume_pace', { ...PACE, typical_sessions: ['2026-11-19', '2026-11-20', '2026-11-23'] }], ['volume_pace', 1],
+    ['daily_reference', { ...REFERENCE, average_volume_to: '2026-11-23' }], ['daily_reference', { ...REFERENCE, change_5d_from: null }], ['daily_reference', { ...REFERENCE, average_volume_20d: 0 }], ['daily_reference', []]]) {
+    const out = await withFields([{ daily_reference: REFERENCE, volume_pace: PACE, [field]: value }]).call('nasdaq_snapshot', {});
+    assert.deepEqual(out.errors, []); assert.equal(out.rows[0].price, 350); assert.equal(out.rows[0][field], null, JSON.stringify(value)); assert.deepEqual(out.coverage.volume_fields.withheld, [{ symbol: 'AAPL', field }]); assert.match(out.warnings.at(-2) + out.warnings.at(-1), /withheld/);
+  }
+  const zero = await withFields([{ volume_pace: { ...PACE, typical_volume: 0, ratio: null } }, { volume_pace: { ...PACE, volume: 0, ratio: 0 } }]).call('nasdaq_snapshot', {}); assert.deepEqual(zero.coverage.volume_fields.withheld, []);
+});
