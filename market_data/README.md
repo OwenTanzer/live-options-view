@@ -9,6 +9,7 @@ They have separate lifecycles; a browser request does not start them.
 | [Crypto snapshot](crypto_collector/README.md) | Hourly 39-coin spot prices, trend patterns and provenance sidecar | `python -m market_data.crypto_collector loop --publish` |
 | [NASDAQ-100 collector](nasdaq_collector/README.md) | Hourly NASDAQ-100 (101 listings) + NDX snapshot, per-ticker news and candles; `nasdaq/latest.json` + provenance sidecar | `python -m market_data.nasdaq_collector collect` |
 | [Tradier archive](tradier/OPERATIONS.md) | Daily time-and-sales archives; no identified in-repository consumer | `python -u -m market_data.tradier.launcher` |
+| [Tradier backup](tradier_backup/README.md) | Collector-shaped chain rows from Tradier, local files only; not deployed | `python -m market_data.tradier_backup --out <dir>` |
 | [Options scanner](options_scanner/README.md) | Session sweeps, contract rankings and active snapshots | `python -u -m market_data.options_scanner run` |
 | [Crypto candle cache](crypto_candle_cache/README.md) | Historical crypto candles per coin per interval, One Clock as-of reads | `python -m market_data.crypto_candle_cache backfill --out <dir>` |
 | [Crypto predictions](crypto_predictions/README.md) | Hourly next-hour crypto price estimates, One Clock synthetic observations | `python -m market_data.crypto_predictions predict --cache-dir <dir> --out <dir>` |
