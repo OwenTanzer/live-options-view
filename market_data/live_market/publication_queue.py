@@ -6,6 +6,7 @@ immutable commit, compatible latest update and provenance write retire an item.
 import hashlib
 import json
 import sqlite3
+from contextlib import closing, contextmanager
 from pathlib import Path
 import re
 import time
@@ -50,8 +51,11 @@ class PublicationQueue:
             with self._spool_connection() as db:
                 db.execute("CREATE TABLE IF NOT EXISTS pending (key TEXT PRIMARY KEY, body BLOB NOT NULL)")
 
+    @contextmanager
     def _spool_connection(self):
-        return sqlite3.connect(self.spool)
+        # The SQLite context commits or rolls back but does not close the file.
+        with closing(sqlite3.connect(self.spool)) as db, db:
+            yield db
 
     def start(self):
         threading.Thread(target=self.run, name=self.prefix, daemon=True).start()
@@ -131,6 +135,12 @@ class PublicationQueue:
                     completed = record.get("snapshot_key") == csv_key and record.get("one_clock_publication")
                 if not completed:
                     self._admit(self.s3, key, raw, csv_key)
+                    saved, _ = read(self.s3, self.bucket, key, 2 * EVIDENCE_BYTES)
+                    restored = json.loads(saved)
+                    if "first_attempt_at" in restored:
+                        restored["first_attempt_at"] = None
+                    if encode(restored) != raw:
+                        raise ValueError("spool admission readback mismatch")
                 with self._spool_connection() as db:
                     db.execute("DELETE FROM pending WHERE key = ? AND body = ?", (key, raw))
                 return True
@@ -168,9 +178,16 @@ class PublicationQueue:
         provenance["publication"] = {"status": "published" if published else "committed",
                                      "reason": None if published else "newer_latest_exists"}
         provenance["latest_published_at"] = published
-        self.s3.put_object(Bucket=self.bucket, Key=csv_key[:-4] + ".provenance.json",
-                           Body=encode(provenance), ContentType="application/json",
+        meta_key = csv_key[:-4] + ".provenance.json"
+        expected = encode(provenance)
+        self.s3.put_object(Bucket=self.bucket, Key=meta_key,
+                           Body=expected, ContentType="application/json",
                            CacheControl="no-cache, max-age=0")
+        # Keep the retry item until the entire final receipt, including the
+        # publication link and input clocks, is readable byte for byte.
+        actual, _ = read(self.s3, self.bucket, meta_key, EVIDENCE_BYTES)
+        if actual != expected:
+            raise ValueError("snapshot provenance readback mismatch")
         self.s3.delete_object(Bucket=self.bucket, Key=key)
         session = self.session
         if published and session and payload["date"] == session[0]:

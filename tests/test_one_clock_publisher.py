@@ -364,6 +364,15 @@ class PendingQueueTests(unittest.TestCase):
                 def lost_ack(key):
                     if key.startswith(q.prefix) or "/entries/" in key:
                         raise StoreError("LostAck")
+                def corrupt_admission(key):
+                    if key.startswith(q.prefix):
+                        s.data[key] = b"{}"
+                s.after = corrupt_admission
+                with self.assertRaisesRegex(ValueError, "spool admission readback"):
+                    q.publish_oldest()
+                with q._spool_connection() as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM pending").fetchone()[0], 1)
+                s.data.pop(next(k for k in s.data if k.startswith(q.prefix)))
                 s.after = lost_ack
                 self.assertTrue(q.publish_oldest())  # durable admission, even on lost ack
                 class Clock(datetime):
@@ -483,6 +492,13 @@ class PendingQueueTests(unittest.TestCase):
         with self.assertRaises(StoreError):
             queue.publish_oldest()
         first = json.loads(s.data[us.latest_key])
+        def corrupt_sidecar(key):
+            if key.endswith(".provenance.json"):
+                s.data[key] = b"!" + s.data[key][1:]
+        s.after = corrupt_sidecar
+        with self.assertRaisesRegex(ValueError, "provenance readback"):
+            queue.publish_oldest()
+        self.assertEqual(len([k for k in s.data if k.startswith(queue.prefix)]), 2)
         s.after = None
         self.assertTrue(queue.publish_oldest())
         self.assertTrue(queue.publish_oldest())
