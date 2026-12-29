@@ -370,7 +370,7 @@ test('stale active BTC listing leaves a visible gap and recovers inside the same
   assert.ok(!(await readState(env,'minute-catalog')).retry.includes('KXBTC15M'));
 }));
 
-test('catalog survives through its last retained minute and ages out with that minute', async t => scenario(async env => {
+test('catalog and minute remain replayable beyond seven days', async t => scenario(async env => {
   const start = Date.UTC(2026,10,24,2,0,0), day = 86400000;
   t.mock.timers.enable({apis:['Date'],now:start});
   const catalog = await archive(env,'Market catalog',{markets:[]},'minute');
@@ -382,11 +382,11 @@ test('catalog survives through its last retained minute and ages out with that m
   assert.equal((await getArchive(env,sample.id)).catalog_receipt,catalog.id);
   t.mock.timers.setTime(start+7*day+600001);
   await pruneArchive(env);
-  await assert.rejects(getArchive(env,sample.id));
-  await assert.rejects(getArchive(env,catalog.id));
+  assert.equal((await getArchive(env,sample.id)).catalog_receipt,catalog.id);
+  assert.deepEqual(await getArchive(env,catalog.id),{markets:[]});
 }));
 
-test('expiration pages keep dependent catalogs, use the receipt index and drain without touching current evidence', async () => scenario(async env => {
+test('preservation hold keeps all evidence byte-identical across repeated ticks', async () => scenario(async env => {
   const db = env.DB.db;
   const put = db.prepare('INSERT INTO kalshi_evidence VALUES (?,?,?,?,?,?)');
   const old = '2000-01-01', live = new Date().toISOString();
@@ -397,27 +397,13 @@ test('expiration pages keep dependent catalogs, use the receipt index and drain 
     put.run(ACCOUNT, 'old-' + i, old, 'Minute chain', 'd', '{"catalog_receipt":"catalog"}');
     put.run(ACCOUNT, 'live-' + i, live, 'Minute chain', 'd', '{"catalog_receipt":"other-catalog"}');
   }
-  const count = () => db.prepare("SELECT COUNT(*) n FROM kalshi_evidence WHERE id LIKE 'old-%'").get().n;
-  const exists = id => !!db.prepare('SELECT 1 FROM kalshi_evidence WHERE id=?').get(id);
-  await pruneArchive(env);
-  const sql = env.DB.queries.find(q => q.includes('INDEXED BY kalshi_minute_catalog_ref'));
-  const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all(ACCOUNT, live, ACCOUNT);
-  assert.ok(plan.some(r => /kalshi_minute_catalog_ref .*account_id=\? AND <expr>=\?/.test(r.detail)),
-    JSON.stringify(plan));
-  assert.equal(count(), 66);
-  assert.ok(exists('catalog'));
-  await pruneArchive(env);
-  assert.equal(count(), 2);
-  assert.ok(exists('catalog'));
-  await pruneArchive(env);
-  assert.equal(count(), 0);
-  assert.ok(!exists('catalog'));
-  assert.ok(exists('other-catalog') && exists('foreign'));
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM kalshi_evidence').get().n, 132);
-
-  // A missing expression index must abort both pages, never fall back to a scan.
-  db.exec('DROP INDEX kalshi_minute_catalog_ref');
-  put.run(ACCOUNT, 'retry', old, 'Minute chain', 'd', '{}');
-  await assert.rejects(pruneArchive(env));
-  assert.ok(exists('retry'));
+  const snapshot = () => db.prepare('SELECT * FROM kalshi_evidence ORDER BY rowid').all();
+  const before = snapshot();
+  const queries = env.DB.queries.length;
+  for (let i = 0; i < 3; i++) await pruneArchive(env);
+  assert.deepEqual(snapshot(), before);
+  assert.equal(env.DB.queries.length, queries);
+  await kalshiTick(env);
+  assert.deepEqual(snapshot().slice(0, before.length), before);
+  assert.ok(!env.DB.queries.some(q => /DELETE FROM kalshi_evidence/i.test(q)));
 }));
