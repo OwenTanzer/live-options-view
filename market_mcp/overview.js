@@ -381,10 +381,27 @@ function enrich(out, r, p, now) {
     derivation:{absolute:'consumer: normalized price - normalized reference.value',percent:'consumer: 100 x absolute / reference',bps:'consumer: normalized yield difference x 100'}};
   out.warnings = out.warnings.filter(w => !/Undated yfinance|Nonpositive current|Legacy strip/.test(w));
   out.market_session = r.market_session ?? null;
+  out.dividend = dividend(r, out, p.timestamp, now);
+  if (out.dividend?.ex_dividend_today) out.warnings.push(`Ex-dividend today: ${out.dividend.last_dividend_amount} USD of the move from the previous close is the distribution, not a loss.`);
   if (inst.asset_class === 'crypto') out.change_24h = rolling24h(out, r, now, inst);
   if (r.refresh_error) out.warnings.push('Newer refresh failed; the retained observation and its original date/time are unchanged.');
   if (futureObservation) out.warnings.push('Provider observation is in the future; live status and comparisons are withheld.');
   return out;
+}
+// Distribution context the collector adds to bond ETF rows (#492). Rows without it stay as
+// they were; one that contradicts itself is withheld and never affects the price.
+function dividend(r, out, published, now) {
+  if (!Object.hasOwn(r, 'ex_dividend_today')) return null;
+  const { ex_dividend_today: today, last_ex_dividend_date: date, last_dividend_amount: amount } = r, exchangeDay = dateInZone(now, 'America/New_York');
+  const real = realDate(date) && date <= exchangeDay;
+  const valid = [true, false, null].includes(today) && (date === null ? amount === null && today !== true : real && Number.isFinite(amount) && amount > 0);
+  const base = { source: typeof r.dividend_source === 'string' ? r.dividend_source.slice(0, 40) : null, checked_at: Number.isFinite(Date.parse(r.dividend_checked_at)) ? r.dividend_checked_at : null };
+  if (!valid) return { ex_dividend_today: null, last_ex_dividend_date: null, last_dividend_amount: null, percent_including_dividend: null, reason: 'failed_validation', ...base };
+  // The published answer belongs to the day it was made, so it cannot outlive that day.
+  const current = today === null || today === (date === exchangeDay) && dateInZone(Date.parse(published), 'America/New_York') === exchangeDay ? today : null;
+  const withDividend = current === true && out.change.absolute !== null && out.previous_close > 0 ? round(100 * (out.change.absolute + amount) / out.previous_close, 6) : null;
+  return { ex_dividend_today: current, last_ex_dividend_date: date, last_dividend_amount: amount, percent_including_dividend: withDividend,
+    reason: current === null && today !== null ? 'published_on_an_earlier_day' : typeof r.dividend_reason === 'string' ? r.dividend_reason.slice(0, 80) : null, ...base };
 }
 function rows(p, now, members = universe.instruments) {
   const known = members.map(inst => {

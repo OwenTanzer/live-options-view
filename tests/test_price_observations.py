@@ -95,6 +95,51 @@ class ProducerObservations(unittest.TestCase):
         self.assertEqual((row["price_basis"], row["price"], row["observed_at"]), ("bid_ask_midpoint", 101, OLD))
         self.assertNotIn("SPY", p._last_prices)  # no macro CSV contract expansion
 
+    def spy(self, raw, **patches):
+        """One SPY row with the timed-price switch on, inside a session that began at 13:30."""
+        context = {"writer_id": "w", "summary": {"mode": "equities"}, "sessions": {"SPY": patches.get("session", "regular")},
+                   "session_starts": {"SPY": patches.get("start", "2026-10-12T13:30:00+00:00")}}
+        sink = Sink()
+        with patch.object(p, "SPY_TIMED_PRICE", patches.get("on", True)), \
+                patch.object(entry, "fetch_yf_prices_bounded", return_value={}):
+            p.push_prices(sink, Feed({"SPY": raw}), entry.Counters(), lane_context=context,
+                          now_utc=datetime(2026, 10, 12, 14, 0, 1, tzinfo=UTC))
+        return sink.payload["prices"]["SPY"]
+
+    # What the live feed sends for SPY: a timed trade, and quotes without a provider time.
+    LIVE_SPY = {"bid": 100, "ask": 102, "bid_ts": NEW, "ask_ts": NEW,
+                "last": 101.5, "last_ts": NEW, "last_observed_at": NEW, "last_session": "regular"}
+
+    def test_spy_timed_price_is_off_by_default(self):
+        self.assertFalse(p.SPY_TIMED_PRICE)
+        row = self.spy(self.LIVE_SPY, on=False)
+        self.assertEqual((row["price_basis"], row["price"], row["observed_at"], row["observation_time_reason"]),
+                         ("bid_ask_midpoint", 101, None, "provider_quote_time_unavailable"))
+
+    def test_spy_timed_price_uses_the_trade_and_its_own_time(self):
+        row = self.spy(self.LIVE_SPY)
+        self.assertEqual((row["price_basis"], row["price"], row["observed_at"], row["observation_time_reason"]),
+                         ("last_trade", 101.5, NEW, None))
+        self.assertEqual((row["bid"], row["ask"], row["source_symbol"]), (100, 102, "SPY"))
+        self.assertNotIn("SPY", p._last_prices)
+
+    def test_spy_keeps_the_untimed_midpoint_when_no_trade_time_can_be_proven(self):
+        no_time = {**self.LIVE_SPY, "last_observed_at": None}
+        before_session = {**self.LIVE_SPY, "last_observed_at": OLD}
+        for raw in (no_time, before_session, {k: v for k, v in self.LIVE_SPY.items() if not k.startswith("last")}):
+            row = self.spy(raw)
+            self.assertEqual((row["price_basis"], row["price"], row["observed_at"]), ("bid_ask_midpoint", 101, None))
+            self.assertEqual(row["observation_time_reason"], "provider_quote_time_unavailable")
+
+    def test_spy_live_quote_endpoint_follows_the_same_switch(self):
+        from market_data.live_market import quotes
+        for on, expected in ((False, ("bid_ask_midpoint", 101, None)), (True, ("last_trade", 101.5, NEW))):
+            with patch.object(quotes, "SPY_TIMED_PRICE", on):
+                row = quotes._ticker_input("SPY", self.LIVE_SPY)
+                self.assertEqual((row["price_basis"], row["price"], row["observed_at"]), expected)
+                untimed = quotes._ticker_input("SPY", {**self.LIVE_SPY, "last_observed_at": None})
+                self.assertEqual((untimed["price_basis"], untimed["observed_at"]), ("bid_ask_midpoint", None))
+
     def test_future_event_is_preserved_not_replaced_by_receipt(self):
         future = (datetime.now(UTC) + timedelta(days=1)).isoformat()
         row = self.publish({"AAPL": {"last": 101, "last_ts": NEW, "last_observed_at": future}})["AAPL"]

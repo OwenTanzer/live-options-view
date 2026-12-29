@@ -237,3 +237,27 @@ authenticated reads during premarket, after-hours, an overnight futures session
 and a crypto weekend, plus reconnect/restart recovery. Record actual revisions,
 timestamps and artifacts; local fixtures and off-session probes are not
 sustained operational acceptance.
+
+## Staged switches: SPY's timed price and ex-dividend context (off by default)
+
+**`SPY_TIMED_PRICE=1`** (#459). SPY's strip price is the bid/ask midpoint. Quote
+events on this feed carry no provider time (the lane's own health file counted
+26,448 quotes on 2026-12-29 and none had one), so the row's `observed_at` is null
+with `provider_quote_time_unavailable`, and it can never be live. SPY's trades do
+carry a provider time. With the switch on, SPY is priced like every other symbol:
+the last trade inside the active session, labelled `last_trade`, with its own
+time. When no such trade exists the untimed midpoint stays. A receipt time is
+never used as an observation time. `/quote` follows the same switch. Option
+chains, settlement prices and momentum do not use it.
+
+**`DIVIDEND_CONTEXT=1`** (#492). Adds `ex_dividend_today`,
+`last_ex_dividend_date`, `last_dividend_amount` and `dividend_reason` to the HYG,
+LQD, IEF and TLT rows, from Yahoo's daily history, read hourly in the background.
+`ex_dividend_today` is null until Yahoo has a bar for today; false means that bar
+shows no distribution, so a distribution Yahoo adds late reads as false until the
+next hourly read. `adjustment_basis` becomes `unadjusted` only while the row's
+previous close equals Yahoo's unadjusted close of the same date to the cent;
+otherwise it stays `unknown`. Prices and changes are never altered.
+
+Turning either on needs an environment variable and a collector restart. Unset it
+to go back.

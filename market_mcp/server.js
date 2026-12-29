@@ -18,6 +18,7 @@ const observationTool = ['one_clock_observations','Read a window of up to 10 min
 const tools = [
   ['discover_sources','Discover fixed market datasets, source availability, units, limits and unsupported producer capabilities.',schema({session:date})],
   ['market_context','Read the latest QQQ or SPY underlying context and a bounded chain page (underlying defaults to QQQ; no other symbol is substituted). Field timestamps and unknown Greeks/quote times remain explicit.',schema({...paging,underlying:{type:'string',enum:['QQQ','SPY'],default:'QQQ'},expiry:date,type,strike:{type:'number',exclusiveMinimum:0,maximum:100000},contract:str('^[A-Z0-9.]{1,10}\\d{6}[CP]\\d{8}$')})],
+  ['monitor_bundle','One call for a routine check: prices and changes for up to 20 overview symbols (18 by default), the status of every published feed, what each feed should be doing at this hour, symbols that were renamed or retired, and the requests left today. Replaces separate market_overview and feed_health calls.',schema({symbols:{type:'array',minItems:1,maxItems:20,items:{type:'string',maxLength:64}}})],
   ['squeeze_results','Read producer-ranked scheduled shortlist alongside latest attempt, schedule and exchange-calendar freshness. runs compares the last success with the latest attempt; run=latest_attempt pages every result row of that attempt (including partial runs) with reconciled counts.',schema({...paging,run:{type:'string',enum:['last_success','latest_attempt'],default:'last_success'}})],
   ['return_rankings','Read one explicit session published all/clean midpoint or separately ranked qualified ask-to-later-bid shortlist, preserving producer ranks and CSV values.',schema({...paging,...scannerCutoff,session:date,underlying:str('^[A-Z][A-Z0-9.-]{0,9}$'),type,view:{type:'string',enum:['all','clean','qualified_ask_bid_v1'],default:'all'}},['session'])],
   ['active_rankings','Read a producer-built in-progress Banana snapshot for the current or explicit exchange session, or a pinned sweep. Results are sampled and are not final; detail pages at most two source sweeps.',schema({...paging,...scannerCutoff,session:{type:'string',pattern:'^(current|\\d{4}-\\d{2}-\\d{2})$',default:'current'},sweep:{type:'integer',minimum:1,maximum:9999},underlying:str('^[A-Z][A-Z0-9.-]{0,9}$'),type,view:{type:'string',enum:['all','clean','qualified_ask_bid_v1'],default:'all'}})],
@@ -57,7 +58,7 @@ class Protocol {
       if(!object(p)||Object.keys(p).some(k=>!['name','arguments','_meta'].includes(k))||!tools.some(t=>t.name===p.name)||(p.arguments!==undefined&&!object(p.arguments)))return error(-32602,'Unknown tool or invalid call.');
       const value=await this.consumer.call(p.name,p.arguments??{});
       // Only the hosted service has a shared request allowance; null elsewhere.
-      if(p.name==='feed_health')value.request_allowance=this.allowance?this.allowance():null;
+      if(p.name==='feed_health'||p.name==='monitor_bundle')value.request_allowance=this.allowance?this.allowance():null;
       return {jsonrpc:'2.0',id,result:{content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value,isError:value.status==='failed' && value.errors.length>0}};
     }
     return error(-32601,'Method not found.');

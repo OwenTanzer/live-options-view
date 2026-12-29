@@ -25,6 +25,7 @@ from .config import (
     MAX_LIVE_QUOTE_SYMBOLS,
     PRICE_TICKERS,
     SPY_MAX_STRIKES,
+    SPY_TIMED_PRICE,
     STALE_FEED_SECS,
     TICKER_CLASSES,
     log,
@@ -61,8 +62,12 @@ def _ticker_time(stamp: str | None) -> datetime | None:
 
 
 def _ticker_input(symbol: str, raw: dict):
-    """Preserve SPY's midpoint preference and every other ticker's last-first rule."""
-    if symbol == "SPY":
+    """Preserve SPY's midpoint preference and every other ticker's last-first rule.
+
+    SPY_TIMED_PRICE gives SPY the last-first rule too, when its trade has a time.
+    """
+    timed_trade = raw.get("last") is not None and _ticker_time(raw.get("last_observed_at")) is not None
+    if symbol == "SPY" and not (SPY_TIMED_PRICE and timed_trade):
         price, receipt, basis = _observed_spy_price_with_basis(raw)
     elif raw.get("last") is not None:
         price, receipt, basis = raw["last"], raw.get("last_ts"), "last_trade"

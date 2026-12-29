@@ -1,0 +1,100 @@
+'use strict';
+// monitor_bundle: the same answers as market_overview and feed_health, in one call.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { Consumer } = require('./consumer');
+const { Source, DataError, LIMITS, NEWS_INDEX_KEY } = require('./source');
+const { Protocol, tools } = require('./server');
+const overview = require('./overview');
+const { MAX_SYMBOLS, DEFAULT_SYMBOLS, RENAMED } = require('./monitor_bundle');
+
+const NOON = Date.parse('2026-12-29T16:50:00Z'), DAY = '2026-12-29', iso = ms => new Date(ms).toISOString(), SCAN = 'squeeze-scanner/v1/scheduled/', RUN = '00000000-0000-4000-8000-000000000001';
+const LABELS = overview.universe.instruments.map(i => i.label);
+const STREAMED = LABELS.filter(l => overview.INSTRUMENTS[l].dxlink_symbol || overview.INSTRUMENTS[l].id.startsWith('fut.'));
+const LANE = { writer_id: 'w', mode: 'equities', groups_open: { equities: true }, sessions: {} };
+function strip(now, over = {}, rows = {}) {
+  const at = iso(now - 3000), prices = Object.fromEntries(LABELS.map(label => { const i = overview.INSTRUMENTS[label]; // Symbols without a streaming source are dated daily closes, as in the real file.
+    const day = { observed_at: null, observation_timezone: i.timezone ?? 'UTC', observation_granularity: 'day', session: 'daily', adjustment_basis: 'unadjusted' }, daily = i.treasury_symbol ? ['treasury', i.treasury_symbol, 'daily_close'] : ['yfinance', i.yahoo_symbol ?? null, 'daily_bar_close'];
+    const streamed = Boolean(i.dxlink_symbol) || !daily[1], common = { instrument_id: i.id, source: streamed ? 'dxlink' : daily[0], source_symbol: streamed ? i.dxlink_symbol ?? null : daily[1] };
+    return [label, { price: 100, ...common, ...(streamed ? { price_basis: 'last_trade', quote_ts: at, observed_at: at, observation_timezone: 'UTC', observation_granularity: 'event', session: 'regular' } : { ...day, price_basis: daily[2], observation_date: '2026-12-28' }),
+      reference: { value: 99, ...common, ...(streamed ? { price_basis: 'previous_close', observation_date: '2026-12-28' } : { ...day, price_basis: daily[2], observation_date: '2026-12-24' }) }, ...rows[label] }]; }));
+  return { schema_version: 2, universe_version: 'market-overview-100-v1', timestamp: at, feed_stale: false, prices, price_lane: { ...LANE, eligible: true, next_transition_at: '2026-12-29T16:00:00-05:00' }, ...over };
+}
+function files(now = NOON, day = DAY, price = strip(now)) {
+  const fresh = iso(now - 5000), chain = symbol => ({ symbol, timestamp: iso(now - 40000), date: day, rows: [{ Bid: 1, Ask: 1.1 }] }), due = `${day}T14:00:00Z`;
+  const scan = { schema_version: 1, display_schema_version: 1, run_id: RUN, status: 'complete', archive: SCAN + 'runs/' + RUN, sampling_mode: 'scheduled', scheduled_for: due, started_at: `${day}T14:00:03Z`, finished_at: `${day}T14:00:20Z`, published_at: `${day}T14:00:20Z`, scoring_version: 'v', candidates: [] };
+  return { 'intraday/prices.json': price, 'intraday/latest.json': chain('QQQ'), 'intraday/spy/latest.json': chain('SPY'),
+    'intraday/health.json': { trade_date: day, updated_at: fresh, collector: { past_stop: false, loop_alive: true }, feed: { connected: true, authorized: true, channel_open: true, feed_stale: false }, symbols: {} },
+    'intraday/price_lane_health.json': { state: 'streaming', updated_at: fresh, latest_price_observed_at: fresh, feed_stale: false, consecutive_failures: 0, published_rows: 100, lane: { eligible: true } },
+    'order-flow/qqq/v1/recent.json': { lastReceived: now - 1000, rows: [], session: { day, prints: 1, contracts: { A: {} }, gaps: [], rebuilt: { status: 'rebuilt' } } },
+    [`oa203/scanner/${day}/inprogress/latest.json`]: { trade_date: day, sweep: 1, published_at: iso(now - 600000) }, 'nasdaq/latest.json': { dataset: 'nasdaq_snapshot', as_of: iso(now - 2000000), coverage: { listings: 101, available: 101 } },
+    'crypto/latest.json': { schema_version: 'crypto_snapshot.v1', constructed_at: iso(now - 2000000), counts: { coins: 50, available: 50 } }, [NEWS_INDEX_KEY]: { schema_version: 'news-view-index/v2', build_as_of: iso(now - 3600000), complete: true, views: [{ date: day }] },
+    [SCAN + 'latest.json']: scan, [SCAN + 'latest-attempt.json']: scan, [SCAN + 'latest-schedule.json']: { status: 'finished', scheduled_for: due, run_id: RUN, acquisition_status: 'complete' } };
+}
+function setup(store = files(), now = NOON) {
+  const calls = [], source = new Source({ read: async key => { calls.push(key); if (!Object.hasOwn(store, key)) throw new DataError('missing_artifact', 'Fixture is absent.', key); return JSON.stringify(store[key]); } });
+  return { consumer: new Consumer(source, { now: () => now }), calls };
+}
+const feeds = out => Object.fromEntries(out.feeds.map(f => [f.id, f]));
+
+test('one call covers prices and every feed, inside the request and size limits', async () => {
+  const { consumer, calls } = setup(), out = await consumer.call('monitor_bundle', {}); assert.deepEqual(out.errors, []); assert.equal(out.status, 'available', JSON.stringify(out.needs_attention));
+  assert.deepEqual(out.rows.map(r => r.symbol), [...DEFAULT_SYMBOLS]); assert.equal(out.feeds.length, 10); assert.deepEqual(out.needs_attention, []); assert.equal(calls.length, LIMITS.requests); assert.ok(!calls.includes('intraday/price_lane_health.json'));
+  const spy = out.rows.find(r => r.symbol === 'SPY'); assert.deepEqual([spy.price, spy.previous_close, spy.live, spy.price_basis], [100, 99, true, 'last_trade']); assert.ok(Math.abs(spy.change_pct - 100 / 99) < 1e-5);
+  // The largest answer: the longest reasons on every feed and the most symbols, all without prices.
+  const blank = Object.fromEntries(LABELS.map(l => [l, { price: null, observed_at: null, observation_granularity: null, observation_time_reason: 'x'.repeat(200) }])), worst = await setup({ 'intraday/prices.json': strip(NOON, {}, blank) }).consumer.call('monitor_bundle', { symbols: LABELS.slice(0, MAX_SYMBOLS) });
+  for (const o of [out, worst]) assert.ok(Buffer.byteLength(JSON.stringify(o)) < 32 * 1024, String(Buffer.byteLength(JSON.stringify(o))));
+});
+
+test('prices and feed statuses agree with the full tools', async () => {
+  const store = files(); store['intraday/latest.json'].timestamp = iso(NOON - 600000); store['nasdaq/latest.json'].coverage.available = 90; delete store['crypto/latest.json'];
+  const out = await setup(store).consumer.call('monitor_bundle', { symbols: ['TLT', 'QQQ'] }), health = await setup(store).consumer.call('feed_health'), full = await setup(store).consumer.call('market_overview', { symbols: ['TLT', 'QQQ'] });
+  assert.deepEqual(out.feeds.map(f => [f.id, f.status]), health.rows.map(r => [r.id, r.status])); assert.deepEqual(out.needs_attention, ['qqq_chain', 'nasdaq_snapshot', 'crypto_snapshot']); assert.equal(out.status, 'partial');
+  for (const r of out.rows) { const f = full.rows.find(x => x.label === r.symbol); assert.deepEqual([r.price, r.change_pct, r.live, r.observed_at], [f.price, f.change.percent, f.freshness.live, f.observed_at]); }
+});
+
+test('the price strip row is judged from the strip itself', async () => {
+  const at = async (over, rows, edit) => { const p = strip(NOON, over, rows); if (edit) edit(p); return feeds(await setup(files(NOON, DAY, p)).consumer.call('monitor_bundle', {})).price_lane; };
+  assert.equal((await at()).status, 'ok'); const stale = await at({ feed_stale: true }); assert.equal(stale.status, 'degraded'); assert.deepEqual(stale.reasons, ['producer_marked_feed_stale']);
+  const old = iso(NOON - 900000), dead = await at({ timestamp: old }, Object.fromEntries(STREAMED.map(l => [l, { observed_at: old, quote_ts: old }]))); assert.equal(dead.status, 'late'); assert.ok(dead.reasons.includes('price_strip_not_updating')); assert.equal(dead.expected, 'unknown');
+  const off = await at({ price_lane: { ...LANE, eligible: false, next_transition_at: '2026-12-29T18:00:00-05:00' } }, Object.fromEntries(STREAMED.map(l => [l, { observed_at: old }]))); assert.equal(off.status, 'idle'); assert.equal(off.expected, 'last_session');
+});
+
+test('before the open, a file from the last session is expected and not an alarm', async () => {
+  const early = Date.parse('2026-12-29T14:00:00Z'), last = Date.parse('2026-12-28T20:59:00Z'), store = files(last, '2026-12-28', strip(early)); // 09:00 ET
+  Object.assign(store, { 'crypto/latest.json': files(early)['crypto/latest.json'], [NEWS_INDEX_KEY]: files(early)[NEWS_INDEX_KEY], 'intraday/health.json': files(early)['intraday/health.json'], 'intraday/latest.json': files(early)['intraday/latest.json'], 'intraday/spy/latest.json': files(early)['intraday/spy/latest.json'] });
+  const out = await setup(store, early).consumer.call('monitor_bundle', { symbols: ['QQQ'] }), f = feeds(out); assert.equal(out.session.phase, 'pre_open'); assert.equal(out.session.exchange_time, '09:00 ET');
+  for (const id of ['nasdaq_snapshot', 'qqq_order_flow', 'options_scanner']) { assert.equal(f[id].expected, 'last_session', id); assert.match(f[id].note, /first update after 09:30 ET/); assert.ok(!out.needs_attention.includes(id) || id === 'options_scanner', id); }
+  assert.equal(f.chain_collector.expected, 'updating'); assert.equal(f.crypto_snapshot.expected, 'updating');
+});
+
+test('the hour decides what each feed should be doing', async () => {
+  for (const [when, phase, chain, flow] of [['2026-12-29T10:00:00Z', 'pre_open', 'last_session', 'last_session'], ['2026-12-29T12:00:00Z', 'pre_open', 'updating', 'last_session'], ['2026-12-29T15:00:00Z', 'regular', 'updating', 'updating'], ['2026-12-29T21:05:00Z', 'closed', 'updating', 'last_session'], ['2026-12-29T23:00:00Z', 'closed', 'last_session', 'last_session'], ['2026-12-27T17:00:00Z', 'closed', 'last_session', 'last_session'], ['2026-12-25T17:00:00Z', 'closed', 'last_session', 'last_session']]) {
+    const now = Date.parse(when), out = await setup(files(), now).consumer.call('monitor_bundle', { symbols: ['QQQ'] }), f = feeds(out); assert.deepEqual([out.session.phase, f.chain_collector.expected, f.qqq_order_flow.expected], [phase, chain, flow], when);
+  }
+});
+
+test('a renamed symbol says what happened to it, and others are not lost data', async () => {
+  const out = await setup().consumer.call('monitor_bundle', { symbols: ['KPTI', 'SPY', 'AMAT', 'SPY', 'etf.qqq'] }); assert.deepEqual(out.rows.map(r => r.symbol), ['SPY', 'QQQ']);
+  assert.deepEqual(out.unmatched_symbols, [{ symbol: 'KPTI', ...RENAMED.KPTI }, { symbol: 'AMAT', status: 'not_in_price_strip' }]); assert.equal(out.unmatched_symbols[0].current_symbol, 'KPTIQ'); assert.equal(out.unmatched_symbols[0].effective_date, '2026-11-11');
+});
+
+test('SPY without a provider time is shown, explained and not live; an ex-date is flagged', async () => {
+  const rows = { SPY: { price_basis: 'bid_ask_midpoint', observed_at: null, observation_granularity: null, observation_timezone: null, observation_time_reason: 'provider_quote_time_unavailable' }, TLT: { price: 98.6, ex_dividend_today: true, last_ex_dividend_date: DAY, last_dividend_amount: 0.4, dividend_source: 'yfinance', dividend_checked_at: iso(NOON) } };
+  const out = await setup(files(NOON, DAY, strip(NOON, {}, rows))).consumer.call('monitor_bundle', { symbols: ['SPY', 'TLT'] }), [spy, tlt] = out.rows;
+  assert.deepEqual([spy.price, spy.live, spy.observed_at, spy.time_reason], [100, false, null, 'provider_quote_time_unavailable']); assert.equal(tlt.ex_dividend_today, true); assert.equal(tlt.dividend, 0.4); assert.ok(tlt.change_pct < 0); assert.ok(Math.abs(tlt.percent_including_dividend) < 1e-6);
+});
+
+test('one unreadable source does not hide the rest', async () => {
+  const store = files(); delete store['intraday/prices.json']; const out = await setup(store).consumer.call('monitor_bundle', { symbols: ['SPY'] }); assert.equal(out.status, 'partial'); assert.deepEqual(out.unmatched_symbols, [{ symbol: 'SPY', status: 'price_strip_unavailable' }]); assert.equal(feeds(out).price_lane.status, 'missing'); assert.equal(feeds(out).qqq_chain.status, 'ok');
+  const broken = files(); broken['intraday/prices.json'] = { timestamp: 'x' }; assert.equal(feeds(await setup(broken).consumer.call('monitor_bundle', {})).price_lane.status, 'failed');
+  for (const symbols of [[], 'SPY', [1], Array(21).fill('SPY'), ['../x']]) assert.equal((await setup().consumer.call('monitor_bundle', { symbols })).errors[0].code, 'invalid_filter');
+});
+
+test('the remaining daily requests come with it, and the tool is read-only', async () => {
+  for (const allowance of [null, () => ({ per_utc_day: 500, remaining_today: 487 })]) {
+    const p = new Protocol(setup().consumer, { allowance }); p.initialized = p.ready = true; const out = (await p.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'monitor_bundle', arguments: {} } })).result;
+    assert.equal(out.isError, false); assert.equal(out.structuredContent.request_allowance?.remaining_today ?? null, allowance ? 487 : null);
+  }
+  assert.equal(tools.find(t => t.name === 'monitor_bundle').annotations.readOnlyHint, true); assert.equal(DEFAULT_SYMBOLS.length, 18);
+});
