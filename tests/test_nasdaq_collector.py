@@ -419,6 +419,36 @@ def test_volume_pace_skips_early_closes_and_needs_three_sessions():
     assert candles_mod.volume_pace(missing) is None
 
 
+def test_volume_pace_needs_every_minute_on_both_sides():
+    def drop(bars, session, *minutes):
+        day = _sessions(5)[session]
+        gone = {datetime(day.year, day.month, day.day, 9, 30, tzinfo=candles_mod.ET) + timedelta(minutes=m) for m in minutes}
+        return [bar for bar in bars if bar["t"] not in gone]
+
+    # CM-32's review case: earlier sessions hold only their 09:30 and 10:30 bars
+    # and the latest one every minute, all at 100 shares. That read as 60x.
+    sparse = _pace_bars([390, 390, 390, 390, 61], [100] * 5)
+    for session in range(4):
+        sparse = drop(sparse, session, *(m for m in range(390) if m not in (0, 60)))
+    assert candles_mod.volume_pace(sparse) is None
+
+    full = _pace_bars([390, 390, 390, 390, 61], [10, 20, 30, 40, 50])
+    assert candles_mod.volume_pace(full)["minutes"] == 60
+    days = [d.isoformat() for d in _sessions(5)]
+    for minute in (0, 1, 30, 59):  # one gap anywhere, the open included, removes that session
+        pace = candles_mod.volume_pace(drop(full, 0, minute))
+        assert (pace["typical_sessions"], pace["typical_volume"]) == (days[1:4], 1800)
+        assert candles_mod.volume_pace(drop(drop(full, 0, minute), 2, minute)) is None
+        assert candles_mod.volume_pace(drop(full, 4, minute)) is None
+    # Gaps at or after the cutoff do not matter; a repeated bar is one minute.
+    assert len(candles_mod.volume_pace(drop(full, 0, 60, 61, 200))["typical_sessions"]) == 4
+    assert candles_mod.volume_pace(full + [dict(full[5]), dict(full[-3])]) == candles_mod.volume_pace(full)
+    for bad in (float("nan"), -1, "10", True):
+        broken = [dict(bar) for bar in full]
+        broken[-5]["volume"] = bad
+        assert candles_mod.volume_pace(broken) is None
+
+
 def test_snapshot_rows_carry_reference_fields_and_null_when_unavailable():
     quotes = _quotes()
     quotes["MSFT"] = None

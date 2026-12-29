@@ -264,29 +264,30 @@ def volume_pace(bars):
     """Volume so far in the latest session against the same minutes of the
     earlier sessions in ``bars`` (up to four in the 5-day minute chart).
 
-    The latest, possibly unfinished, minute is left out of both sides. An
-    earlier session counts only if it traded through that time, so an early
-    close drops out in the afternoon. None with fewer than three sessions.
+    The latest, possibly unfinished, minute is left out of both sides. Either
+    side counts only when every minute from the open to that time has a bar
+    with a volume. Yahoo leaves a minute without a price blank; whether that
+    means no trades or no data is not stated, so it is never read as zero.
+    An early close drops out in the afternoon for the same reason. None with
+    fewer than three complete earlier sessions.
     """
     sessions = {}
     for bar in bars:
         start = _bar_time(bar)
         if SESSION_OPEN <= start.time() < SESSION_CLOSE:
-            sessions.setdefault(start.date(), []).append((start, bar.get("volume")))
+            # Keyed by minute, so a repeated live bar is not counted twice.
+            sessions.setdefault(start.date(), {})[(start.hour, start.minute)] = bar.get("volume")
     if not sessions:
         return None
     latest = max(sessions)
-    cutoff = max(start for start, _ in sessions[latest]).replace(second=0, microsecond=0)
+    cutoff = datetime.combine(latest, time(*max(sessions[latest])), ET)
+    opened = datetime.combine(latest, SESSION_OPEN, ET)
+    elapsed = [opened + timedelta(minutes=i) for i in range(int((cutoff - opened).total_seconds() // 60))]
 
     def through(day):
-        rows = sessions[day]
-        end = datetime.combine(day, cutoff.time(), ET)
-        opened = datetime.combine(day, SESSION_OPEN, ET)
-        if (min(start for start, _ in rows) > opened + timedelta(minutes=5)
-                or max(start for start, _ in rows) < end - timedelta(minutes=5)):
-            return None
-        volumes = [volume for start, volume in rows if start < end]
-        return sum(volumes) if volumes and all(v is not None for v in volumes) else None
+        volumes = [sessions[day].get((minute.hour, minute.minute)) for minute in elapsed]
+        complete = volumes and all(type(v) in (int, float) and 0 <= v < float("inf") for v in volumes)
+        return sum(volumes) if complete else None
 
     volume = through(latest)
     earlier = {day: total for day in sorted(sessions) if day != latest and (total := through(day))}
@@ -294,6 +295,6 @@ def volume_pace(bars):
         return None
     typical = sum(earlier.values()) / len(earlier)
     return {"basis": "Yahoo regular-session minute bars, same minutes of each day",
-            "session": latest.isoformat(), "through": cutoff.isoformat(),
+            "session": latest.isoformat(), "through": cutoff.isoformat(), "minutes": len(elapsed),
             "volume": volume, "typical_volume": typical, "ratio": volume / typical,
             "typical_sessions": [day.isoformat() for day in earlier]}

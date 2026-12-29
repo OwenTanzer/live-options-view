@@ -205,7 +205,10 @@ Two optional row blocks (#495) come from those same requests:
 - `volume_pace`: volume so far in the latest session against the average of
   the same minutes in up to four earlier sessions, listed in
   `typical_sessions`. Four sessions is a short baseline, and a holiday-week
-  session in it lowers "typical".
+  session in it lowers "typical". A session is used only when every one of
+  those `minutes` has a bar with a volume, on both sides, and at least three
+  earlier sessions qualify. Yahoo leaves blank any minute without a price, so
+  thinly traded names are often null; a blank is never counted as zero.
 
 Both are null when their history is missing; they are never shortened to fit.
 Prices are split-adjusted and not dividend-adjusted.
