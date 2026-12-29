@@ -57,6 +57,8 @@ Nothing here contacts a network or a bucket unless a caller passes such a store.
 from __future__ import annotations
 
 import copy
+import gzip
+from io import BytesIO
 import json
 import re
 import secrets
@@ -733,17 +735,134 @@ def load_snapshot(private, gen_id: str) -> dict[str, bytes]:
     return files
 
 
-def _prune_snapshots(private, keep: int, protect: set[str]) -> list[str]:
+# The existing publication lease covers this operation. One immutable private
+# object contains the original snapshot manifest followed by its exact files.
+BUILD_PREFIX = PUBLISH_PREFIX + "builds/v1/"
+BUILD_LIMIT = 64 * 1024 * 1024
+
+
+def _build_key(gen, manifest):
+    return f"{BUILD_PREFIX}{gen}/{sha256_hex(manifest)}.gz"
+
+
+def _unpack_build(gen, key, packed):
+    if not packed or len(packed) > BUILD_LIMIT or not is_gen(gen):
+        raise PublishError("missing or oversized build")
+    with gzip.GzipFile(fileobj=BytesIO(packed)) as stream:
+        size = int.from_bytes(stream.read(4), "big")
+        if not 0 < size <= 1024 * 1024:
+            raise PublishError("invalid manifest size")
+        manifest = stream.read(size)
+        meta = json.loads(manifest)
+        if (len(manifest) != size or key != _build_key(gen, manifest)
+                or meta["schema_version"] != SNAPSHOT_SCHEMA or meta["gen_id"] != gen):
+            raise PublishError("historical manifest mismatch")
+        if len(meta["files"]) > 512:
+            raise PublishError("historical member limit exceeded")
+        files, total = {}, size + 4
+        for name, info in sorted(meta["files"].items()):
+            length = info["bytes"]
+            if (not is_builder_view_key(name) or type(length) is not int or length <= 0
+                    or total + length > BUILD_LIMIT):
+                raise PublishError("invalid historical file")
+            body = stream.read(length)
+            if len(body) != length or sha256_hex(body) != info["sha256"]:
+                raise PublishError("historical file mismatch")
+            total += length
+            files[name] = body
+        if (stream.read(1) or generation_name(files) != gen
+                or generation_digest(files) != meta["generation_sha256"]):
+            raise PublishError("historical generation mismatch")
+    return manifest, files
+
+
+def _preserve_build(private, gen):
+    if not is_gen(gen):
+        raise PublishError("invalid snapshot identity")
+    prefix = f"{SNAPSHOT_PREFIX}{gen}/"
+    before = private.list_meta(prefix)
+    manifest = private.get(prefix + "snapshot.json")
+    if not manifest or len(manifest) > 1024 * 1024 or len(before) > 513:
+        raise PublishError("unbounded or missing snapshot")
+    key = _build_key(gen, manifest)
+    packed = private.get(key)
+    existing = packed is not None
+    if not existing:
+        meta = json.loads(manifest)
+        if len(meta["files"]) > 512:
+            raise PublishError("snapshot exceeds rotation limit")
+        target = BytesIO()
+        with gzip.GzipFile(fileobj=target, mode="wb", mtime=0) as stream:
+            stream.write(len(manifest).to_bytes(4, "big") + manifest)
+            for name, info in sorted(meta["files"].items()):
+                if not is_builder_view_key(name) or stream.tell() + info["bytes"] > BUILD_LIMIT:
+                    raise PublishError("invalid snapshot member")
+                body = private.get(prefix + name)
+                if body is None or len(body) != info["bytes"] or sha256_hex(body) != info["sha256"]:
+                    raise PublishError("damaged source snapshot")
+                stream.write(body)
+        packed = target.getvalue()
+        _unpack_build(gen, key, packed)
+        private.put_if_absent(key, packed, "application/gzip")
+        packed = private.get(key)  # also authoritative after a conditional-create race
+    restored, files = _unpack_build(gen, key, packed)
+    # An interrupted prior rotation may already have removed some verified duplicates.
+    allowed = {prefix + name for name in files} | {prefix + "snapshot.json"}
+    if existing:
+        for name, body in files.items():
+            if prefix + name in before and private.get(prefix + name) != body:
+                raise PublishError("archived bytes differ from remaining source")
+    if (restored != manifest or not before.keys() <= allowed or prefix + "snapshot.json" not in before
+            or (not existing and before.keys() != allowed)
+            or private.list_meta(prefix) != before):
+        raise PublishError("snapshot changed or contains untracked data")
+    return key, before
+
+
+def historical_publication(private, build_key, receipt_key):
+    """Recover the exact published JSON into memory. No bucket writes or live-index changes."""
+    if not build_key.startswith(BUILD_PREFIX) or not receipt_key.startswith(RECEIPT_PREFIX):
+        raise PublishError("expected a private historical build and publication receipt")
+    receipt = _read_json(private, check_key(receipt_key))
+    if not receipt or receipt.get("schema_version") != RECEIPT_SCHEMA or receipt.get("action") not in INDEX_KINDS:
+        raise PublishError("no observed publication")
+    gen, inc, nonce = receipt["gen_id"], receipt["incarnation"], receipt["commit"]
+    if not is_gen(gen) or not is_incarnation(inc) or not re.fullmatch("[0-9a-f]{32}", nonce):
+        raise PublishError("invalid publication identity")
+    observed = parse_iso(receipt.get("at"))
+    if not observed or receipt_key != f"{RECEIPT_PREFIX}{observed:%Y%m%dT%H%M%S%fZ}-{receipt['action']}-{gen}.json":
+        raise PublishError("receipt time or identity mismatch")
+    record = read_commit(private, nonce)
+    if (not record or record["gen"] != gen or record["inc"] != inc or record["kind"] != receipt["action"]
+            or observed < parse_iso(record["recorded"]["producer_at"])):
+        raise PublishError("unmatched publication receipt")
+    _, files = _unpack_build(gen, build_key, private.get(check_key(build_key)))
+    rebuilt, output = qualify_generation(files, split_incarnation(inc)[1])
+    output[PUBLIC_INDEX] = commit_index(output[PUBLIC_INDEX], nonce)
+    pages = {k: sha256_hex(v) for k, v in output.items() if k != PUBLIC_INDEX}
+    if (rebuilt != inc or sha256_hex(output[PUBLIC_INDEX]) != record["body_sha256"]
+            or pages != record["page_set"] or files_digest_of_hashes(pages) != record["pages_sha256"]):
+        raise PublishError("could not reconstruct exact published bytes")
+    return receipt["at"], output
+
+
+def _prune_snapshots(private, keep: int, protect: set[str], report) -> list[str]:
     ids = snapshot_ids(private)
     drop = [g for g in ids[: max(0, len(ids) - keep)] if g not in protect]
-    for gen in drop:
-        prefix = f"{SNAPSHOT_PREFIX}{gen}/"
-        manifest = prefix + "snapshot.json"
-        for key in private.list(prefix):
-            if key != manifest:
-                private.delete(key)
-        private.delete(manifest)   # last: an interrupted prune leaves a detectable, reloadable-or-failing snapshot
-    return drop
+    for gen in drop[:1]:  # bound archival work even after interrupted or held rotations
+        try:
+            key, members = _preserve_build(private, gen)
+        except Exception as exc:
+            # The new publication has already landed. Keep the entire source on uncertainty.
+            report.snapshot_hold = {"gen": gen, "reason": type(exc).__name__}
+            return []
+        report.archived_build = key
+        manifest = f"{SNAPSHOT_PREFIX}{gen}/snapshot.json"
+        for member in members:
+            if member != manifest:
+                private.delete(member)
+        private.delete(manifest)
+    return drop[:1]
 
 
 def _receipt(private, clock, report: PublishReport, extra: dict) -> str:
@@ -774,6 +893,8 @@ class PublishReport:
     recovered_from: str | None = None
     foreign_keys: list[str] = field(default_factory=list)
     snapshots_pruned: list[str] = field(default_factory=list)
+    archived_build: str | None = None
+    snapshot_hold: dict | None = None
     retired: dict = field(default_factory=dict)        # incarnation -> why its pages were deleted
     public_pages: int = 0
     incarnation: str | None = None
@@ -784,6 +905,7 @@ class PublishReport:
         return {"gen_id": self.gen_id, "action": self.action, "written": len(self.written),
                 "unchanged": self.unchanged, "deleted": len(self.deleted), "recovered_from": self.recovered_from,
                 "foreign_keys": self.foreign_keys, "snapshots_pruned": self.snapshots_pruned,
+                "archived_build": self.archived_build, "snapshot_hold": self.snapshot_hold,
                 "retired": self.retired, "public_pages": self.public_pages, "incarnation": self.incarnation,
                 "commit": self.commit, "quarantined": self.quarantined}
 
@@ -1539,7 +1661,7 @@ def _run(private, public: "PublicViewStore", gen: str, files: dict[str, bytes], 
             report.public_pages = sum(len(v) for v in public.pages_by_incarnation().values())
             if snapshot:
                 previous = (state.get("committed") or {}).get("previous_gen_id")
-                report.snapshots_pruned = _prune_snapshots(private, keep_snapshots, {gen, previous} - {None})
+                report.snapshots_pruned = _prune_snapshots(private, keep_snapshots, {gen, previous} - {None}, report)
             _receipt(private, clock, report, {"build_as_of": (state.get("committed") or {}).get("build_as_of")})
         except (PublishBlocked, PublishPaused):
             raise
