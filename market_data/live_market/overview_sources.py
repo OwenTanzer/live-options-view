@@ -1,4 +1,6 @@
 """Bounded source discovery and official daily Treasury observations."""
+import json
+import math
 import threading
 from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree
@@ -8,7 +10,7 @@ import requests
 from market_data.overview import INSTRUMENTS
 from .config import (
     CONTRACT_RESOLVE_RETRY_MAX_SECS, CONTRACT_RESOLVE_RETRY_MIN_SECS,
-    PRICE_TICKERS, TASTY_BASE, log,
+    PRICE_TICKERS, R2_BUCKET, TASTY_BASE, log,
 )
 from .oauth import _bearer_headers
 
@@ -22,6 +24,17 @@ _RESOLVE_STATE = {
     "last_error": None, "attempts": 0, "retry_at": None, "carried": [],
 }
 TREASURY_URL = 'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml'
+# Full official par yield curve (#492), read from the response the UST2Y row
+# already downloads. Written only when its content changes, about once a day.
+TREASURY_CURVE_KEY = 'intraday/treasury_curve.json'
+TREASURY_CURVE_DAYS = 40
+TREASURY_TENORS = {
+    'BC_1MONTH': '1M', 'BC_2MONTH': '2M', 'BC_3MONTH': '3M', 'BC_4MONTH': '4M', 'BC_6MONTH': '6M',
+    'BC_1YEAR': '1Y', 'BC_2YEAR': '2Y', 'BC_3YEAR': '3Y', 'BC_5YEAR': '5Y', 'BC_7YEAR': '7Y',
+    'BC_10YEAR': '10Y', 'BC_20YEAR': '20Y', 'BC_30YEAR': '30Y',
+}
+_CURVE_LOCK = threading.Lock()
+_CURVE = {'latest': None, 'published': None}
 
 
 def _resolution_failed(reason, now):
@@ -148,7 +161,6 @@ def treasury_observation(xml, now=None):
         try:
             date = datetime.fromisoformat(fields['NEW_DATE']).date().isoformat()
             value = float(fields['BC_2YEAR'])
-            import math
             if math.isfinite(value):
                 values[date] = value
         except (TypeError, ValueError, KeyError):
@@ -173,16 +185,72 @@ def treasury_observation(xml, now=None):
     return row
 
 
+def treasury_curve(documents, now=None):
+    """Official daily par yields, percent, newest last. Dated, never a live quote.
+
+    A tenor the Treasury did not publish for a date is absent from that date.
+    """
+    days = {}
+    for xml in documents:
+        for node in ElementTree.fromstring(xml).iter():
+            if node.tag.split('}')[-1] != 'properties':
+                continue
+            fields = {c.tag.split('}')[-1]: c.text for c in node}
+            try:
+                date = datetime.fromisoformat(fields['NEW_DATE']).date().isoformat()
+            except (TypeError, ValueError, KeyError):
+                continue
+            yields = {}
+            for tag, tenor in TREASURY_TENORS.items():
+                try:
+                    value = float(fields[tag])
+                except (TypeError, ValueError, KeyError):
+                    continue
+                if math.isfinite(value):
+                    yields[tenor] = value
+            if yields:
+                days[date] = yields
+    if not days:
+        raise ValueError('no dated Treasury curve')
+    return {'schema_version': 1, 'dataset': 'treasury_par_curve', 'source': 'treasury',
+            'source_series': 'daily_treasury_yield_curve', 'unit': 'percent',
+            'observation_granularity': 'day', 'observation_timezone': 'America/New_York',
+            'acquired_at': now or datetime.now(timezone.utc).isoformat(),
+            'days': [{'date': d, 'yields': days[d]} for d in sorted(days)[-TREASURY_CURVE_DAYS:]]}
+
+
+def publish_treasury_curve(s3):
+    """Write the curve when its dated content changed. Returns True on a write."""
+    with _CURVE_LOCK:
+        curve = _CURVE['latest']
+        if curve is None or curve['days'] == _CURVE['published']:
+            return False
+    s3.put_object(Bucket=R2_BUCKET, Key=TREASURY_CURVE_KEY,
+                  Body=json.dumps(curve, allow_nan=False).encode(),
+                  ContentType='application/json', CacheControl='no-cache, max-age=0')
+    with _CURVE_LOCK:
+        _CURVE['published'] = curve['days']
+    return True
+
+
 def fetch_treasury():
     now = datetime.now(timezone.utc)
     # Include December at the year boundary so a prior observation is retained.
     years = [now.year] + ([now.year-1] if now.month == 1 else [])
-    rows = []
+    rows, documents = [], []
     for year in years:
         response = requests.get(TREASURY_URL, params={'data': 'daily_treasury_yield_curve',
             'field_tdr_date_value': str(year)}, timeout=20)
         response.raise_for_status()
         rows.append(treasury_observation(response.content, now.isoformat()))
+        documents.append(response.content)
+    # The curve is an extra: a problem here must not cost the UST2Y row.
+    try:
+        curve = treasury_curve(documents, now.isoformat())
+        with _CURVE_LOCK:
+            _CURVE['latest'] = curve
+    except Exception as error:
+        log.warning(f'Treasury curve unavailable: {type(error).__name__}')
     current = max(rows, key=lambda r: r['observation_date'])
     if current['reference'] is None:
         earlier = [r for r in rows if r['observation_date'] < current['observation_date']]
