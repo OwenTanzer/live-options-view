@@ -70,6 +70,6 @@ Tradier's own history is trades only, and options that expired Dec 23 and 24 are
 | Full-session REST run for the five symbols | Not run |
 | Open interest and clock behaviour in market hours | Not run. Agreement also needs DXLink back |
 | Shared limit on the live token | Simulated only |
-| Permitted use | **Open.** [Tradier's FAQ](https://docs.tradier.com/brokerage-api/overview/faq) limits the API to personal use unless you are a Tradier Partner. Settle this before publishing any of this data |
+| Permitted use | Settled: this is for our own personal use, which is what [Tradier's FAQ](https://docs.tradier.com/brokerage-api/overview/faq) allows |
 | Separate storage, credentials and runtime | Not designed |
 | Source selection, no mixing, outage, recovery and failback | Not built or tested |
