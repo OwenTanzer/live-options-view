@@ -407,6 +407,34 @@ class LaneRuntime(unittest.TestCase):
         self.assertTrue(all(delay <= 1800 for delay in delays), "backoff is capped")
         self.assertEqual(lane.health()["state"], "backing_off")
 
+    def test_rejected_grant_stops_without_republishing_or_leaking_detail(self):
+        lane = self.make_lane(auth=TastyAuthError("oauth-token", status=400,
+                                                detail="invalid_grant private-text"))
+        for _ in range(3):
+            lane.cycle()
+        health = lane.health()
+        self.assertEqual(len(self.auth_calls), 1)
+        self.assertEqual(health["state"], "grant_rejected")
+        self.assertIsNone(health["next_retry_at"])
+        self.assertEqual(health["last_error"], "tasty_auth:oauth-token:400:invalid_grant")
+        self.assertTrue(health["feed_stale"])
+        self.assertEqual(self.published, [])
+
+    def test_health_ages_provider_time_independently_of_heartbeat(self):
+        now = [datetime(2026, 11, 9, 15, 0, tzinfo=UTC)]
+        for offset in (-300, 10, 0):
+            stamp = (now[0] + timedelta(seconds=offset)).isoformat()
+            feed = FakeFeed({"QQQ": dx_row("QQQ", 10, 9, stamp)})
+            lane = self.make_lane(feed=feed, clock=lambda: now[0], publish=prices.push_prices)
+            with patch.object(entry, "fetch_yf_prices_bounded", return_value={}), \
+                    patch.dict(prices._last_prices, clear=True), \
+                    patch.object(feed, "get_health", return_value={"last_feed_event_time": now[0]}):
+                lane.cycle()
+                self.assertEqual(self.sink.read("intraday/prices.json")["feed_stale"], offset != 0)
+                self.assertEqual(lane.health()["feed_stale"], offset != 0)
+        now[0] += timedelta(seconds=121)
+        self.assertTrue(lane.health()["feed_stale"])
+
     def test_feed_needing_reauth_is_replaced_with_a_bounded_budget(self):
         lane = self.make_lane()
         lane.cycle()

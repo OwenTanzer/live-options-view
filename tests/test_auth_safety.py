@@ -227,6 +227,67 @@ class TastyAuthSafetyTests(unittest.TestCase):
         self.assertNotIn(unconfigured_long_token, diagnostic)
         self.assertIn("[redacted]", diagnostic)
 
+    def test_transient_startup_only_retries_before_session_work(self):
+        from market_data.live_market import oauth
+        for kind in (dict(status=503), dict(detail="ConnectTimeout")):
+            auth = Mock(side_effect=[oauth.TastyAuthError("oauth-token", **kind), {"ok": True}])
+            with patch.object(oauth.time, "sleep") as sleep:
+                self.assertEqual(oauth.startup_authenticate(auth, lambda _: True, [60], Mock()), {"ok": True})
+                sleep.assert_called_once_with(60)
+                self.assertEqual(auth.call_count, 2)
+
+    def test_rejected_grant_blocks_both_consumers_without_echoing_payload(self):
+        collector.requests.post.return_value = FakeResponse(
+            400, {"error": "invalid_grant", "error_description": "Grant deactivated private-text"})
+        manager = self._manager()
+        for _ in range(2):
+            with self.assertRaises(collector.TastyAuthError) as caught:
+                manager.get_access_token()
+            self.assertTrue(caught.exception.grant_rejected)
+            self.assertNotIn("private-text", str(caught.exception))
+        self.assertEqual(collector.requests.post.call_count, 1)
+
+    def test_dec23_outage_recovers_in_same_session_before_chain_load(self):
+        from datetime import timedelta
+        from market_data.live_market import runner, overview_sources
+        now = [collector.ET.localize(datetime(2026, 12, 23, 6))]
+        recovered = now[0].replace(hour=9, minute=54)
+
+        def wait(seconds):
+            now[0] += timedelta(seconds=seconds)
+
+        def auth(manager):
+            if now[0] < recovered:
+                raise collector.TastyAuthError("oauth-token", status=503)
+            return {"access_token": "fixture"}
+
+        with patch.object(runner, "datetime") as clock, patch.object(runner.time, "sleep", wait), \
+                patch.object(collector, "_exchange_session_dates", return_value={now[0].date()}), \
+                patch.object(runner, "tasty_auth", auth), patch.object(runner, "make_s3") as storage, \
+                patch.object(runner, "restore_state"), patch.object(runner, "load_rvol_baseline"), \
+                patch.object(runner, "QQQ_SESSION"), patch.object(runner, "_classify_startup"), \
+                patch.object(overview_sources, "resolve_futures"), patch.object(runner, "classify_tier"), \
+                patch.object(runner, "load_chain", side_effect=RuntimeError("end fixture")) as chain:
+            clock.now.side_effect = lambda tz: now[0].astimezone(tz)
+            with self.assertRaisesRegex(RuntimeError, "end fixture"):
+                runner._run_session(self._manager(), Mock())
+            chain.assert_called_once_with("fixture", date(2026, 12, 23))
+            storage.return_value.put_object.assert_not_called()
+            self.assertEqual((now[0].hour, now[0].minute), (10, 20))
+
+    def test_window_and_retry_limits(self):
+        from market_data.live_market import oauth
+        for err, allowed, calls in [
+            (oauth.TastyAuthError("oauth-token", status=503), True, 3),
+            (oauth.TastyAuthError("oauth-token", status=503), False, 1),
+            (oauth.TastyAuthError("oauth-token", status=503, challenge_present=True), True, 1),
+            (oauth.TastyAuthError("oauth-token", status=400, detail="invalid_grant"), True, 1),
+        ]:
+            auth = Mock(side_effect=err)
+            with patch.object(oauth.time, "sleep"), self.assertRaises(oauth.TastyAuthError):
+                oauth.startup_authenticate(auth, lambda delay: allowed or delay == 0, [60, 120], Mock())
+            self.assertEqual(auth.call_count, calls)
+
     def test_permanent_auth_failure_opens_session_day_circuit(self):
         class StopLoop(Exception):
             pass
