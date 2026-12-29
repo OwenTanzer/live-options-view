@@ -78,32 +78,11 @@ export async function getArchive(env, id) {
 export async function archiveIndex(env) {
   return (await env.DB.prepare('SELECT id, received_at, market, digest FROM kalshi_evidence WHERE account_id = ? ORDER BY received_at DESC LIMIT 100').bind(ACCOUNT).all()).results;
 }
-export async function pruneArchive(env) {
-  // Keep the seven-day cutoff and the fill pins. Drain oldest first on
-  // subsequent ticks, without an offset that could skip rows after deletion.
-  const cutoff = new Date(Date.now() - 7 * 86400000).toISOString();
-  const page = (predicate) => env.DB.prepare(`DELETE FROM kalshi_evidence WHERE rowid IN (
-    SELECT old.rowid FROM kalshi_evidence AS old INDEXED BY kalshi_evidence_time
-    WHERE old.account_id = ? AND old.received_at < ? AND ${predicate}
-    AND old.id NOT IN (
-      SELECT json_extract(trade.value, '$.provenance.archive.id')
-      FROM users, json_each(users.record, '$.trades') AS trade
-      WHERE users.username = ? AND json_extract(trade.value, '$.provenance.archive.id') IS NOT NULL
-    )
-    ORDER BY old.received_at, old.rowid LIMIT 64
-  )`).bind(ACCOUNT, cutoff, ACCOUNT);
-  // Check catalogs after pruning samples in the same transaction. Even
-  // expired samples awaiting a later page must retain their catalog.
-  // Unary + strips SQLite TEXT affinity from the UUID without changing
-  // its value, so the JSON expression index seeks the exact receipt.
-  await env.DB.batch([
-    page("old.market != 'Market catalog'"),
-    page(`old.market = 'Market catalog' AND NOT EXISTS (
-      SELECT 1 FROM kalshi_evidence AS sample INDEXED BY kalshi_minute_catalog_ref
-      WHERE sample.account_id = old.account_id AND sample.market = 'Minute chain'
-      AND json_extract(sample.payload, '$.catalog_receipt') = +old.id
-    )`),
-  ]);
+// Preservation hold. D1 is currently the only verified copy. Reclamation
+// requires an exact durable copy, verified readback and replay of the
+// receipt, provenance and dependencies. Age alone never authorizes it.
+export async function pruneArchive() {
+  return { paused: true, reason: 'archive-verification-required' };
 }
 
 // The receipt is stamped when archived. It supports a retained capture view;
