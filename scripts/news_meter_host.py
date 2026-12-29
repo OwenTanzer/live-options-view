@@ -80,6 +80,11 @@ class Supervisor:
         require(os.path.samefile(self.ledger, self.lock.fileno()), "ledger replaced")
         self.checks.append(dict(at=int(time.time()), timer=timer, service=service))
 
+    def waiting(self, timer):
+        return (timer["LoadState"] == "loaded" and timer["ActiveState"] == "active"
+                and timer["SubState"] == "waiting" and timer["Triggers"].split() == [self.service]
+                and not timer["Job"])
+
     @contextmanager
     def held(self):
         import fcntl
@@ -87,9 +92,8 @@ class Supervisor:
         with self.ledger.open("rb") as self.lock:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             timer, service = unit(self.timer), unit(self.service)
-            require(timer["ActiveState"] == "active" and timer["SubState"] == "waiting"
-                    and timer["Triggers"].split() == [self.service] and service["LoadState"] == "loaded"
-                    and service["ActiveState"] == "inactive" and not timer["Job"] and not service["Job"]
+            require(self.waiting(timer) and service["LoadState"] == "loaded"
+                    and service["ActiveState"] == "inactive" and not service["Job"]
                     and not service["UnitFileState"].startswith("masked"), "not an idle scheduled gap")
             runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd/user" / self.service
             require(not os.path.lexists(runtime), "runtime unit already present")
@@ -107,9 +111,14 @@ class Supervisor:
                         systemctl("unmask", "--runtime", self.service)
                         require(not os.path.lexists(runtime), "verify runtime mask removal")
             finally:
-                require(unit(self.service)["LoadState"] == "loaded", "manual service recovery required")
-                systemctl("start", self.timer)
-                require(unit(self.timer)["ActiveState"] == "active", "verify timer immediately")
+                try:
+                    require(unit(self.service)["LoadState"] == "loaded", "service not restored")
+                    systemctl("start", self.timer)
+                    self.released = unit(self.timer)
+                    require(self.waiting(self.released), "timer not waiting for expected service")
+                except Exception as exc:
+                    raise meter.Hold("timer recovery required: inspect units and ledger, "
+                                     "do not repeat reconciliation") from exc
 
 
 class Requests:
@@ -145,12 +154,42 @@ def pages(call, markers, **kwargs):
     seen = set()
     while True:
         page = call(**kwargs)
+        # Validate the provider's scope and cursor echoes before dropping metadata.
+        bucket = kwargs["Bucket"]
+        field = "Name" if "ContinuationToken" in markers else "Bucket"
+        require(page.get(field) == bucket and page.get("Bucket", bucket) == bucket
+                and page.get("Name", bucket) == bucket, "foreign listing bucket")
+        require(all(page.get(k) in (None, "") for k in ("Prefix", "Delimiter", "StartAfter"))
+                and not page.get("CommonPrefixes"), "restricted listing scope")
+        if "UploadId" in kwargs:
+            require(page.get("Key") == kwargs["Key"] and page.get("UploadId") == kwargs["UploadId"],
+                    "foreign multipart identity")
+        for key in markers:
+            default = 0 if key == "PartNumberMarker" else ""
+            actual, expected = page.get(key, default), kwargs.get(key, default)
+            if key == "PartNumberMarker":
+                require(str(actual) == str(expected), "wrong part marker")
+            else:
+                require(actual == expected, "wrong request marker")
+        more = page.get("IsTruncated")
+        require(type(more) is bool, "ambiguous pagination")
+        cursor = tuple(page.get("Next" + key) for key in markers)
+        if "PartNumberMarker" in markers:
+            # A final parts page can echo its last part number even when complete.
+            last = int(kwargs.get("PartNumberMarker", 0))
+            for part in page.get("Parts", []):
+                number = part["PartNumber"]
+                require(type(number) is int and last < number <= 10000, "out-of-order multipart page")
+                last = number
+            if more or cursor[0] not in (None, "", 0, "0"):
+                require(page.get("Parts") and str(cursor[0]) == str(last), "invalid next part marker")
+        elif more:
+            require(all(isinstance(v, str) and v for v in cursor) and cursor not in seen, "broken pagination")
+        else:
+            require(all(value in (None, "") for value in cursor), "unexpected next marker")
         yield page
-        if page["IsTruncated"] is False:
+        if not more:
             return
-        require(page["IsTruncated"] is True, "ambiguous pagination")
-        cursor = tuple(page["Next" + key] for key in markers)
-        require(all(cursor) and cursor not in seen, "broken pagination")
         seen.add(cursor)
         kwargs.update(zip(markers, cursor))
 
@@ -159,13 +198,12 @@ def listing(client, bucket):
     objects, uploads, seen = {}, {}, set()
     for page in pages(client.list_objects_v2, ("ContinuationToken",), Bucket=bucket):
         rows = page.get("Contents", [])
-        require(page["KeyCount"] == len(rows) and not page.get("CommonPrefixes"), "partial listing")
+        require(page["KeyCount"] == len(rows), "partial listing")
         for item in rows:
             key = item["Key"]
             require(key not in objects, "duplicate key")
             objects[key] = dict(bytes=item["Size"], etag=item["ETag"])
     for page in pages(client.list_multipart_uploads, ("KeyMarker", "UploadIdMarker"), Bucket=bucket):
-        require(not page.get("CommonPrefixes"), "partial uploads")
         for item in page.get("Uploads", []):
             key, uid = item["Key"], item["UploadId"]
             ident = meter.encode([key, uid])
@@ -320,7 +358,7 @@ def apply(plan, evidence):
                     and meter.daily(reopened, at) == result, "committed state uncertain, inspect before retry")
         save(evidence / "receipt.json", result)
         save(evidence / "exclusion.json", guard.checks)
-    save(evidence / "released.json", unit(guard.timer))
+    save(evidence / "released.json", guard.released)
     return result
 
 

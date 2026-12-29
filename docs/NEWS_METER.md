@@ -122,6 +122,12 @@ Verify the next **ordinary** timer run, four incumbent sources, private
 commit, matching public index and pages, idle fence and unchanged holds.
 No manual publish, feed change, D1 projection or deletion by this command.
 
+Reconciliation grants no deletion eligibility. Preserve unique history.
+Reclaim a source only under separate authority after verifying an exact
+durable duplicate and its restoration. Replay of the Nov 27 run proves
+only that run. Generated public caches may expire under their own retention
+rules only with retained or reconstructable evidence.
+
 ### Stop and rollback
 
 Leave the producer checkout untouched and withdraw the trial command.
@@ -129,6 +135,9 @@ On normal exceptions the guard attempts to remove the runtime mask and
 restore the prior timer. After interruption inspect both units immediately.
 Only undo a confirmed trial-owned runtime mask and return the original
 waiting timer after verifying worker state. Never start the service directly.
+A successful release requires an active, waiting timer targeting only the
+expected service with no pending job. If timer recovery is required, recover
+the timer separately. Never repeat the adjustment to restart scheduling.
 A failure after COMMIT can leave a valid adjustment. Inspect the reopened
 ledger and evidence before acting. Never restore the whole backup over later
 charges. A corrective adjustment needs separate approval under exclusion,

@@ -43,17 +43,18 @@ class S3:
         self.send("ListObjectsV2")
         keys = sorted(self.keys)
         chunk = keys[:2] if not ContinuationToken else keys[2:]
-        return dict(KeyCount=len(chunk), Contents=[
+        return dict(Name=Bucket, Prefix="", ContinuationToken=ContinuationToken or "",
+                    KeyCount=len(chunk), Contents=[
             dict(Key=k, Size=len(self.keys[k]), ETag=archive.content_etag(self.keys[k])) for k in chunk],
-            IsTruncated=not ContinuationToken, NextContinuationToken="next")
+            IsTruncated=not ContinuationToken, NextContinuationToken="" if ContinuationToken else "next")
 
     def list_multipart_uploads(self, Bucket):
         self.send("ListMultipartUploads")
-        return dict(IsTruncated=False, Uploads=[dict(Key="part", UploadId="u")] if Bucket == "private" else [])
+        return dict(Bucket=Bucket, IsTruncated=False, Uploads=[dict(Key="part", UploadId="u")] if Bucket == "private" else [])
 
     def list_parts(self, **kwargs):
         self.send("ListParts")
-        return dict(IsTruncated=False, Parts=[dict(PartNumber=1, Size=123, ETag="a")])
+        return dict(**kwargs, IsTruncated=False, Parts=[dict(PartNumber=1, Size=123, ETag="a")])
 
     def get_object(self, Bucket, Key, IfMatch):
         self.send("GetObject")
@@ -176,6 +177,7 @@ class Host(unittest.TestCase):
             self.assertEqual(usage(db), self.plan["usage"])
         self.assertEqual(self.manager.actions, [("stop", ("news.timer",)), ("mask", ("--runtime", "news.service")),
                                                ("unmask", ("--runtime", "news.service")), ("start", ("news.timer",))])
+        self.assertEqual(json.loads((self.out / "released.json").read_text())["SubState"], "waiting")
         self.assertEqual(json.loads((self.out / "proof.json").read_text())["replay"]["items"], 1)
         with self.assertRaises(FileExistsError):
             self.run_cli()
@@ -267,8 +269,12 @@ class Host(unittest.TestCase):
         self.unchanged()
 
     def test_duplicate_pagination(self):
-        repeated = dict(Contents=[], KeyCount=0, IsTruncated=True, NextContinuationToken="again")
-        with patch.object(self.p, "list_objects_v2", return_value=repeated), self.assertRaisesRegex(Hold, "pagination"):
+        repeated = dict(Name="private", Contents=[], KeyCount=0, IsTruncated=True, NextContinuationToken="again")
+
+        def repeat(**kwargs):
+            return dict(repeated, ContinuationToken=kwargs.get("ContinuationToken", ""))
+
+        with patch.object(self.p, "list_objects_v2", repeat), self.assertRaisesRegex(Hold, "pagination"):
             self.run_cli()
         self.unchanged()
 
@@ -277,3 +283,102 @@ class Host(unittest.TestCase):
         with self.assertRaisesRegex(Hold, "quarantine"):
             self.run_cli()
         self.unchanged()
+
+    def assert_charged_hold(self, count):
+        self.unchanged()
+        with closing(host.connect(self.ledger)) as db:
+            self.assertEqual(usage(db)[MONTH], 150 + count * 4500)
+        self.assertFalse((self.out / "inventory.json").exists())
+
+    def test_narrow_public_listing_omits_retained_object(self):
+        self.q.keys["outside.bin"] = b"x" * 1000000
+        original = self.q.list_objects_v2
+
+        def narrowed(**kwargs):
+            page = original(**kwargs)
+            rows = [row for row in page["Contents"] if row["Key"].startswith("news/")]
+            return dict(page, Prefix="news/", Contents=rows, KeyCount=len(rows))
+
+        with patch.object(self.q, "list_objects_v2", narrowed), self.assertRaises(Hold):
+            self.run_cli()
+        self.assert_charged_hold(5)
+
+    def test_wrong_continuation_echo(self):
+        original = self.p.list_objects_v2
+
+        def shifted(**kwargs):
+            page = original(**kwargs)
+            if "ContinuationToken" in kwargs:
+                page["ContinuationToken"] = "foreign"
+            return page
+
+        with patch.object(self.p, "list_objects_v2", shifted), self.assertRaises(Hold):
+            self.run_cli()
+        self.assert_charged_hold(2)
+
+    def test_foreign_part_identity(self):
+        original = self.p.list_parts
+
+        def foreign(**kwargs):
+            return dict(original(**kwargs), Bucket="elsewhere", Key="other", UploadId="different")
+
+        with patch.object(self.p, "list_parts", foreign), self.assertRaises(Hold):
+            self.run_cli()
+        self.assert_charged_hold(4)
+
+    def test_wrong_upload_marker(self):
+        original = self.p.list_multipart_uploads
+
+        def shifted(**kwargs):
+            return dict(original(**kwargs), KeyMarker="skip")
+
+        with patch.object(self.p, "list_multipart_uploads", shifted), self.assertRaises(Hold):
+            self.run_cli()
+        self.assert_charged_hold(3)
+
+    def check_failed_release(self, fault):
+        def systemctl(op, *args):
+            if op == "start" and fault == "start":
+                raise host.subprocess.CalledProcessError(1, "start")
+            response = self.manager(op, *args)
+            if op == "show" and args[1] == "news.timer" and self.manager.active and self.manager.actions:
+                return response.replace(*fault)
+            return response
+
+        with patch.object(host, "systemctl", systemctl), self.assertRaisesRegex(Hold, "timer recovery required"):
+            self.run_cli()
+        self.assertFalse((self.out / "released.json").exists())
+        receipt = json.loads((self.out / "receipt.json").read_text())
+        with closing(host.connect(self.ledger)) as db:
+            self.assertEqual(host.meter.latest(db), receipt)
+            self.assertEqual(usage(db), {"bytes": receipt["after"], MONTH: 150 + 14 * 4500 + 12 * 360})
+            self.assertEqual(db.execute("SELECT count(*) FROM news_meter_history").fetchone()[0], 2)
+
+    def test_elapsed_timer(self):
+        self.check_failed_release(("SubState=waiting", "SubState=elapsed"))
+
+    def test_failed_start(self):
+        self.check_failed_release("start")
+
+    def test_wrong_timer_target(self):
+        self.check_failed_release(("Triggers=news.service", "Triggers=other.service"))
+
+    def test_pending_timer_job(self):
+        self.check_failed_release(("Job=", "Job=123"))
+
+    def test_parts_scope_and_pagination(self):
+        request = dict(Bucket="private", Key="k", UploadId="u")
+        first = dict(request, Parts=[dict(PartNumber=2)], IsTruncated=True, NextPartNumberMarker=2)
+        last = dict(request, Parts=[dict(PartNumber=4)], PartNumberMarker=2, IsTruncated=False,
+                    NextPartNumberMarker=4)
+
+        def read(page):
+            def call(**kwargs):
+                return first if kwargs == request else page
+
+            return list(host.pages(call, ("PartNumberMarker",), **request))
+
+        self.assertEqual(read(last), [first, last])
+        for field in ("Bucket", "Key", "UploadId", "PartNumberMarker", "NextPartNumberMarker"):
+            with self.subTest(field=field), self.assertRaises(Hold):
+                read(dict(last, **{field: "foreign"}))
