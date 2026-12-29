@@ -36,7 +36,7 @@ from .feed import DXLinkFeed
 from .oauth import TastyAuthError, tasty_auth
 from .price_history import RollingReferenceStore
 from .price_sessions import (
-    ExchangeCalendarUnavailable, build_equity_calendar, lane_summary,
+    ExchangeCalendarUnavailable, build_equity_calendar,
     lane_summary_payload, session_for, session_start_for,
 )
 from .overview_sources import futures_snapshot, resolution_status
@@ -193,7 +193,6 @@ class PriceLane:
             # equity session labels rather than guessing.
             calendar = None
             self._last_error = f"exchange_calendar_unavailable:{exc}"
-        summary = lane_summary(now_et, calendar)
         self._summary_payload = lane_summary_payload(now_et, calendar)
         try:
             self._ensure_feed()
@@ -204,13 +203,13 @@ class PriceLane:
                     self._btc.schedule_refresh(self._feed, self._resolution_token(now), now)
                 except Exception:
                     self._btc.status = "subscription_unavailable"
-            published = self._publish_once(now, now_et, calendar, summary)
+            published = self._publish_once(calendar)
             self._published_rows = published
             if self._rolling is not None:
                 # Throttled inside the store; this is the restart-persistence
                 # path for the bounded crypto history.
                 self._rolling.persist()
-            self._mark_success(now)
+            self._mark_success(self._clock())
             return self._cadence
         except TastyAuthError as exc:
             reason = f"tasty_auth:{exc.phase}:{exc.status}:{exc.category}"
@@ -218,9 +217,15 @@ class PriceLane:
         except Exception as exc:
             return self._fail(f"{type(exc).__name__}", now)
 
-    def _publish_once(self, now: datetime, now_et: datetime, calendar, summary) -> int:
+    def _publish_once(self, calendar) -> int:
         if self._feed is None:
             raise RuntimeError("price_lane_feed_unavailable")
+        # Feed events may advance while setup runs or between the reads.
+        # Date the copied inputs from our clock, never from a provider value.
+        snapshot = self._feed.get_state(), self._feed.get_health()
+        now = self._clock()
+        now_et = now.astimezone(ET)
+        self._summary_payload = lane_summary_payload(now_et, calendar)
         sessions = {}
         session_starts = {}
         for label in list(PRICE_TICKERS) + ["SPY"]:
@@ -237,7 +242,7 @@ class PriceLane:
             "sessions": sessions,
             "publication": self._publication,
             "session_starts": session_starts,
-            "mode": summary["mode"],
+            "mode": self._summary_payload["mode"],
         }
         counters = getattr(self, "_counters", None)
         if counters is None:
@@ -246,7 +251,8 @@ class PriceLane:
         # The published object also carries SPY outside PRICE_TICKERS.
         # Count actual rows (including explicit gaps), never inferred successes.
         return self._publish(self._s3, self._feed, counters, self._quote_registry,
-                             lane_context=context, rolling_store=self._rolling, now_utc=now)
+                             lane_context=context, rolling_store=self._rolling,
+                             now_utc=now, feed_snapshot=snapshot)
 
     # -- connection ----------------------------------------------------------
     def _calendar_for(self, now_et: datetime):

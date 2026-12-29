@@ -516,6 +516,67 @@ class LaneRuntime(unittest.TestCase):
         self.assertTrue(health["feed_stale"])
         self.assertEqual(self.published, [])
 
+    def test_snapshot_clock_follows_feed_read_without_accepting_future_transport(self):
+        start = datetime(2026, 11, 9, 15, 0, tzinfo=UTC)
+        for delta, expected in ((0, False), (1, True), (-121000, True)):
+            with self.subTest(transport_offset_ms=delta):
+                clock = [start]
+                sample = start + timedelta(milliseconds=950)
+                feed = FakeFeed({"QQQ": dx_row("QQQ", 10, 9, start.isoformat())})
+                lane = self.make_lane(feed=feed, clock=lambda: clock[0], publish=prices.push_prices)
+
+                def read_health():
+                    clock[0] = sample
+                    return {"last_feed_event_time": sample + timedelta(milliseconds=delta)}
+
+                with patch.object(entry, "fetch_yf_prices_bounded", return_value={}), \
+                        patch.dict(prices._last_prices, clear=True), \
+                        patch.object(feed, "get_health", side_effect=read_health):
+                    lane.cycle()
+                    payload = self.sink.read("intraday/prices.json")
+                    health = self.sink.read(entry.PRICE_LANE_HEALTH_KEY)
+                    self.assertEqual(payload["feed_stale"], expected)
+                    self.assertEqual(health["feed_stale"], expected)
+                    self.assertEqual(payload["timestamp"], sample.isoformat())
+                    self.assertEqual(health["latest_price_observed_at"], start.isoformat())
+                    self.assertGreaterEqual(datetime.fromisoformat(health["last_success_at"]), sample)
+
+    def test_snapshot_dates_rolling_samples_by_event_across_the_open(self):
+        start = datetime(2026, 11, 9, 14, 29, 59, tzinfo=UTC)
+        snapshot = start + timedelta(seconds=1)
+        for age, stale in ((100, False), (-1, True)):
+            with self.subTest(provider_age_ms=age):
+                clock = [start]
+                event = snapshot - timedelta(milliseconds=age)
+                symbol = prices.PRICE_TICKERS["BTC/USD"]
+                raw = dx_row("BTC/USD", 101, 100, event.isoformat())
+                raw["last_ts"] = snapshot.isoformat()
+                feed = FakeFeed({symbol: raw})
+                store = price_history.RollingReferenceStore(clock=lambda: clock[0])
+                lane = self.make_lane(feed=feed, clock=lambda: clock[0],
+                                      publish=prices.push_prices, rolling_store=store)
+
+                def read_health():
+                    clock[0] = snapshot
+                    return {"last_feed_event_time": snapshot}
+
+                with patch.object(entry, "fetch_yf_prices_bounded", return_value={}), \
+                        patch.dict(prices._last_prices, clear=True), \
+                        patch.object(feed, "get_health", side_effect=read_health):
+                    lane.cycle()
+                    payload = self.sink.read("intraday/prices.json")
+                    btc = payload["prices"]["BTC/USD"]
+                    self.assertEqual(payload["timestamp"], snapshot.isoformat())
+                    self.assertEqual(payload["price_lane"]["sessions_by_label"]["QQQ"], "regular")
+                    self.assertEqual(btc["observed_at"], event.isoformat())
+                    self.assertEqual(btc["collector_received_at"], snapshot.isoformat())
+                    self.assertEqual(bool(btc.get("stale")), stale)
+                    self.assertEqual(payload["feed_stale"], stale)
+                    self.assertEqual(store.sample_count("BTC/USD"), int(not stale))
+                    if not stale:
+                        self.assertIn(price_history.bucket_for(event), store._samples["BTC/USD"])
+                        self.assertNotEqual(price_history.bucket_for(event), price_history.bucket_for(snapshot))
+
     def test_health_ages_provider_time_independently_of_heartbeat(self):
         now = [datetime(2026, 11, 9, 15, 0, tzinfo=UTC)]
         for offset in (-300, 10, 0):
