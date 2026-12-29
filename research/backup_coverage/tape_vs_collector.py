@@ -1,0 +1,96 @@
+"""Compare the main collector's QQQ snapshots with the Tradier tape at the same instants.
+
+    python research/backup_coverage/tape_vs_collector.py --origin <public R2 origin> \
+        --tape <folder with one day's *.ndjson.gz> --first 205 --last 395 --step 15
+
+Snapshots come from the public publication log. For each one, the last Tradier
+quote received at or before the snapshot instant is used, never a later one.
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import csv
+import glob
+import gzip
+import io
+import json
+import urllib.request
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from datetime import datetime
+
+
+def fetch(origin: str, key: str) -> bytes:
+    request = urllib.request.Request(f"{origin}/{key}", headers={"User-Agent": "Mozilla/5.0"})
+    return urllib.request.urlopen(request, timeout=30).read()
+
+
+def snapshot(origin: str, sequence: int):
+    entry = json.loads(fetch(origin, f"publications/v1/collector-chain/QQQ/entries/{sequence:012d}.json"))
+    blob = next(e for e in entry["evidence"] if e["contentType"] == "text/csv")
+    record = entry["records"][0]
+    at = datetime.fromisoformat(record["eventAt"].replace("Z", "+00:00")).timestamp()
+    return at, record["id"], list(csv.DictReader(io.StringIO(fetch(origin, blob["key"]).decode())))
+
+
+def last_quotes(job):
+    """Last quote per symbol inside each interval that ends at a snapshot."""
+    path, instants = job
+    out = [dict() for _ in instants]
+    with gzip.open(path, "rt") as handle:
+        for line in handle:
+            row = json.loads(line)
+            if row.get("type") != "quote":
+                continue
+            received = datetime.fromisoformat(row["collector_receipt_timestamp"]).timestamp()
+            i = bisect.bisect_left(instants, received)
+            if i < len(instants) and received >= out[i].get(row["symbol"], (0,))[0]:
+                out[i][row["symbol"]] = (received, row["bid"], row["ask"])
+    return out
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--origin", required=True)
+    parser.add_argument("--tape", required=True)
+    parser.add_argument("--first", type=int, default=205)
+    parser.add_argument("--last", type=int, default=395)
+    parser.add_argument("--step", type=int, default=15)
+    args = parser.parse_args()
+    with ThreadPoolExecutor(6) as pool:
+        snaps = sorted(pool.map(lambda n: snapshot(args.origin.rstrip("/"), n),
+                                range(args.first, args.last + 1, args.step)), key=lambda s: s[0])
+    instants = [s[0] for s in snaps]
+    with ProcessPoolExecutor(6) as pool:
+        parts = list(pool.map(last_quotes, [(p, instants) for p in glob.glob(f"{args.tape}/*.gz")]))
+    current, total, missing, same, diffs = {}, 0, 0, 0, []
+    for i, (_, _, rows) in enumerate(snaps):
+        for part in parts:
+            for symbol, quote in part[i].items():
+                if quote[0] >= current.get(symbol, (0,))[0]:
+                    current[symbol] = quote
+        for row in rows:
+            if not row["Bid"] or not row["Ask"]:
+                continue
+            total += 1
+            quote = current.get(row["OptionSymbol"])
+            if quote is None:
+                missing += 1
+                continue
+            bid, ask = float(row["Bid"]), float(row["Ask"])
+            same += (quote[1], quote[2]) == (bid, ask)
+            diffs.append(abs((quote[1] + quote[2]) / 2 - (bid + ask) / 2))
+    diffs.sort()
+    share = lambda limit: round(sum(d <= limit + 1e-9 for d in diffs) / len(diffs), 4)
+    print(json.dumps({
+        "snapshots": len(snaps), "first": snaps[0][1], "last": snaps[-1][1], "rows": total,
+        "missing_from_tradier": missing, "bid_and_ask_identical": round(same / len(diffs), 4),
+        "mid_within_1c": share(0.01), "mid_within_5c": share(0.05),
+        "median_mid_difference": round(diffs[len(diffs) // 2], 4),
+        "p99_mid_difference": round(diffs[int(0.99 * (len(diffs) - 1))], 4),
+        "max_mid_difference": round(diffs[-1], 4)}, indent=2))
+
+
+if __name__ == "__main__":
+    main()
