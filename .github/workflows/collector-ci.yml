@@ -57,6 +57,8 @@ on:
       - "tests/verify_crude_calibration.py"
       - "tests/verify_eia_steo_calibration.py"
       - "tests/verify_weekly_collection.py"
+      - "tests/test_far_tenors.py"
+      - "tests/fixtures/far_tenors_v1.json"
       - "tests/verify_collector_restore_paging.py"
       - "tests/verify_manifest_concurrency.py"
       - ".github/workflows/collector-ci.yml"
@@ -112,6 +114,8 @@ on:
       - "tests/verify_crude_calibration.py"
       - "tests/verify_eia_steo_calibration.py"
       - "tests/verify_weekly_collection.py"
+      - "tests/test_far_tenors.py"
+      - "tests/fixtures/far_tenors_v1.json"
       - "tests/verify_collector_restore_paging.py"
       - "tests/verify_manifest_concurrency.py"
       - ".github/workflows/collector-ci.yml"
@@ -190,6 +194,8 @@ jobs:
         run: python tests/verify_eia_steo_calibration.py
       - name: Run weekly collection suite
         run: python tests/verify_weekly_collection.py
+      - name: Run staged one- and three-month capture suite (#493)
+        run: python -m pytest tests/test_far_tenors.py -q
       - name: Run restore-state archive paging suite (#225 R1)
         run: python tests/verify_collector_restore_paging.py
       - name: Run manifest merge protocol suite (#225 R2b)
