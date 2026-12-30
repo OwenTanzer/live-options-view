@@ -191,8 +191,8 @@ test('a replaced monthly expiration is history, but a near one that stops is a d
   assert.deepEqual(of({ '2026-12-30': [day], '2026-12-31': ['2026-12-22'] }, day), [['2026-12-30', '2026-12-31'], []], 'always collected this close to expiry');
 });
 
-test('the tenor ranges match the staged collector', t => {
-  let text; try { text = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'market_data', 'far_tenors.py'), 'utf8'); } catch { return t.skip('the collector source is not mounted here'); }
+test('the tenor ranges match the opt-in collector', t => {
+  let text; try { text = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'market_data', 'live_market', 'far_tenors.py'), 'utf8'); } catch { return t.skip('the collector source is not mounted here'); }
   const rows = [.../^TENORS = \((.*)\)$/m.exec(text)[1].matchAll(/\("(\w+)", \d+, (\d+), (\d+)\)/g)].map(m => [m[1], Number(m[2]), Number(m[3])]);
   assert.deepEqual(rows, ts.TENORS.slice(1).map(r => [...r]));
 });

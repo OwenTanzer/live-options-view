@@ -201,3 +201,77 @@ test('a volume field that does not add up is withheld without losing the price',
   }
   const zero = await withFields([{ volume_pace: { ...PACE, typical_volume: 0, ratio: null } }, { volume_pace: { ...PACE, volume: 0, ratio: 0 } }]).call('nasdaq_snapshot', {}); assert.deepEqual(zero.coverage.volume_fields.withheld, []);
 });
+
+test('overnight Yahoo fallback preserves capture evidence and ages stock and index at query', async () => {
+  const priced = {price_provider:'yahoo_finance', price_basis:'yahoo_regular_market_price',
+    provider_observed_at: AS_OF, collector_received_at:'2026-11-23T14:59:02Z', percent_change:null};
+  const p = snapshot();
+  p.stocks = p.stocks.map(r => r.status === 'available' ? {...r, ...priced} : r);
+  Object.assign(p.index, priced, {breadth:{advancers:0,decliners:0,unchanged:0}});
+  const {consumer} = setup({files:{'nasdaq/latest.json':JSON.stringify(p)}, now:() => Date.parse('2026-11-24T09:00:00Z')});
+  const out = await consumer.call('nasdaq_snapshot');
+  for (const row of [out.index, out.rows[0]]) {
+    assert.equal(row.price_provider, 'yahoo_finance');
+    assert.equal(row.provider_observed_at, AS_OF);
+    assert.equal(row.collector_received_at, priced.collector_received_at);
+    assert.equal(row.freshness_at_capture.status, 'fresh');
+    assert.equal(row.freshness.status, 'stale');
+    assert.equal(row.freshness.age_seconds, 64860);
+  }
+  assert.equal(out.index.market_status_at_capture.status, 'open');
+  assert.equal(out.index.market_status.status, 'closed');
+  assert.equal(out.index.breadth, null);
+  assert.equal(out.coverage.with_percent_change, 0);
+  assert.equal(out.coverage.advancers, null);
+  const detail = await consumer.call('result_detail', {reference:out.rows[0].detail_reference});
+  assert.deepEqual(detail.row.freshness, out.rows[0].freshness);
+});
+
+test('a fresh receipt never certifies untimed, future or stale prices', async () => {
+  const p = snapshot();
+  p.index.provider_observed_at = AS_OF;
+  p.stocks[0].collector_received_at = AS_OF;
+  p.stocks[1].provider_observed_at = '2026-11-23T13:00:00Z';
+  const query = () => setup({files:{'nasdaq/latest.json':JSON.stringify(p)}}).consumer.call('nasdaq_snapshot');
+  const out = await query();
+  assert.equal(out.freshness.status, 'fresh');
+  assert.equal(out.index.market_status.status, 'open');
+  assert.equal(out.index.freshness.status, 'fresh');
+  assert.deepEqual(out.rows.map(r => r.freshness.status), ['unknown','stale','unknown']);
+  for (const invalid of ['2026-11-23', '2026-11-23T14:59:10', '2026-11-23T15:00:01Z']) {
+    p.stocks[0].provider_observed_at = invalid;
+    assert.equal((await query()).rows[0].freshness.status, 'unknown');
+  }
+});
+
+test('stock and NDX reject impossible civil dates before timezone conversion', async () => {
+  const now = () => Date.parse('2026-12-01T15:00:00Z');
+  for (const at of ['2026-11-31T14:59:00Z', '2026-11-31T09:59:00.123456-05:00',
+    '2026-02-29T12:00:00Z', '2026-11-30T24:00:00Z', '2026-12-01T15:00:00+24:00']) {
+    const p = snapshot();
+    p.stocks[0].provider_observed_at = p.index.provider_observed_at = at;
+    const {consumer} = setup({now, files:{'nasdaq/latest.json':JSON.stringify(p)}});
+    const out = await consumer.call('nasdaq_snapshot');
+    for (const row of [out.rows[0], out.index]) {
+      assert.equal(row.provider_observed_at, at);
+      assert.equal(row.freshness.status, 'unknown', at);
+      assert.equal(row.freshness.observed_at, null);
+      assert.equal(row.freshness.age_seconds, null);
+      assert.equal(row.freshness_at_capture.status, 'fresh');
+    }
+  }
+});
+
+test('valid local leap day and fractional timestamps survive UTC day changes', async () => {
+  const p = snapshot();
+  p.stocks[0].provider_observed_at = '2024-02-29T23:59:00.123456-05:00';
+  p.index.provider_observed_at = '2024-03-01T10:29:00.123456789+05:30';
+  const now = () => Date.parse('2024-03-01T05:00:00Z');
+  const {consumer} = setup({now, files:{'nasdaq/latest.json':JSON.stringify(p)}});
+  const out = await consumer.call('nasdaq_snapshot');
+  for (const row of [out.rows[0], out.index]) {
+    assert.equal(row.freshness.status, 'fresh');
+    assert.equal(row.freshness.observed_at, row.provider_observed_at);
+    assert.equal(row.freshness.age_seconds, 59.877);
+  }
+});
