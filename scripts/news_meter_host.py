@@ -66,6 +66,7 @@ class Supervisor:
         self.ledger = Path(plan["ledger"])
         self.until = plan["expires"]
         self.checks = []
+        self.proof_group = ""
 
         require(name == "mediaflow-news", "only the approved incumbent")
         state = Path.home() / ".local/state/mediaflow-news"
@@ -101,6 +102,14 @@ class Supervisor:
         for name in ("mediaflow-build-proof.timer", "mediaflow-build-proof.service"):
             u = unit(name)
             require(u["ActiveState"] == "inactive" and not u["Job"], "build proof may charge ledger")
+            if name.endswith(".service"):
+                require(u["MainPID"] == u["ControlPID"] == "0", "build proof worker still present")
+                # Keep checking the observed cgroup if systemd clears ControlGroup on exit.
+                group = u["ControlGroup"]
+                require(not group or not self.proof_group or group == self.proof_group,
+                        "build proof cgroup changed")
+                self.proof_group = group or self.proof_group
+                no_workers(self.proof_group)
 
     def confirm(self, guarded=True):
         self.identity(guarded)

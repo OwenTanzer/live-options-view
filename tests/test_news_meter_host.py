@@ -65,6 +65,8 @@ class S3:
 
 
 class Manager:
+    proof_pid = proof_control = "0"
+    proof_group = ""
     active, busy, proof, shadow = True, False, False, False
 
     def __init__(self, root):
@@ -82,13 +84,15 @@ class Manager:
     def __call__(self, op, *args):
         if op == "show":
             name = args[1]
+            worker = name == "mediaflow-build-proof.service"
             active = self.proof if "build-proof" in name else name == "mediaflow-news.timer" and self.active
             drop = self.drop if name == "mediaflow-news.service" and self.drop.exists() else ""
             return "\n".join(["LoadState=loaded", "Id=" + name, "NeedDaemonReload=no",
                               f"FragmentPath={Path.home()}/.config/systemd/user/{name}", f"DropInPaths={drop}",
                               "ActiveState=" + ("active" if active else "inactive"), "UnitFileState=static",
-                              "SubState=waiting", "Job=", "ControlGroup=", "Triggers=mediaflow-news.service",
-                              "MainPID=" + ("99" if self.busy else "0"), "ControlPID=0"])
+                              "SubState=waiting", "Job=", "ControlGroup=" + (self.proof_group if worker else ""), "Triggers=mediaflow-news.service",
+                              "MainPID=" + (self.proof_pid if worker else "99" if self.busy else "0"),
+                              "ControlPID=" + (self.proof_control if worker else "0")])
         self.actions.append((op, args))
         if op in ("stop", "start"):
             self.active = op == "start"
@@ -149,7 +153,7 @@ class Host(unittest.TestCase):
                          policy=dict(quarantines=quarantines, pending={"ambiguous": 7000}, recovery_bytes=1000000),
                          anchor={k: [len(v), sha256(v).hexdigest()] for k, v in profile.files.items()})
         self.p, self.q, self.manager = S3(private), S3(public), Manager(root)
-        for name, value in (("systemctl", self.manager), ("no_workers", lambda group: None),
+        for name, value in (("systemctl", self.manager),
                             ("PREFIX", profile.prefix), ("approve", self.approval)):
             self.enterContext(patch.object(host, name, value))
         self.enterContext(patch.object(host.time, "time", return_value=NOW))
@@ -161,7 +165,10 @@ class Host(unittest.TestCase):
         # Only the adapter sees the expected runtime name. Redirect every filesystem
         # reference to that name into the disposable fixture before running main().
         runtime = f"/run/user/{os.getuid()}"
-        paths = self.enterContext(patch.object(host, "Path", side_effect=lambda p: root if p == runtime else Path(p)))
+        self.events = root / "cgroup/proof/cgroup.events"
+        self.events.parent.mkdir(parents=True)
+        redirects = {runtime: root, "/proc": root / "proc", "/sys/fs/cgroup": root / "cgroup"}
+        paths = self.enterContext(patch.object(host, "Path", side_effect=lambda p: redirects.get(p, Path(p))))
         paths.home.return_value = home
         self.enterContext(patch.object(host, "subprocess", SimpleNamespace(run=self.manager.bus)))
         self.enterContext(patch.dict(os.environ, {"NEWS_BUDGET_DB": str(self.ledger), "XDG_RUNTIME_DIR": runtime}))
@@ -496,3 +503,53 @@ class Host(unittest.TestCase):
         self.assertFalse(self.manager.active)
         with closing(host.connect(self.ledger)) as db:
             self.assertEqual(usage(db)["bytes"], 14000000000)
+
+    def test_residual_proof_main_pid(self):
+        self.manager.proof_pid = "101"
+        with self.assertRaises(Hold):
+            self.run_cli()
+        self.assertFalse(self.manager.actions or self.p.calls or self.q.calls)
+        self.unchanged()
+
+    def test_residual_proof_control_pid(self):
+        self.manager.proof_control = "101"
+        with self.assertRaises(Hold):
+            self.run_cli()
+        self.assertFalse(self.manager.actions or self.p.calls or self.q.calls)
+        self.unchanged()
+
+    def test_residual_proof_cgroup(self):
+        self.manager.proof_group = "/proof"
+        self.events.write_text("populated 1\n")
+        with self.assertRaises(Hold):
+            self.run_cli()
+        self.assertFalse(self.manager.actions or self.p.calls or self.q.calls)
+        self.unchanged()
+
+    def test_proof_worker_during_review(self):
+        self.manager.proof_group = "/proof"
+        self.events.write_text("populated 0\n")
+
+        def wake(path, deadline):
+            self.manager.proof_group = ""  # systemd no longer advertises the original cgroup
+            self.events.write_text("populated 1\n")
+            return self.approval(path, deadline)
+
+        with patch.object(host, "approve", wake), self.assertRaisesRegex(Hold, "populated"):
+            self.run_cli()
+        self.unchanged()
+        self.assertEqual(self.manager.actions[-1], ("start", ("mediaflow-news.timer",)))
+        with closing(host.connect(self.ledger)) as db:
+            self.assertEqual(usage(db)[MONTH], 150 + 7 * 4500 + 8 * 360)
+
+    def test_proof_pid_during_review(self):
+        def wake(path, deadline):
+            self.manager.proof_pid = "101"
+            return self.approval(path, deadline)
+
+        with patch.object(host, "approve", wake), self.assertRaisesRegex(Hold, "build proof worker"):
+            self.run_cli()
+        self.unchanged()
+        self.assertEqual(self.manager.actions[-1], ("start", ("mediaflow-news.timer",)))
+        with closing(host.connect(self.ledger)) as db:
+            self.assertEqual(usage(db)[MONTH], 150 + 7 * 4500 + 8 * 360)
