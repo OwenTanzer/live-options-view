@@ -138,3 +138,58 @@ class BuildHistory(Base):
         self.private.delete(missing)
         self.assert_held()
         self.assertIsNone(self.private.get(self.key))
+
+    def rotation_fault(self, fault):
+        for when in ("10:20", "10:35", "10:50", "11:05"):
+            self.fresh_cycle(f"2026-11-09T{when}:00Z")
+        original_list, original_delete = self.private.list, self.private.delete
+        seen, deletes = [], []
+
+        def fail():
+            nonce = pub.commit_nonce_of(self.raw_public.get(INDEX))
+            matches = [k for k in original_list(pub.RECEIPT_PREFIX)
+                       if json.loads(self.private.get(k))["commit"] == nonce]
+            seen.append((nonce, matches))
+            raise PermissionError("retention fault")
+
+        def listing(prefix):
+            if fault == "list" and prefix == pub.SNAPSHOT_PREFIX:
+                fail()
+            return original_list(prefix)
+
+        def delete(key):
+            if key.startswith(self.prefix):
+                deletes.append(key)
+                if len(deletes) == fault:
+                    fail()
+            return original_delete(key)
+
+        with patch.object(self.private, "list", listing), patch.object(self.private, "delete", delete):
+            sixth = self.fresh_cycle("2026-11-09T11:20:00Z")
+        self.assertEqual(sixth["status"], "published")
+        report = sixth["publication"]
+        self.assertEqual(report["snapshot_hold"]["reason"], "PermissionError")
+        self.assertFalse(report["snapshots_pruned"])
+        (nonce, (receipt,)), = seen
+        self.assertEqual(nonce, report["commit"])
+        self.assertEqual(len(original_list(pub.RECEIPT_PREFIX)), 6)
+        self.assertEqual(len(original_list(self.prefix)), len(self.snapshot) - int(fault == 2))
+        served = self.public_files()
+        served[INDEX] = self.raw_public.get(INDEX)
+        seventh = self.fresh_cycle("2026-11-09T11:35:00Z")
+        self.assertEqual(seventh["publication"]["snapshots_pruned"], [self.gen])
+        self.assertEqual(pub.historical_publication(self.private, self.key, self.receipt)[1], self.expected)
+        key, _ = pub._preserve_build(self.private, report["gen_id"])
+        isolated = pub.LocalObjectStore(self.tmp / "after-hold")
+        for name in (key, receipt, pub._commit_key(nonce)):
+            isolated.put(name, self.private.get(name))
+        self.assertEqual(pub.historical_publication(isolated, key, receipt)[1], served)
+
+    def test_sixth_snapshot_listing_failure(self):
+        self.rotation_fault("list")
+
+    def test_sixth_first_delete_failure(self):
+        self.rotation_fault(1)
+
+    def test_sixth_second_delete_failure(self):
+        self.rotation_fault(2)

@@ -847,29 +847,42 @@ def historical_publication(private, build_key, receipt_key):
 
 
 def _prune_snapshots(private, keep: int, protect: set[str], report) -> list[str]:
-    ids = snapshot_ids(private)
-    drop = [g for g in ids[: max(0, len(ids) - keep)] if g not in protect]
-    for gen in drop[:1]:  # bound archival work even after interrupted or held rotations
-        try:
-            key, members = _preserve_build(private, gen)
-        except Exception as exc:
-            # The new publication has already landed. Keep the entire source on uncertainty.
-            report.snapshot_hold = {"gen": gen, "reason": type(exc).__name__}
+    gen, stage = None, "list"
+    try:
+        ids = snapshot_ids(private)
+        # Bound archival work even after interrupted or held rotations.
+        gen = next((g for g in ids[:max(0, len(ids) - keep)] if g not in protect), None)
+        if gen is None:
             return []
+        stage = "preserve"
+        key, members = _preserve_build(private, gen)
         report.archived_build = key
+        stage = "reclaim"
         manifest = f"{SNAPSHOT_PREFIX}{gen}/snapshot.json"
         for member in members:
             if member != manifest:
                 private.delete(member)
-        private.delete(manifest)
-    return drop[:1]
+        private.delete(manifest)  # last, so a partial reclaim can resume from the verified pack
+        return [gen]
+    except Exception as exc:
+        # The index and its publication receipt are already durable. An
+        # uncertain DELETE is never retried from this listing.
+        report.snapshot_hold = {"gen": gen, "stage": stage, "reason": type(exc).__name__}
+        return []
 
 
 def _receipt(private, clock, report: PublishReport, extra: dict) -> str:
     now = clock()
     key = f"{RECEIPT_PREFIX}{now.strftime('%Y%m%dT%H%M%S%fZ')}-{report.action}-{report.gen_id}.json"
-    private.put(key, encode_json({"schema_version": RECEIPT_SCHEMA, "at": iso(now), **report.summary(), **extra}),
-                "application/json")
+    body = encode_json({"schema_version": RECEIPT_SCHEMA, "at": iso(now), **report.summary(), **extra})
+    private.put_if_absent(key, body, "application/json")
+    saved = private.get(key)
+    if saved != body:
+        # Reobserving the same commit at the same clock tick must not
+        # replace the original publication evidence with a no-op report.
+        if not (extra.get("note") == "already current" and saved
+                and json.loads(saved).get("commit") == report.commit):
+            raise PublishIntegrityError("publication receipt did not read back exactly")
     return key
 
 
@@ -1652,17 +1665,19 @@ def _run(private, public: "PublicViewStore", gen: str, files: dict[str, bytes], 
             stage = "index"     # the commit point
             head, hetag, obs, reading = _send_index(private, public, head, hetag, state, clock, reading, nonce=nonce,
                                                     body=body, expect_etag=obs["etag"], what=f"{action} of {inc}")
+            # The receipt describes the observed publication. Do not spend
+            # its budget on optional retention or another listing first.
+            stage = "receipt"
+            report.public_pages += len(report.written)
             report.written.append(PUBLIC_INDEX)
+            _receipt(private, clock, report, {"build_as_of": (state.get("committed") or {}).get("build_as_of")})
             state["last_failure"] = None
             state["withdrawn"] = None
             state["in_progress"] = None
             _write_state(private, state)
-            stage = "receipt"
-            report.public_pages = sum(len(v) for v in public.pages_by_incarnation().values())
             if snapshot:
                 previous = (state.get("committed") or {}).get("previous_gen_id")
                 report.snapshots_pruned = _prune_snapshots(private, keep_snapshots, {gen, previous} - {None}, report)
-            _receipt(private, clock, report, {"build_as_of": (state.get("committed") or {}).get("build_as_of")})
         except (PublishBlocked, PublishPaused):
             raise
         except BaseException as exc:

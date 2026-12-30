@@ -308,6 +308,15 @@ distinct buckets (or distinct non-nested directories locally), configured throug
 
 ### Exact historical replay
 
+The publication receipt is created and read back immediately after the new
+index is observed committed, before optional snapshot work. It describes
+that publication. Inspect the returned cycle report for subsequent rotation
+outcomes. A snapshot listing, preservation or reclaim fault sets
+`snapshot_hold` with the stage and exception type. The next publication
+re-lists and revalidates remaining duplicates against the durable build
+before resuming. A failure to persist the publication receipt itself is a
+publication error and prevents rotation on that attempt.
+
 The publisher lease must exclude all other snapshot writers. The new path uses
 create-only storage, reads back the authoritative object and restores the
 manifest and all files before retiring any duplicate. Check `archived_build`
