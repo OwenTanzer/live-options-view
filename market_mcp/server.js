@@ -2,6 +2,7 @@
 'use strict';
 const { Source, LIMITS } = require('./source');
 const { Consumer } = require('./consumer');
+const monitorBundle = require('./monitor_bundle');
 const VERSION = '2025-11-25';
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const str = pattern => ({type:'string',...(pattern?{pattern}:{})});
@@ -59,7 +60,8 @@ class Protocol {
       const value=await this.consumer.call(p.name,p.arguments??{});
       // Only the hosted service has a shared request allowance; null elsewhere.
       if(p.name==='feed_health'||p.name==='monitor_bundle')value.request_allowance=this.allowance?this.allowance():null;
-      return {jsonrpc:'2.0',id,result:{content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value,isError:value.status==='failed' && value.errors.length>0}};
+      const reply=v=>({jsonrpc:'2.0',id,result:{content:[{type:'text',text:JSON.stringify(v)}],structuredContent:v,isError:v.status==='failed' && v.errors.length>0}});
+      return reply(p.name==='monitor_bundle'?monitorBundle.fit(value,v=>Buffer.byteLength(JSON.stringify(reply(v)))):value);
     }
     return error(-32601,'Method not found.');
   }

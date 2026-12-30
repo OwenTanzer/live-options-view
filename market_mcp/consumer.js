@@ -399,7 +399,9 @@ class Consumer {
     args(a, ['symbols']);
     check(a.symbols === undefined || Array.isArray(a.symbols) && a.symbols.length >= 1 && a.symbols.length <= monitorBundle.MAX_SYMBOLS && a.symbols.every(s => typeof s === 'string' && overview.SELECTOR.test(s)),
       `symbols must be 1..${monitorBundle.MAX_SYMBOLS} strip labels or instrument ids.`, 'invalid_filter');
-    return Object.assign(out, await monitorBundle.read(q, this.now(), this.calendar, a.symbols));
+    Object.assign(out, await monitorBundle.read(q, this.now(), this.calendar, a.symbols));
+    out.sources = out.sources.map(({ link, ...evidence }) => evidence); // the locator already names the file
+    return out;
   }
   async health(a, q, out) {
     args(a, []);

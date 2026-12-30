@@ -6,7 +6,7 @@ const { Consumer } = require('./consumer');
 const { Source, DataError, LIMITS, NEWS_INDEX_KEY } = require('./source');
 const { Protocol, tools } = require('./server');
 const overview = require('./overview');
-const { MAX_SYMBOLS, DEFAULT_SYMBOLS, RENAMED } = require('./monitor_bundle');
+const { MAX_SYMBOLS, DEFAULT_SYMBOLS, RENAMED, fit } = require('./monitor_bundle');
 
 const NOON = Date.parse('2026-12-29T16:50:00Z'), DAY = '2026-12-29', iso = ms => new Date(ms).toISOString(), SCAN = 'squeeze-scanner/v1/scheduled/', RUN = '00000000-0000-4000-8000-000000000001';
 const LABELS = overview.universe.instruments.map(i => i.label);
@@ -41,9 +41,19 @@ test('one call covers prices and every feed, inside the request and size limits'
   const { consumer, calls } = setup(), out = await consumer.call('monitor_bundle', {}); assert.deepEqual(out.errors, []); assert.equal(out.status, 'available', JSON.stringify(out.needs_attention));
   assert.deepEqual(out.rows.map(r => r.symbol), [...DEFAULT_SYMBOLS]); assert.equal(out.feeds.length, 10); assert.deepEqual(out.needs_attention, []); assert.equal(calls.length, LIMITS.requests); assert.ok(!calls.includes('intraday/price_lane_health.json'));
   const spy = out.rows.find(r => r.symbol === 'SPY'); assert.deepEqual([spy.price, spy.previous_close, spy.live, spy.price_basis], [100, 99, true, 'last_trade']); assert.ok(Math.abs(spy.change_pct - 100 / 99) < 1e-5);
-  // The largest answer: the longest reasons on every feed and the most symbols, all without prices.
-  const blank = Object.fromEntries(LABELS.map(l => [l, { price: null, observed_at: null, observation_granularity: null, observation_time_reason: 'x'.repeat(200) }])), worst = await setup({ 'intraday/prices.json': strip(NOON, {}, blank) }).consumer.call('monitor_bundle', { symbols: LABELS.slice(0, MAX_SYMBOLS) });
-  for (const o of [out, worst]) assert.ok(Buffer.byteLength(JSON.stringify(o)) < 32 * 1024, String(Buffer.byteLength(JSON.stringify(o))));
+});
+
+test('the whole reply, text and structured content together, stays under 32 KB', async () => {
+  const ask = async (store, args = {}, id = 1) => { const p = new Protocol(setup(store).consumer, { allowance: () => ({ per_utc_day: 500, used_today: 13, remaining_today: 487, resets_at: '2026-12-30T00:00:00.000Z' }) }); p.initialized = p.ready = true;
+    const reply = await p.handle({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'monitor_bundle', arguments: args } }), bytes = Buffer.byteLength(JSON.stringify(reply)); assert.ok(bytes < 32 * 1024, String(bytes)); assert.deepEqual(JSON.parse(reply.result.content[0].text), reply.result.structuredContent); return { bytes, out: reply.result.structuredContent }; };
+  const usual = await ask(files()); assert.equal(usual.out.rows.length, 18); assert.equal(usual.out.trimmed, undefined, 'an ordinary reply loses nothing'); assert.ok(usual.bytes < 28000, String(usual.bytes));
+  // Every price blank with a 200-character reason, every other feed missing, the most symbols.
+  const blank = text => Object.fromEntries(LABELS.map(l => [l, { price: null, observed_at: null, observation_granularity: null, observation_time_reason: text }])), symbols = LABELS.slice(0, MAX_SYMBOLS);
+  const worst = await ask({ 'intraday/prices.json': strip(NOON, {}, blank('x'.repeat(200))) }, { symbols }); assert.equal(worst.out.rows.length, 20); assert.ok(worst.out.rows.every(r => r.time_reason.length === 80)); assert.equal(worst.out.trimmed, undefined);
+  // Producer text that needs escaping twice, with a request id as long as the input limit allows.
+  const loud = '"\\'.repeat(100), rows = Object.fromEntries(LABELS.map(l => [l, { price_basis: loud, observed_at: null, observation_granularity: null, observation_time_reason: loud }])), store = files(NOON, DAY, strip(NOON, { price_lane: { ...LANE, eligible: false, next_transition_at: loud } }, rows));
+  const cut = await ask(store, { symbols }, 'i'.repeat(16000)); assert.deepEqual(cut.out.trimmed, ['row_reasons', 'feed_notes', 'source_details']); assert.ok(cut.out.rows.every(r => r.price === 100 && r.change_pct !== null && r.time_reason === undefined)); assert.equal(cut.out.feeds.length, 10); assert.ok(cut.out.feeds.every(f => f.status && f.expected)); assert.equal(cut.out.sources.length, LIMITS.requests); assert.ok(cut.out.sources.every(s => s.locator)); assert.equal(cut.out.request_allowance.remaining_today, 487);
+  const refused = { status: 'failed', errors: [] }; assert.equal(fit(refused, () => 1e9), refused);
 });
 
 test('prices and feed statuses agree with the full tools', async () => {
@@ -79,8 +89,19 @@ test('a renamed symbol says what happened to it, and others are not lost data', 
   assert.deepEqual(out.unmatched_symbols, [{ symbol: 'KPTI', ...RENAMED.KPTI }, { symbol: 'AMAT', status: 'not_in_price_strip' }]); assert.equal(out.unmatched_symbols[0].current_symbol, 'KPTIQ'); assert.equal(out.unmatched_symbols[0].effective_date, '2026-11-11');
 });
 
+test('an ex-dividend move is explained by the payout only when both prices are known to be unadjusted', async () => {
+  // HYG at 99 against 99 with a 1 USD payout: added back without proof, that would read as +1.01%.
+  const ex = { price: 99, ex_dividend_today: true, last_ex_dividend_date: DAY, last_dividend_amount: 1, dividend_source: 'yfinance', dividend_checked_at: iso(NOON) }, reference = strip(NOON).prices.HYG.reference; assert.equal(reference.value, 99);
+  const both = async (basis, of) => { const store = files(NOON, DAY, strip(NOON, {}, { HYG: { ...ex, adjustment_basis: basis, reference: { ...reference, adjustment_basis: of } } })); return [(await setup(store).consumer.call('monitor_bundle', { symbols: ['HYG'] })).rows[0], (await setup(store).consumer.call('market_overview', { symbols: ['HYG'] })).rows[0]]; };
+  for (const [basis, of, reason] of [['unknown', 'unknown', 'adjustment_basis_unverified'], [undefined, undefined, 'adjustment_basis_unverified'], ['adjusted', 'adjusted', 'prices_not_unadjusted']]) {
+    const [m, f] = await both(basis, of); assert.deepEqual([m.ex_dividend_today, m.dividend, m.percent_including_dividend, m.percent_reason, m.change_pct], [true, 1, null, reason, 0]);
+    assert.deepEqual([f.dividend.ex_dividend_today, f.dividend.last_dividend_amount, f.dividend.percent_including_dividend, f.dividend.percent_reason], [true, 1, null, reason]); assert.ok(!f.warnings.some(w => /is the distribution/.test(w)));
+  }
+  const [m, f] = await both('unadjusted', 'unadjusted'); assert.equal(m.percent_including_dividend, 1.010101); assert.equal(m.percent_reason, undefined); assert.equal(f.dividend.percent_including_dividend, 1.010101); assert.ok(f.warnings.some(w => /1 USD of the move from the previous close is the distribution/.test(w)));
+});
+
 test('SPY without a provider time is shown, explained and not live; an ex-date is flagged', async () => {
-  const rows = { SPY: { price_basis: 'bid_ask_midpoint', observed_at: null, observation_granularity: null, observation_timezone: null, observation_time_reason: 'provider_quote_time_unavailable' }, TLT: { price: 98.6, ex_dividend_today: true, last_ex_dividend_date: DAY, last_dividend_amount: 0.4, dividend_source: 'yfinance', dividend_checked_at: iso(NOON) } };
+  const rows = { SPY: { price_basis: 'bid_ask_midpoint', observed_at: null, observation_granularity: null, observation_timezone: null, observation_time_reason: 'provider_quote_time_unavailable' }, TLT: { price: 98.6, adjustment_basis: 'unadjusted', reference: { ...strip(NOON).prices.TLT.reference, adjustment_basis: 'unadjusted' }, ex_dividend_today: true, last_ex_dividend_date: DAY, last_dividend_amount: 0.4, dividend_source: 'yfinance', dividend_checked_at: iso(NOON) } };
   const out = await setup(files(NOON, DAY, strip(NOON, {}, rows))).consumer.call('monitor_bundle', { symbols: ['SPY', 'TLT'] }), [spy, tlt] = out.rows;
   assert.deepEqual([spy.price, spy.live, spy.observed_at, spy.time_reason], [100, false, null, 'provider_quote_time_unavailable']); assert.equal(tlt.ex_dividend_today, true); assert.equal(tlt.dividend, 0.4); assert.ok(tlt.change_pct < 0); assert.ok(Math.abs(tlt.percent_including_dividend) < 1e-6);
 });

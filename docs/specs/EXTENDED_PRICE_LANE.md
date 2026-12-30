@@ -257,7 +257,9 @@ LQD, IEF and TLT rows, from Yahoo's daily history, read hourly in the background
 shows no distribution, so a distribution Yahoo adds late reads as false until the
 next hourly read. `adjustment_basis` becomes `unadjusted` only while the row's
 previous close equals Yahoo's unadjusted close of the same date to the cent;
-otherwise it stays `unknown`. Prices and changes are never altered.
+otherwise it stays `unknown`. Prices and changes are never altered. The Market MCP
+adds a distribution back to a move only while both prices are `unadjusted`, the
+price is from the ex-date and the reference is from the session before it.
 
 Turning either on needs an environment variable and a collector restart. Unset it
 to go back.

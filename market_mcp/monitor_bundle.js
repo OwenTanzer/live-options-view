@@ -8,6 +8,8 @@ const overview = require('./overview');
 const feedHealth = require('./feed_health');
 
 const MAX_SYMBOLS = 20, FILE_SECONDS = 300;
+// The whole JSON-RPC reply carries the answer twice, as text and as structured content.
+const MAX_RESPONSE_BYTES = 32000;
 const DEFAULT_SYMBOLS = Object.freeze(overview.universe.instruments.filter(i => i.compact).map(i => i.label));
 // Symbols that stopped trading under their old name. Asking for one is answered with what
 // happened to it, so an expected gap does not look like lost data.
@@ -15,6 +17,7 @@ const RENAMED = Object.freeze({
   KPTI: Object.freeze({ status: 'renamed', current_symbol: 'KPTIQ', effective_date: '2026-11-11', reason: 'Nasdaq suspended the listing; it trades over the counter under the new symbol.' }),
 });
 const clock = minutes => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+const brief = (v, max) => typeof v === 'string' ? v.slice(0, max) : null;
 const instant = v => { const ms = Date.parse(v); return Number.isFinite(ms) ? ms : null; };
 
 // The strip's own evidence for its health row: the newest provider time in it, and the
@@ -53,13 +56,29 @@ function expectation(window, at) {
 function stripExpectation(p, now) {
   const { expected, detail } = priceLane(p, now);
   if (expected === null) return { expected: 'unknown', note: 'the collector has not said recently whether prices are due' };
-  return expected ? { expected: 'updating', note: 'updates while any of its markets is open' } : { expected: 'last_session', note: `no market it follows is open; next change ${detail.next_transition_at ?? 'not stated'}` };
+  return expected ? { expected: 'updating', note: 'updates while any of its markets is open' } : { expected: 'last_session', note: `no market it follows is open; next change ${brief(detail.next_transition_at, 40) ?? 'not stated'}` };
 }
 
 const priceRow = r => ({ symbol: r.label, price: r.price, unit: r.unit ?? null, previous_close: r.previous_close, change_pct: r.change.percent, change_bps: r.change.bps, change_status: r.change.status,
-  price_basis: r.price_basis ?? null, observed_at: r.observed_at ?? null, observation_date: r.observation_date ?? null, freshness: r.freshness.status, live: r.freshness.live === true,
-  ...(r.price === null || r.change.status === 'unavailable' ? { reasons: r.change.reasons.slice(0, 3) } : {}), ...(r.observed_at ?? null) === null && r.observation_time_reason ? { time_reason: r.observation_time_reason } : {},
-  ...(r.dividend?.ex_dividend_today ? { ex_dividend_today: true, dividend: r.dividend.last_dividend_amount, percent_including_dividend: r.dividend.percent_including_dividend } : {}) });
+  price_basis: brief(r.price_basis, 60), observed_at: r.observed_at ?? null, observation_date: r.observation_date ?? null, freshness: r.freshness.status, live: r.freshness.live === true,
+  ...(r.price === null || r.change.status === 'unavailable' ? { reasons: r.change.reasons.slice(0, 3) } : {}), ...(r.observed_at ?? null) === null && r.observation_time_reason ? { time_reason: brief(r.observation_time_reason, 80) } : {},
+  ...(r.dividend?.ex_dividend_today ? { ex_dividend_today: true, dividend: r.dividend.last_dividend_amount, percent_including_dividend: r.dividend.percent_including_dividend, ...(r.dividend.percent_reason ? { percent_reason: r.dividend.percent_reason } : {}) } : {}) });
+
+// Prices, times and statuses are never cut. If producer text makes a reply too long, these
+// details go first, in this order, and `trimmed` names them.
+const DETAILS = Object.freeze([
+  ['row_reasons', v => { for (const r of v.rows) { delete r.reasons; delete r.time_reason; } }],
+  ['feed_notes', v => { for (const f of v.feeds) { f.note = null; f.reasons = f.reasons.slice(0, 1).map(x => x.slice(0, 40)); } }],
+  ['source_details', v => { v.sources = v.sources.map(s => ({ locator: s.locator })); }],
+]);
+function fit(value, size) {
+  if (!Array.isArray(value.feeds)) return value; // a refused request has nothing to trim
+  for (const [name, cut] of DETAILS) {
+    if (size(value) <= MAX_RESPONSE_BYTES) break;
+    cut(value); value.trimmed = [...(value.trimmed ?? []), name];
+  }
+  return value;
+}
 
 async function read(q, now, calendar, symbols = DEFAULT_SYMBOLS) {
   const strip = await q.optionalJson(overview.KEY); let known = [], error = strip.error;
@@ -73,7 +92,7 @@ async function read(q, now, calendar, symbols = DEFAULT_SYMBOLS) {
     else if (Object.hasOwn(RENAMED, symbol)) other.push({ symbol, ...RENAMED[symbol] });
     else other.push({ symbol, status: error ? 'price_strip_unavailable' : 'not_in_price_strip' });
   }
-  const feeds = rows.map(r => ({ id: r.id, name: r.name, status: r.status, reasons: r.reasons.map(x => String(x).slice(0, 160)), last_evidence_at: r.last_evidence_at, age_seconds: r.age_seconds === null ? null : Math.round(r.age_seconds), ...(r.id === 'price_lane' ? error ? { expected: 'unknown', note: 'the price strip could not be read' } : stripExpectation(strip.value, now) : expectation(windows[r.id] ?? 'slots', at)) }));
+  const feeds = rows.map(r => ({ id: r.id, name: r.name, status: r.status, reasons: r.reasons.slice(0, 5).map(x => String(x).slice(0, 160)), last_evidence_at: r.last_evidence_at, age_seconds: r.age_seconds === null ? null : Math.round(r.age_seconds), ...(r.id === 'price_lane' ? error ? { expected: 'unknown', note: 'the price strip could not be read' } : stripExpectation(strip.value, now) : expectation(windows[r.id] ?? 'slots', at)) }));
   const failures = rows.filter(r => r.error && r.error.code !== 'missing_artifact');
   return { rows: prices, unmatched_symbols: other, feeds, feed_counts: counts, needs_attention: attention,
     session: { phase: at.name, equity: at.session, exchange_time: `${clock(at.minutes)} ET`, trading_day: at.unverified && !at.trading ? null : at.trading },
@@ -82,9 +101,9 @@ async function read(q, now, calendar, symbols = DEFAULT_SYMBOLS) {
     freshness: { status: 'per_row' }, coverage: { symbols_requested: wanted.length, symbols_returned: prices.length, priced: prices.filter(r => r.price !== null).length, live: prices.filter(r => r.live).length, feeds: feeds.length },
     actual: { collector_cycle_at: strip.value?.timestamp ?? null } };
 }
-const units = { price: 'see unit on each row', change_pct: 'percentage points against previous_close', change_bps: 'basis points, yields only', percent_including_dividend: 'percentage points with the distribution added back', age_seconds: 'seconds between the last evidence and this query' };
+const units = { price: 'see unit on each row', change_pct: 'percentage points against previous_close', change_bps: 'basis points, yields only', percent_including_dividend: 'percentage points with the distribution added back; null with percent_reason unless both prices are known to be unadjusted', age_seconds: 'seconds between the last evidence and this query' };
 const warnings = ['needs_attention lists the feeds that are behind, degraded, missing or unreadable for this hour. A feed that is idle, or whose expected value is last_session, is behaving normally.',
   'live is true only for a recent price with its own provider time. A price without one is shown with time_reason and is never live.',
   'The price strip row is judged from the strip itself. feed_health also reads the collector\'s separate health file and can name its last error.',
-  'Rows are compact. market_overview has the full provenance of each price.'];
-module.exports = { MAX_SYMBOLS, DEFAULT_SYMBOLS, RENAMED, read, priceLane, phase, expectation, units, warnings };
+  'Rows are compact. market_overview has the full provenance of each price. The whole reply stays under 32 KB: details left out to keep it there are named in trimmed.'];
+module.exports = { MAX_SYMBOLS, MAX_RESPONSE_BYTES, fit, DEFAULT_SYMBOLS, RENAMED, read, priceLane, phase, expectation, units, warnings };
