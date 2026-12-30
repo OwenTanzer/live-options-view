@@ -631,6 +631,112 @@ class UniverseTests(unittest.TestCase):
         self.assertEqual(len(client.calls), calls_after_first)  # no re-selection
 
 
+class RetirementTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "part.ndjson.gz"
+        self.old = gzip.compress(b'{"id":1}\n', mtime=0)
+        self.new = gzip.compress(b'{"id":2}\n', mtime=0)
+        self.assertEqual(len(self.old), len(self.new))
+        self.path.write_bytes(self.old)
+        self.store = FakeR2()
+
+    def replace(self, path):
+        other = self.root / "replacement"
+        other.write_bytes(self.new)
+        other.replace(path)
+
+    def uploader(self):
+        uploader = collector.Uploader(self.store, "bucket", "prefix", 10000, sleeper=lambda _: None)
+        uploader.enqueue(self.path)
+        return uploader
+
+    def test_counting_replacement_stays_local(self):
+        from market_data.tradier import spool
+        entered, resume = threading.Event(), threading.Event()
+        count = spool.count_ndjson_gz_records_local
+
+        def paused(path):
+            result = count(path)
+            entered.set()
+            if not resume.wait(5):
+                raise RuntimeError("test synchronization")
+            return result
+
+        uploader = self.uploader()
+        with patch.object(spool, "count_ndjson_gz_records_local", paused):
+            uploader.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                self.replace(self.path)
+            finally:
+                resume.set()
+                uploader.drain_and_stop(5)
+        self.assertEqual(self.path.read_bytes(), self.new)
+        self.assertEqual(self.store.objects["bucket", "prefix/part.ndjson.gz"], self.old)
+        self.assertFalse(uploader.fully_drained())
+        self.assertTrue(uploader.blocked)
+        self.assertFalse(uploader.artifacts)
+        self.assertEqual(uploader.spool_bytes(), len(self.new))
+
+    def test_replacement_at_rename_is_quarantined_and_charged(self):
+        rename = Path.rename
+        def switch(path, target):
+            self.replace(path)
+            return rename(path, target)
+        uploader = self.uploader()
+        with patch.object(Path, "rename", switch):
+            uploader.start()
+            uploader.drain_and_stop(5)
+        held, = self.root.glob(".verify-*/*.ndjson.gz")
+        self.assertEqual(held.read_bytes(), self.new)
+        self.assertEqual(uploader.spool_bytes(), len(self.new))
+        self.assertFalse(uploader.fully_drained())
+        result = collector.reconcile_existing_segments(self.store, "bucket", "prefix", self.root)
+        self.assertTrue(result["needs_review"])
+
+    def test_failed_readback_stops_after_four_attempts(self):
+        self.store.get_object = Mock(side_effect=TimeoutError)
+        uploader = self.uploader()
+        uploader.start()
+        uploader.drain_and_stop(5)
+        self.assertEqual(uploader.failures, 4)
+        self.assertEqual(self.store.get_object.call_count, 4)
+        self.assertTrue(uploader.blocked)
+        self.assertEqual(self.path.read_bytes(), self.old)
+        self.assertEqual(uploader.spool_bytes(), len(self.old))
+        self.assertFalse(uploader.fully_drained())
+
+    def test_reconcile_replacement_after_receipt(self):
+        from market_data.tradier import probe
+        self.store.put_object(Bucket="bucket", Key="prefix/part.ndjson.gz", Body=self.old)
+        verify = probe.verify_segment_receipt
+        def switch(*args):
+            result = verify(*args)
+            self.replace(self.path)
+            return result
+        with patch.object(probe, "verify_segment_receipt", switch):
+            result = collector.reconcile_existing_segments(self.store, "bucket", "prefix", self.root)
+        self.assertTrue(result["needs_review"])
+        self.assertEqual(self.path.read_bytes(), self.new)
+
+    def test_probe_replacement_after_receipt(self):
+        from market_data.tradier import probe
+        writer = probe.SegmentWriter(self.root, "prefix", self.store, "bucket", 60)
+        writer.write({"id": 1})
+        upload = probe.upload_segment_verified
+        def switch(*args):
+            result = upload(*args)
+            self.replace(writer.path)
+            return result
+        with patch.object(probe, "upload_segment_verified", switch), self.assertRaises(probe.SegmentConflict):
+            writer.close()
+        self.assertEqual(writer.path.read_bytes(), self.new)
+        self.assertFalse(writer.artifacts)
+
+
 class UploaderTests(unittest.TestCase):
     def test_queued_segment_uploads_without_blocking_ingest(self):
         r2 = FakeR2()

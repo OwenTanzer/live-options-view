@@ -384,6 +384,47 @@ def upload_file_verified(
     return {"key": key, "bytes": size, "sha256": sha256_file(path)}
 
 
+class SegmentConflict(RuntimeError):
+    """Keep a changed source or quarantined candidate for reconciliation."""
+
+
+def segment_identity(path):
+    import stat
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise SegmentConflict("not a regular segment")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def retire_segment(path, identity, digest):
+    # Never unlink the public spool name. A replacement between lstat and
+    # rename is quarantined, rechecked and retained on any discrepancy.
+    if segment_identity(path) != identity:
+        raise SegmentConflict("segment replaced before retirement")
+    private = Path(tempfile.mkdtemp(dir=path.parent, prefix=".verify-"))
+    candidate = private / path.name
+    try:
+        path.rename(candidate)
+        if (segment_identity(candidate) != identity or sha256_file(candidate) != digest
+                or segment_identity(candidate) != identity):
+            raise SegmentConflict("quarantined segment changed")
+        candidate.unlink()
+    finally:
+        if not any(private.iterdir()):
+            private.rmdir()
+    if os.path.lexists(path):
+        raise SegmentConflict("new segment at prior spool name")
+
+
+def retire_empty(path):
+    identity = segment_identity(path)
+    digest = sha256_file(path)
+    with gzip.open(path, "rb") as stream:
+        if stream.read(1):
+            raise SegmentConflict("nonempty replacement")
+    retire_segment(path, identity, digest)
+
+
 def _create_segment_object(client, bucket, key, body, **options):
     try:
         client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **options)
@@ -587,7 +628,7 @@ class SegmentWriter:
 
     def _open(self) -> None:
         self.path = self.directory / f"normalized-events-part-{self.index:03d}.ndjson.gz"
-        self.handle = gzip.open(self.path, "wt", encoding="utf-8")
+        self.handle = gzip.open(self.path, "xt", encoding="utf-8")
         self.records = 0
         self.opened_at = self.clock()
 
@@ -603,16 +644,17 @@ class SegmentWriter:
         self.handle.close()
         if self.records:
             key = f"{self.prefix}/{self.path.name}"
+            identity = segment_identity(self.path)
             upload_started = self.clock()
             artifact = upload_segment_verified(
                 self.r2, self.bucket, self.path, key, "application/x-ndjson", "gzip"
             )
             artifact["upload_seconds"] = round(self.clock() - upload_started, 3)
             artifact["records"] = self.records
+            retire_segment(self.path, identity, artifact["sha256"])
             self.artifacts.append(artifact)
-            self.path.unlink()
         elif self.path.exists():
-            self.path.unlink()
+            retire_empty(self.path)
         self.handle = None
         self.path = None
         if not final:

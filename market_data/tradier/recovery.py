@@ -89,13 +89,21 @@ def reconcile_existing_segments(
     resume: list[Path] = []
     needs_review: list[str] = []
     if spool_dir.exists():
+        from .probe import segment_identity, sha256_file, verify_segment_receipt, retire_segment
+        for held in spool_dir.glob(".verify-*/*.ndjson.gz"):
+            needs_review.append(f"{held.name}: quarantined segment requires review")
         for path in sorted(spool_dir.glob("*.ndjson.gz")):
             remote = uploaded.get(path.name)
             if remote is not None:
                 key = f"{prefix}/{path.name}"
-                if _remote_content_matches(r2, bucket, key, path, remote):
-                    path.unlink(missing_ok=True)
-                else:
+                try:
+                    if remote.get("Key") != key:
+                        raise ValueError("segment key mismatch")
+                    identity = segment_identity(path)
+                    digest = sha256_file(path)
+                    verify_segment_receipt(r2, bucket, key, path, digest)
+                    retire_segment(path, identity, digest)
+                except Exception:
                     needs_review.append(f"{path.name}: local content differs from archived object of the same name")
                 continue
             if _is_readable_gzip_ndjson(path):
