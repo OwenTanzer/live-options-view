@@ -191,6 +191,15 @@ test('equity session labels cover premarket, postmarket, holiday, shortened-sess
   }
 });
 
+test('the session close is 13:00 on verified early closes, 16:00 otherwise and unknown off the calendar', t => {
+  const { closeMinute, EARLY_CLOSES, tradingDayList } = require('./overview'), fs = require('node:fs'), path = require('node:path');
+  assert.deepEqual(['2026-12-24', '2026-12-29', '2026-12-25', '2026-12-26', '2028-07-03', 'constructor'].map(closeMinute), [780, 960, null, null, null, null]);
+  assert.ok(EARLY_CLOSES.every(d => tradingDayList.includes(d)));
+  const file = path.join(__dirname, '../market_data/live_market/price_sessions.py'); if (!fs.existsSync(file)) return t.skip('collector source is not in the image');
+  const table = fs.readFileSync(file, 'utf8').match(/EQUITY_EARLY_CLOSES[^{]*\{([^}]*)\}/)[1], found = [...table.matchAll(/date\((\d+), (\d+), (\d+)\): \((\d+), (\d+)\)/g)].map(m => m.slice(1).map(Number));
+  assert.deepEqual(found.map(([y, m, d, h, min]) => [`${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`, h * 60 + min]), EARLY_CLOSES.map(d => [d, 780]));
+});
+
 test('a zero previous close keeps absolute change but has no percent change', async () => {
   const s = setup(); edit(s.files, p => { p.prices.AAPL.prev_close = 0; p.prices.AAPL.chg_pct = null; });
   const a = by(await s.consumer.call('market_overview', {symbols:['AAPL']})).AAPL;
