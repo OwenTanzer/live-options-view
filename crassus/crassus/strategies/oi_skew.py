@@ -72,6 +72,7 @@ from ..client import Position
 from ..market import EXECUTION_QUOTE_MAX_AGE_S
 from ..replay import register_state_resetter
 from ..strategy import Decision, StrategyContext, register
+from .oi_coverage import INCOMPLETE_OI, incomplete_oi
 
 STRATEGY_ID = "oi_skew_qqq"
 STRATEGY_VERSION = "1.0.0"
@@ -168,10 +169,11 @@ class SessionImbalanceTracker:
         return self._session_key
 
 
-def _near_money_oi(snapshot: Any, near_money_pct: float) -> tuple[float, float, int]:
+def _near_money_oi(snapshot: Any, near_money_pct: float) -> tuple[float, float, int] | None:
     """Sum call/put OpenInterest within `near_money_pct` of the underlying.
 
-    Returns (call_oi, put_oi, band_strikes), where band_strikes counts the
+    Returns None for incomplete inputs. Otherwise (call_oi, put_oi,
+    band_strikes), where band_strikes counts the
     distinct strikes in the band that carry any OpenInterest at all (either
     side) -- the coverage check that guards against reading a "signal" out
     of one or two thinly-populated strikes.
@@ -183,6 +185,10 @@ def _near_money_oi(snapshot: Any, near_money_pct: float) -> tuple[float, float, 
     if not underlying:
         return call_oi, put_oi, 0
 
+    selected = (row for row in snapshot.rows if row.get("Strike") is not None
+                and abs(row["Strike"] - underlying) / underlying <= near_money_pct)
+    if incomplete_oi(selected, allow_empty=bool(snapshot.rows)):
+        return None
     for row in snapshot.rows:
         strike = row.get("Strike")
         if strike is None:
@@ -218,7 +224,11 @@ def _decide_core(ctx: StrategyContext, tracker: SessionImbalanceTracker, *, band
     min_band_strikes = params.get("min_band_strikes", DEFAULT_MIN_BAND_STRIKES)
 
     snapshot = ctx.snapshot
-    call_oi, put_oi, band_strikes = band if band is not None else _near_money_oi(snapshot, near_money_pct)
+    if band is None:
+        band = _near_money_oi(snapshot, near_money_pct)
+    if band is None:
+        return no(INCOMPLETE_OI)
+    call_oi, put_oi, band_strikes = band
     total_oi = call_oi + put_oi
     imbalance = (call_oi - put_oi) / total_oi if total_oi > 0 else None
 
@@ -560,6 +570,8 @@ def _reference_decision(ctx, strategy_id):
     params = dict(ctx.params or {})
     tracker = _tracker_for(ctx, params.get("near_money_pct", DEFAULT_NEAR_MONEY_PCT), strategy_id)
     band, params = reference_band(snapshot, root, params)
+    if band is None:
+        return Decision.no_trade(INCOMPLETE_OI, strategy_id, STRATEGY_VERSION)
     result = _decide_core(replace(ctx, params=params), tracker, band=band)
     return replace(result, strategy_id=strategy_id)
 
@@ -584,7 +596,13 @@ def reference_band(snapshot, root, params):
             width = 0.10
         width = min(width, 0.10)
         params.update(near_money_pct=width, min_band_strikes=4)
-    in_band = [row for row in rows if abs(row["Strike"] - spot) / spot <= width + (1e-12 if root in ADAPTIVE_ROOTS else 0)]
+    limit = width + (1e-12 if root in ADAPTIVE_ROOTS else 0)
+    # Check the original rows, before the positive-OI filter discards gaps.
+    selected = (row for row in snapshot.rows if _finite_number(row.get("Strike"))
+                and abs(row["Strike"] - spot) / spot <= limit)
+    if incomplete_oi(selected, allow_empty=bool(snapshot.rows)):
+        return None, params
+    in_band = [row for row in rows if abs(row["Strike"] - spot) / spot <= limit]
     band = (sum(r["OpenInterest"] for r in in_band if r["Type"] == "call"),
             sum(r["OpenInterest"] for r in in_band if r["Type"] == "put"),
             len({r["Strike"] for r in in_band}))

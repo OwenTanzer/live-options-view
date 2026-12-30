@@ -316,6 +316,8 @@ def _decide_core(
         )
 
     # Flat: only an entry decision remains.
+    if require_pin and max_pain.incomplete_oi(ctx.snapshot.rows):
+        return no(max_pain.INCOMPLETE_OI)
     if stale_source_reason is not None:
         return no(f"Market snapshot unavailable or stale: {stale_source_reason}")
 
@@ -431,6 +433,10 @@ def _decide(ctx: StrategyContext, *, require_pin: bool = False) -> Decision:
                 f"(limit={max_snapshot_age}m) -- the collector looks stalled"
             ),
         )
+
+    if require_pin and max_pain.incomplete_oi(ctx.snapshot.rows):
+        # Preserve held-position exits without warming the entry tracker.
+        return _decide_core(ctx, None, stale_source_reason=max_pain.INCOMPLETE_OI)
 
     snapshot_key = (ctx.snapshot.timestamp, ctx.snapshot.sha256)
     if snapshot_key != _last_recorded_snapshot:

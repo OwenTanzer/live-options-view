@@ -871,6 +871,11 @@ def test_bowman_max_pain() -> None:
         d = enter(anchor, spot, rows=rows, available=available)
         check(f"{reason} vetoes entry before recording a watch",
               d.action == "no_trade" and "bowman_pin" not in phelps_pure._watches, d.reason)
+    partial = [*chain[:-1], dict(chain[-1], OpenInterest=None)]
+    d = enter(397, 398, rows=partial)
+    check("incomplete pin cannot enter, record a watch or advance Bowman history",
+          d.action == "no_trade" and "Incomplete open interest" in d.reason and
+          "bowman_pin" not in phelps_pure._watches and len(phelps_pure._tracker.snapshot()) == 1)
     for anchor, spot, kind in ((397, 398, "C"), (403, 402, "P")):
         d = enter(anchor, spot)
         check("concordant pin and displacement buy the intended ATM side",
@@ -885,7 +890,7 @@ def test_bowman_max_pain() -> None:
               strategy(context(10, spot, rows=[], trades=fills)).action == "no_trade")
         invalidated = anchor - 0.1 if kind == "C" else anchor + 0.1
         check("crossing the displacement anchor triggers early exit",
-              strategy(context(11, invalidated, rows=[], trades=fills)).action == "sell")
+              strategy(context(11, invalidated, rows=partial, trades=fills)).action == "sell")
         phelps_pure._watches.clear()
         check("missing terminal quote defers the sell across a restart",
               strategy(context(32.5, spot, rows=[], trades=fills, available={})).action == "no_trade")
