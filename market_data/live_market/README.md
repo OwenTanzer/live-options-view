@@ -30,6 +30,14 @@ Crassus is a separate deployable with its own dependencies and strategy state.
   [SPY contract](../../docs/specs/SPY_COLLECTION.md).
 - Snapshot open interest is prior-day settled information. Volume and volume
   changes provide intraday activity; they do not measure newly opened positions.
+- DXLink option symbols preserve decimal strikes (e.g. `.IBIT261229C26.5`).
+  Validate the supplied streamer symbol against the contract before subscribing.
+  A missing Summary OI or Trade day volume stays null in JSON and blank in CSV.
+  Explicit zero is a count. Volume delta requires consecutive nondecreasing
+  observations. Incomplete OI suppresses reference PCR and max pain, and
+  suppresses reference skew when the missing leg is inside its band.
+  Treat pre-fix fractional rows with zero counts and no prices as suspect.
+  Preserve the archive and flag affected analyses before interpreting them.
 - VWAP (volume-weighted average price) uses sampled underlying prices weighted by
   cumulative-volume changes. It is an approximation, not a trade-by-trade tape.
   RVOL (relative volume) compares cumulative session volume with historical

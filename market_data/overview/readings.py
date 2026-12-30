@@ -24,8 +24,8 @@ readings it was made against.
 
 The envelope is `market_reading.v1` from
 `crassus/docs/2026-10-market-reading-contract.md`. Unknown fields stay null
-with a stated reason, `interpretation` is always `reference`, and the OI
-zero-vs-missing ambiguity travels as a caveat rather than being resolved.
+with a stated reason, `interpretation` is always `reference`, and missing OI
+suppresses readings requiring that contract. Older archives retain their caveats.
 
 The formulas mirror `crassus/crassus/strategies/pcr.py`, `max_pain.py` and
 `oi_skew.py`; `tests/test_market_readings.py` runs both implementations over
@@ -67,7 +67,7 @@ DEFAULT_PARAMETERS = {
                  "neutral_band_pct": 0.05, "neutral_band_use": "display_only"},
 }
 
-_OI_CAVEATS = ["oi_zero_or_missing_indistinguishable", "oi_prior_day_settled"]
+_OI_CAVEATS = ["oi_prior_day_settled"]
 
 
 def compute_reference_pcr(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -76,15 +76,16 @@ def compute_reference_pcr(rows: list[dict[str, Any]]) -> dict[str, Any]:
     `None` when call open interest is zero: undefined, not zero or infinite.
     Mirrors `put_call_ratio_qqq.compute_pcr`.
     """
+    incomplete = any(r.get("OpenInterest") is None for r in rows)
     put_oi = sum(r.get("OpenInterest") or 0 for r in rows if r.get("Type") == "put")
     call_oi = sum(r.get("OpenInterest") or 0 for r in rows if r.get("Type") == "call")
-    ratio = put_oi / call_oi if call_oi > 0 else None
+    ratio = put_oi / call_oi if not incomplete and call_oi > 0 else None
     nonzero = sum(1 for r in rows if (r.get("OpenInterest") or 0) > 0)
     return {
         "values": {
             "put_call_oi_ratio": ratio,
-            "put_open_interest": put_oi,
-            "call_open_interest": call_oi,
+            "put_open_interest": None if incomplete else put_oi,
+            "call_open_interest": None if incomplete else call_oi,
             "rows_with_nonzero_oi": nonzero,
         },
         "units": {
@@ -93,7 +94,8 @@ def compute_reference_pcr(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "call_open_interest": "contracts",
             "rows_with_nonzero_oi": "count",
         },
-        "status": ({"code": "undefined", "reason": "zero_call_oi"} if ratio is None
+        "status": ({"code": "no_data", "reason": "incomplete_open_interest"} if incomplete
+                   else {"code": "undefined", "reason": "zero_call_oi"} if ratio is None
                    else {"code": "ok", "reason": None}),
     }
 
@@ -102,12 +104,8 @@ def compute_reference_max_pain(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Max-pain strike over every candidate strike on the board.
 
     Mirrors `max_pain_qqq._compute_max_pain` for every board that carries open
-    interest, so the supported formula stays parity-checked. A board with no
-    open-interest rows at all -- everything missing or zero, which this feed
-    cannot distinguish -- has no loss surface to minimise; returning the lowest
-    strike there would present an unsupported level as a reading. That case is
-    `no_data/no_open_interest_surface` with a null strike. The strategy's own
-    guard remains strategy-owned and is not changed by this reading.
+    interest, so the supported formula stays parity-checked. An incomplete board cannot
+    support a payout minimum. A complete all-zero board has no loss surface.
     """
     calls = [r for r in rows if r.get("Type") == "call" and r.get("OpenInterest")]
     puts = [r for r in rows if r.get("Type") == "put" and r.get("OpenInterest")]
@@ -123,7 +121,10 @@ def compute_reference_max_pain(rows: list[dict[str, Any]]) -> dict[str, Any]:
             total += max(0.0, row["Strike"] - strike) * row["OpenInterest"]
         return total
 
-    if with_oi == 0:
+    if any(r.get("OpenInterest") is None for r in rows):
+        strike = None
+        status = {"code": "no_data", "reason": "incomplete_open_interest"}
+    elif with_oi == 0:
         strike = None
         status = {"code": "no_data", "reason": "no_open_interest_surface"}
     elif not strikes:
@@ -161,6 +162,7 @@ def compute_reference_oi_skew(
     call_oi = 0.0
     put_oi = 0.0
     band_strikes: set[float] = set()
+    incomplete = False
     if underlying:
         for row in rows:
             strike = row.get("Strike")
@@ -168,7 +170,10 @@ def compute_reference_oi_skew(
                 continue
             if abs(strike - underlying) / underlying > near_money_pct:
                 continue
-            oi = row.get("OpenInterest") or 0
+            oi = row.get("OpenInterest")
+            if oi is None:
+                incomplete = True
+                continue
             if oi <= 0:
                 continue
             band_strikes.add(strike)
@@ -177,11 +182,11 @@ def compute_reference_oi_skew(
             elif row.get("Type") == "put":
                 put_oi += oi
     total = call_oi + put_oi
-    imbalance = (call_oi - put_oi) / total if total > 0 else None
+    imbalance = (call_oi - put_oi) / total if not incomplete and total > 0 else None
     return {
         "values": {
-            "near_money_call_oi": call_oi,
-            "near_money_put_oi": put_oi,
+            "near_money_call_oi": None if incomplete else call_oi,
+            "near_money_put_oi": None if incomplete else put_oi,
             "imbalance_ratio": imbalance,
             "band_strikes": len(band_strikes),
         },
@@ -191,7 +196,8 @@ def compute_reference_oi_skew(
             "imbalance_ratio": "dimensionless",
             "band_strikes": "count",
         },
-        "status": ({"code": "ok", "reason": None} if imbalance is not None
+        "status": ({"code": "no_data", "reason": "incomplete_open_interest"} if incomplete
+                   else {"code": "ok", "reason": None} if imbalance is not None
                    else {"code": "no_data", "reason": "no_open_interest_in_reference_band"}),
         "parameters": {"near_money_pct": near_money_pct, "band": "reference",
                        "account_specific": False},
@@ -383,6 +389,13 @@ def build_snapshot_readings(
     pcr = compute_reference_pcr(rows)
     max_pain = compute_reference_max_pain(rows)
     skew = compute_reference_oi_skew(rows, underlying)
+
+    def oi_coverage(result):
+        if result["status"]["reason"] != "incomplete_open_interest":
+            return coverage
+        return {**coverage, "partial": True, "reason": "incomplete_open_interest",
+                "details": {**coverage["details"], "partial_session": partial_session}}
+
     readings = [
         _market_reading(reading_id="reference_vwap", market=market, symbol=symbol,
                         snapshot_key=snapshot_key, snapshot_timestamp=snapshot_timestamp,
@@ -402,7 +415,7 @@ def build_snapshot_readings(
             values=pcr["values"], units=pcr["units"], status=pcr["status"],
             calculation_parameters={"formula": "sum_put_oi_over_sum_call_oi"},
             freshness=freshness, observed_at=observed_at, caveats=list(_OI_CAVEATS),
-            coverage=coverage,
+            coverage=oi_coverage(pcr),
         ),
         _envelope(
             reading_id="reference_max_pain", symbol=symbol, snapshot_key=snapshot_key,
@@ -410,7 +423,7 @@ def build_snapshot_readings(
             values=max_pain["values"], units=max_pain["units"], status=max_pain["status"],
             calculation_parameters={"tie_break": "lower_strike", "candidate_set": "all_board_strikes"},
             freshness=freshness, observed_at=observed_at, caveats=list(_OI_CAVEATS),
-            coverage=coverage,
+            coverage=oi_coverage(max_pain),
         ),
         _envelope(
             reading_id="reference_oi_skew", symbol=symbol, snapshot_key=snapshot_key,
@@ -419,7 +432,7 @@ def build_snapshot_readings(
             calculation_parameters=skew["parameters"],
             freshness=freshness, observed_at=observed_at,
             caveats=list(_OI_CAVEATS) + ["reference_band_independent_of_account_band"],
-            coverage=coverage,
+            coverage=oi_coverage(skew),
         ),
     ]
     if symbol == "QQQ":

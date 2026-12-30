@@ -88,7 +88,14 @@ test('shared adapter reuses one request across readers and discards late respons
   assert.deepEqual(await a,{discarded:true});assert.equal(calls,1);
 });
 test('CSV projection rejects malformed numeric data rather than treating absence as zero',()=>{
-  assert.throws(()=>projectChainCsv(csv.replace('call,100','call,'),'QQQ',session));
+  const mixed='Strike,Type,OpenInterest,Expiration,UnderlyingPrice,Volume,OptionSymbol\n'+
+    '26.5,call,,2026-11-09,26,0,IBIT261109C00026500\n26.5,put,0,2026-11-09,26,,IBIT261109P00026500';
+  const rows=projectChainCsv(mixed,'IBIT',session);
+  assert.deepEqual(rows.map(r=>[r.OpenInterest,r.Volume]),[[null,0],[0,null]]);
+  for(const bad of ['-1','NaN','0.1',' ','oops']) {
+    assert.throws(()=>projectChainCsv(csv.replace('call,100','call,'+bad),'QQQ',session));
+    assert.throws(()=>projectChainCsv(mixed.replace(',0,IBIT',','+bad+',IBIT'),'IBIT',session));
+  }
   assert.throws(()=>projectChainCsv(csv.replace('660,call','-1,call'),'QQQ',session));
   for(const changed of [csv.replace('QQQ261109C','SPY261109C'),csv.replace('QQQ261109C','QQQ261113C'),
     csv.replace('QQQ261109C','QQQ261109P'),csv.replace('C00660000','C00661000'),csv.replace('QQQ261109C00660000','malformed')]) {

@@ -26,7 +26,7 @@ for path in (ROOT, ROOT / "research" / "synthetic_days"):
 
 import market_data.live_market as collector  # noqa: E402
 
-from market_data.live_market import market  # noqa: E402
+from market_data.live_market import chain, market  # noqa: E402
 from market_data.live_market.market import _select_underlying_quote  # noqa: E402
 
 UTC = timezone.utc
@@ -161,6 +161,96 @@ class SelectionContract(unittest.TestCase):
         self.assertEqual((selection.price, selection.receipt_ts, selection.basis),
                          (405.25, None, "remembered_spot"))
         self.assertIsNone(selection.provider_observed_at)
+
+
+class StrikeObservations(unittest.TestCase):
+    def test_subscription_and_restore_match_same_contract(self):
+        for price, label in [(26.5, "26.5"), (182.5, "182.5"), (265, "265"), (713.5, "713.5"),
+                             (26.05, "26.05"), (26.125, "26.125"), (12345.125, "12345.125")]:
+            with self.subTest(price=price):
+                occ = f"IBIT  261229C{round(price * 1000):08d}"
+                symbol = ".IBIT261229C" + label
+                contract = {"symbol": occ, "streamer-symbol": symbol}
+                expiration = {"expiration-date": "2026-12-29", "strikes": [
+                    {"strike-price": price, "call": contract, "put": occ.replace("C", "P")}]}
+                leg, = chain._parse_expiration_strikes(expiration, "IBIT")
+                self.assertEqual(leg["call_sym"], symbol)
+                self.assertEqual(leg["put_sym"], ".IBIT261229P" + label)
+                self.assertEqual(chain._dxlink_symbol(occ), symbol)
+                feed = collector.DXLinkFeed("", "")
+                feed.set_subscriptions([leg["call_sym"], leg["put_sym"]], [])
+                self.assertEqual({sub["symbol"] for sub in feed._subs if sub["type"] == "Summary"},
+                                 {symbol, ".IBIT261229P" + label})
+                if price == 26.5:
+                    contract["streamer-symbol"] = ".IBIT261229C265"
+                    self.assertEqual(chain._parse_expiration_strikes(expiration, "IBIT"), [])
+                    contract["streamer-symbol"] = symbol
+                    contract["symbol"] = "IBIT261229C00265000"
+                    self.assertEqual(chain._parse_expiration_strikes(expiration, "IBIT"), [])
+
+    def test_nested_chain_checks_sibling_and_embedded_streamers(self):
+        for side, code in (("call", "C"), ("put", "P")):
+            for embedded in (False, True):
+                with self.subTest(side=side, embedded=embedded):
+                    row = {"strike-price": "26.5", "call": "IBIT261229C00026500",
+                           "put": "IBIT261229P00026500"}
+                    symbol = f".IBIT261229{code}26.5"
+                    wrong = f".IBIT261229{code}265"
+                    if embedded:
+                        row[side] = {"symbol": row[side], "streamer-symbol": symbol}
+                    expiration = {"expiration-date": "2026-12-29", "strikes": [row]}
+
+                    def parse():
+                        return chain._parse_expiration_strikes(expiration, "IBIT")
+
+                    self.assertEqual(parse()[0][side + "_sym"], symbol)
+                    row[side + "-streamer-symbol"] = wrong
+                    self.assertEqual(parse(), [])
+                    row[side + "-streamer-symbol"] = symbol
+                    self.assertEqual(parse()[0][side + "_sym"], symbol)
+                    if embedded:
+                        row[side]["streamer-symbol"] = wrong
+                        self.assertEqual(parse(), [])
+
+    def test_counts_through_ingest_csv_latest_and_gap(self):
+        feed = collector.DXLinkFeed("", "")
+        us = collector.UnderlyingSession("IBIT")
+        s3 = FakeS3()
+        leg, = chain._parse_expiration_strikes({"expiration-date": EXP, "strikes": [
+            {"strike-price": "26.50", "call": "IBIT261109C00026500", "put": "IBIT261109P00026500"}]}, "IBIT")
+        call, put = ".IBIT261109C26.5", ".IBIT261109P26.5"
+
+        def counts(symbol, oi, volume):
+            feed._ingest([{"eventType": "Summary", "eventSymbol": symbol, "openInterest": oi},
+                          {"eventType": "Trade", "eventSymbol": symbol, "dayVolume": volume}])
+
+        def capture(i):
+            state = feed.get_state()
+            state.setdefault(call, {}).update(bid=1.0, ask=1.2)
+            state["IBIT"] = {"bid": 26.4, "ask": 26.6, "bid_ts": FRESH, "ask_ts": FRESH}
+            collector.take_snapshot(s3, feed, [leg], EXP, "0DTE_Regular", TODAY, collector.Counters(),
+                                    collector.SnapshotTracker(), us, capture=(NOW + timedelta(seconds=i), state))
+            latest = s3.json(us.latest_key)
+            raw = list(csv.DictReader(io.StringIO(s3.store[latest["snapshot_key"]].decode())))
+            for record, row in zip(raw, latest["rows"], strict=True):
+                for field in ("OpenInterest", "Volume", "VolDelta"):
+                    self.assertEqual(record[field], "" if row[field] is None else str(row[field]))
+            return [(r["OpenInterest"], r["Volume"], r["VolDelta"]) for r in latest["rows"]]
+
+        counts(".IBIT261109C265", 999, 999)
+        counts(call, 0, "0.0")
+        counts(put, False, 2**63)
+        counts(put, -1, 0.4)
+        self.assertEqual(capture(0), [(0, 0, None), (None, None, None)])
+        counts(put, 8, None)
+        self.assertEqual(capture(1), [(0, 0, 0), (8, None, None)])
+        counts(put, None, 7)
+        counts(call, None, 3)
+        self.assertEqual(capture(2), [(0, 3, 3), (8, 7, None)])
+        feed = collector.DXLinkFeed("", "")
+        self.assertEqual(capture(3), [(None, None, None)] * 2)
+        counts(put, None, 11)
+        self.assertEqual(capture(4), [(None, None, None), (None, 11, None)])
 
 
 class SavedArtifacts(unittest.TestCase):

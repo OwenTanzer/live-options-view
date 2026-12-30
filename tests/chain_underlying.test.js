@@ -340,7 +340,7 @@ function harness(saved = 'QQQ') {
     startCountdown: () => {},
   };
   const names = Object.keys(scope);
-  const api = new Function(...names, `let lastTs = null, lastData = null;\n${source}\nreturn { fetchLatest, selectUnderlying, renderSelectedChain,
+  const api = new Function(...names, `let lastTs = null, lastData = null;\n${source}\nreturn { fetchLatest, selectUnderlying, renderSelectedChain, maxPainStrike,
     get lastData(){ return lastData; }, get lastTs(){ return lastTs; } };`)(...names.map(n => scope[n]));
   return { api, els, el, calls, routes, reply, deferred, doc, scope };
 }
@@ -349,12 +349,31 @@ const settle = () => new Promise(r => setImmediate(r));
 (async () => {
   // Equal call/put OI across six strikes ties the two middle payouts.
   const hPin = harness();
+  const board = [25, 25.5, 26, 26.5, 27, 27.5].flatMap(Strike =>
+    ['call', 'put'].map(Type => ({ Strike, Type, OpenInterest: 10 })));
+  const pin = rows => hPin.api.maxPainStrike({ rows, underlying_price: 26.5 });
+  assert.equal(pin(board), 26);
+  for (const side of ['call', 'put']) {
+    const leg = board.find(r => r.Strike === 26.5 && r.Type === side);
+    for (const missing of [null, undefined, '']) {
+      leg.OpenInterest = missing;
+      assert.equal(pin(board), null);
+    }
+    assert.equal(pin(board.filter(r => r !== leg)), null);
+    leg.OpenInterest = 0;
+    assert.ok(Number.isFinite(pin(board)));
+    leg.OpenInterest = 10;
+  }
   const chain = snapshot('QQQ');
   chain.rows = [603, 601, 604, 602, 605, 600].flatMap(Strike =>
     snapshot('QQQ', { price: Strike }).rows.map(row => ({ ...row, OpenInterest: 10 })));
   hPin.routes['intraday/latest.json'] = hPin.reply(chain);
   await hPin.api.fetchLatest();
   assert.equal(hPin.el('max-pain').textContent, 'Max pain $602.00');
+  chain.rows[0].OpenInterest = null;
+  await hPin.api.fetchLatest();
+  assert.equal(hPin.el('max-pain').textContent, 'Max pain unavailable');
+  chain.rows[0].OpenInterest = 10;
   chain.rows.find(row => row.Strike === 605 && row.Type === 'put').OpenInterest = 1000;
   await hPin.api.fetchLatest();
   assert.equal(hPin.el('max-pain').textContent, 'Max pain $605.00');

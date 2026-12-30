@@ -608,6 +608,14 @@ class DXLinkFeed:
         except (TypeError, ValueError):
             return None
 
+    @classmethod
+    def _contract_count(cls, value):
+        """Only nonnegative counts representable exactly in the JSON reader."""
+        if isinstance(value, str) and re.fullmatch(r"\d+\.0+", value.strip()):
+            value = value.strip().split(".")[0]
+        count = cls._to_exact_int(value)
+        return count if count is not None and 0 <= count < 2**53 else None
+
     @staticmethod
     def _to_float(val):
         """Convert val to float, returning None for NaN / non-numeric strings."""
@@ -875,7 +883,7 @@ class DXLinkFeed:
                         s["ask_ts"] = now.isoformat()
                         s["ask_observed_at"] = ask_time
                 elif et == "Summary":
-                    oi = self._to_exact_int(event.get("openInterest"))
+                    oi = self._contract_count(event.get("openInterest"))
                     if oi is not None:
                         s["oi"] = oi
                         s["oi_for_date"] = self._day_id(event.get("prevDayId"))
@@ -889,7 +897,9 @@ class DXLinkFeed:
                         s["day_open"] = do
                         s["day_open_date"] = self._day_id(event.get("dayId"))
                 elif et == "Trade":
-                    vol = self._to_int(event.get("dayVolume"))
+                    # Contract counts must never truncate fractional input to zero.
+                    convert = self._contract_count if isinstance(sym, str) and sym.startswith(".") else self._to_int
+                    vol = convert(event.get("dayVolume"))
                     if vol is not None:
                         s["volume"] = vol
                     px = self._to_float(event.get("price"))
