@@ -71,13 +71,19 @@ const DETAILS = Object.freeze([
   ['feed_notes', v => { for (const f of v.feeds) { f.note = null; f.reasons = f.reasons.slice(0, 1).map(x => x.slice(0, 40)); } }],
   ['source_details', v => { v.sources = v.sources.map(s => ({ locator: s.locator })); }],
 ]);
+const TOO_LONG = Object.freeze({ code: 'excessive_response', message: 'The reply would pass 32 KB even without its optional details. Use a shorter request id or ask for fewer symbols.' });
 function fit(value, size) {
-  if (!Array.isArray(value.feeds)) return value; // a refused request has nothing to trim
-  for (const [name, cut] of DETAILS) {
-    if (size(value) <= MAX_RESPONSE_BYTES) break;
+  const fits = () => size(value) <= MAX_RESPONSE_BYTES;
+  for (const [name, cut] of Array.isArray(value.feeds) ? DETAILS : []) { // a refused request has no details
+    if (fits()) return value;
     cut(value); value.trimmed = [...(value.trimmed ?? []), name];
   }
-  return value;
+  if (fits()) return value;
+  // The request's own id or filters are too long to repeat with an answer. The id must be
+  // returned, so everything else gives way to an error of fixed size.
+  const { schema, dataset, source_mode, retrieval_time, request_allowance = null } = value;
+  return { schema, dataset, requested_filters: null, actual: null, source_mode, retrieval_time, status: 'failed', freshness: { status: 'unknown' }, coverage: null, units: {}, warnings: [], sources: [], pagination: null,
+    errors: [...(value.status === 'failed' ? value.errors.slice(0, 1) : []), TOO_LONG], request_allowance };
 }
 
 async function read(q, now, calendar, symbols = DEFAULT_SYMBOLS) {
@@ -105,5 +111,5 @@ const units = { price: 'see unit on each row', change_pct: 'percentage points ag
 const warnings = ['needs_attention lists the feeds that are behind, degraded, missing or unreadable for this hour. A feed that is idle, or whose expected value is last_session, is behaving normally.',
   'live is true only for a recent price with its own provider time. A price without one is shown with time_reason and is never live.',
   'The price strip row is judged from the strip itself. feed_health also reads the collector\'s separate health file and can name its last error.',
-  'Rows are compact. market_overview has the full provenance of each price. The whole reply stays under 32 KB: details left out to keep it there are named in trimmed.'];
+  'Rows are compact. market_overview has the full provenance of each price. The whole reply stays under 32 KB: details left out to keep it there are named in trimmed, and an answer that still cannot fit is an excessive_response error.'];
 module.exports = { MAX_SYMBOLS, MAX_RESPONSE_BYTES, fit, DEFAULT_SYMBOLS, RENAMED, read, priceLane, phase, expectation, units, warnings };

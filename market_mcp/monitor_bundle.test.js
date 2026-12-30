@@ -6,7 +6,7 @@ const { Consumer } = require('./consumer');
 const { Source, DataError, LIMITS, NEWS_INDEX_KEY } = require('./source');
 const { Protocol, tools } = require('./server');
 const overview = require('./overview');
-const { MAX_SYMBOLS, DEFAULT_SYMBOLS, RENAMED, fit } = require('./monitor_bundle');
+const { MAX_SYMBOLS, DEFAULT_SYMBOLS, RENAMED } = require('./monitor_bundle');
 
 const NOON = Date.parse('2026-12-29T16:50:00Z'), DAY = '2026-12-29', iso = ms => new Date(ms).toISOString(), SCAN = 'squeeze-scanner/v1/scheduled/', RUN = '00000000-0000-4000-8000-000000000001';
 const LABELS = overview.universe.instruments.map(i => i.label);
@@ -43,9 +43,11 @@ test('one call covers prices and every feed, inside the request and size limits'
   const spy = out.rows.find(r => r.symbol === 'SPY'); assert.deepEqual([spy.price, spy.previous_close, spy.live, spy.price_basis], [100, 99, true, 'last_trade']); assert.ok(Math.abs(spy.change_pct - 100 / 99) < 1e-5);
 });
 
+// The whole JSON-RPC reply, as the server sends it.
+const ask = async (store, args = {}, id = 1) => { const p = new Protocol(setup(store).consumer, { allowance: () => ({ per_utc_day: 500, used_today: 13, remaining_today: 487, resets_at: '2026-12-30T00:00:00.000Z' }) }); p.initialized = p.ready = true;
+  const reply = await p.handle({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'monitor_bundle', arguments: args } }), bytes = Buffer.byteLength(JSON.stringify(reply)); assert.ok(bytes < 32 * 1024, String(bytes)); assert.deepEqual(JSON.parse(reply.result.content[0].text), reply.result.structuredContent); assert.equal(reply.id, id); return { bytes, out: reply.result.structuredContent, isError: reply.result.isError }; };
+
 test('the whole reply, text and structured content together, stays under 32 KB', async () => {
-  const ask = async (store, args = {}, id = 1) => { const p = new Protocol(setup(store).consumer, { allowance: () => ({ per_utc_day: 500, used_today: 13, remaining_today: 487, resets_at: '2026-12-30T00:00:00.000Z' }) }); p.initialized = p.ready = true;
-    const reply = await p.handle({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'monitor_bundle', arguments: args } }), bytes = Buffer.byteLength(JSON.stringify(reply)); assert.ok(bytes < 32 * 1024, String(bytes)); assert.deepEqual(JSON.parse(reply.result.content[0].text), reply.result.structuredContent); return { bytes, out: reply.result.structuredContent }; };
   const usual = await ask(files()); assert.equal(usual.out.rows.length, 18); assert.equal(usual.out.trimmed, undefined, 'an ordinary reply loses nothing'); assert.ok(usual.bytes < 28000, String(usual.bytes));
   // Every price blank with a 200-character reason, every other feed missing, the most symbols.
   const blank = text => Object.fromEntries(LABELS.map(l => [l, { price: null, observed_at: null, observation_granularity: null, observation_time_reason: text }])), symbols = LABELS.slice(0, MAX_SYMBOLS);
@@ -53,7 +55,22 @@ test('the whole reply, text and structured content together, stays under 32 KB',
   // Producer text that needs escaping twice, with a request id as long as the input limit allows.
   const loud = '"\\'.repeat(100), rows = Object.fromEntries(LABELS.map(l => [l, { price_basis: loud, observed_at: null, observation_granularity: null, observation_time_reason: loud }])), store = files(NOON, DAY, strip(NOON, { price_lane: { ...LANE, eligible: false, next_transition_at: loud } }, rows));
   const cut = await ask(store, { symbols }, 'i'.repeat(16000)); assert.deepEqual(cut.out.trimmed, ['row_reasons', 'feed_notes', 'source_details']); assert.ok(cut.out.rows.every(r => r.price === 100 && r.change_pct !== null && r.time_reason === undefined)); assert.equal(cut.out.feeds.length, 10); assert.ok(cut.out.feeds.every(f => f.status && f.expected)); assert.equal(cut.out.sources.length, LIMITS.requests); assert.ok(cut.out.sources.every(s => s.locator)); assert.equal(cut.out.request_allowance.remaining_today, 487);
-  const refused = { status: 'failed', errors: [] }; assert.equal(fit(refused, () => 1e9), refused);
+});
+
+test('a reply that cannot fit is an explicit error with the same request id', async () => {
+  const frame = (args, id) => Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'monitor_bundle', arguments: args } }));
+  // Every price present and timed: nothing left to trim, and the id alone takes half the reply.
+  const symbols = LABELS.slice(0, MAX_SYMBOLS), long = 'i'.repeat(16000); assert.ok(frame({ symbols }, long) <= LIMITS.input_bytes);
+  const full = await ask(files(), { symbols }, long); assert.equal(full.isError, true); assert.equal(full.out.status, 'failed'); assert.deepEqual(full.out.errors.map(e => e.code), ['excessive_response']); assert.equal(full.out.rows, undefined); assert.equal(full.out.request_allowance.remaining_today, 487);
+  // At every id length the answer is complete or it is that error. Ordinary ids are never affected.
+  const core = out => out.rows.map(r => [r.symbol, r.price, r.change_pct, r.change_bps, r.observed_at, r.observation_date, r.live]), usual = core((await ask(files(), { symbols })).out); let failed = 0;
+  for (let n = 0; n <= 16000; n += 1000) { const { out } = await ask(files(), { symbols }, 'i'.repeat(n)); if (out.status === 'failed') { failed++; assert.equal(out.errors[0].code, 'excessive_response'); } else { assert.equal(failed, 0, 'longer never fits again'); assert.deepEqual(core(out), usual); assert.equal(out.feeds.length, 10); if (n <= 2000) assert.equal(out.trimmed, undefined, String(n)); } }
+  assert.ok(failed > 0 && failed < 8, String(failed));
+  // A refused request repeats its filters, and quotes are escaped twice in the text.
+  for (const args of [{ symbols: ['"'.repeat(8000)] }, { symbols: ['x'.repeat(16000)] }, { other: '"'.repeat(8000) }]) { assert.ok(frame(args, 1) <= LIMITS.input_bytes); const { out, isError } = await ask(files(), args); assert.equal(isError, true); assert.deepEqual(out.errors.map(e => e.code), ['invalid_filter', 'excessive_response']); assert.equal(out.requested_filters, null); }
+  const small = await ask(files(), { symbols: ['../x'] }); assert.deepEqual(small.out.errors.map(e => e.code), ['invalid_filter']); assert.deepEqual(small.out.requested_filters, { symbols: ['../x'] });
+  // Bytes that are not UTF-8 decode to three bytes each, so such an id can outgrow its request.
+  const p = new Protocol(setup().consumer); p.initialized = p.ready = true; const bad = Buffer.alloc(16000, 0xff).toString('utf8'), reply = await p.handle({ jsonrpc: '2.0', id: bad, method: 'tools/call', params: { name: 'monitor_bundle' } }); assert.deepEqual(reply, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request id is too long.' } });
 });
 
 test('prices and feed statuses agree with the full tools', async () => {

@@ -42,6 +42,8 @@ class Protocol {
     const error=(code,message)=>({jsonrpc:'2.0',id,error:{code,message}});
     if (!message || Array.isArray(message) || message.jsonrpc!=='2.0' || typeof message.method!=='string' ||
       (Object.hasOwn(message,'id') && !(typeof message.id==='string'||(typeof message.id==='number'&&Number.isInteger(message.id))))) return error(-32600,'Invalid JSON-RPC request.');
+    // A valid id cannot be longer than the request that carried it. Malformed text can decode to one that is.
+    if(typeof id==='string'&&Buffer.byteLength(JSON.stringify(id))>LIMITS.input_bytes)return {jsonrpc:'2.0',id:null,error:{code:-32600,message:'Request id is too long.'}};
     const notify=!Object.hasOwn(message,'id');
     if(notify) { if(message.method==='notifications/initialized'&&this.initialized)this.ready=true; return null; }
     if(message.method==='initialize') {
