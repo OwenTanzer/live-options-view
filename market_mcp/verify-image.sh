@@ -14,6 +14,13 @@ test_files=$(mktemp -d)
 trap 'rm -rf "$test_files"' EXIT
 "${runner[@]}" image inspect "$image" > "$evidence/image-inspect.json"
 "${runner[@]}" run --rm --network none --entrypoint node "$image" -e "const a=require('node:assert/strict'),f=require('node:fs');a.equal(process.versions.node.split('.')[0],'22');a.notEqual(process.getuid(),0);require('./market_mcp/consumer');require('./market_mcp/production');for(const p of ['/app/collector.py','/app/railway.toml','/app/market_mcp/test-auth.js','/app/market_mcp/fixtures.js','/app/market_mcp/container-smoke.js'])a.equal(f.existsSync(p),false);const r=require('node:child_process').spawnSync(process.execPath,['market_mcp/production.js']);a.equal(r.status,1);a.match(r.stderr.toString(),/startup_failed/);console.log(JSON.stringify({node:process.version,uid:process.getuid(),startup_missing_config:r.status,files:f.readdirSync('/app/market_mcp')}));" > "$evidence/image-check.json"
+# Verify the guide stamp against the OCI source label outside the container.
+revision=$("${runner[@]}" image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")
+if [[ -n $revision && $revision != '<no value>' ]]; then
+  [[ $revision =~ ^[0-9a-f]{40}$ ]]
+  "${runner[@]}" run --rm --network none --entrypoint node "$image" -e \
+    "require('node:assert/strict').equal(require('./market_mcp/guide').build([],{},'test',{})({}).release_revision,process.argv[1])" "$revision"
+fi
 args=(run --rm --network none --memory 512m --pids-limit 128 --entrypoint node)
 for file in market_mcp/*.test.js market_mcp/fixtures.js market_mcp/test-auth.js market_mcp/smoke.js market_mcp/production-smoke.js market_mcp/load.js market_mcp/container-smoke.js; do
   # Creating fresh files avoids inheriting source-file ACLs into the container.

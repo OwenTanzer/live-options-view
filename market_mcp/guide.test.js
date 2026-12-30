@@ -32,7 +32,8 @@ test('stdio guide follows the actual inventory and requires no artifacts',()=>{
   assert.deepEqual(page.serverInfo,hello.result.serverInfo);
   assert.equal(page.protocolVersion,hello.result.protocolVersion);
   assert.equal(page.schema,'market-tools-guide.v1');
-  assert.equal(page.release_revision,null);
+  const stamp = __dirname + '/release-revision';
+  assert.equal(page.release_revision,fs.existsSync(stamp) ? fs.readFileSync(stamp,'utf8') : null);
   assert.equal(page.request_allowance,null);
   assert.deepEqual(page.inventory,tools.map(t=>t.name));
   const entry = tools.find(t=>t.name==='market_tools_guide');
@@ -84,4 +85,23 @@ test('authenticated loopback guide uses one normal HTTP request and no source ac
     const bad = await request(server,guide({tool:'unknown'}),{token});
     assert.equal(bad.body.error.code,-32602);
   } finally { await server.shutdown(); }
+});
+
+test('only a full image source SHA identifies a release, separately from the interface',t=>{
+  const dir = fs.mkdtempSync(require('node:os').tmpdir()+'/guide-test-');
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const readBuild = (file,value)=>{
+    const path = dir+'/'+file+'.js';
+    fs.copyFileSync(__dirname+'/guide.js',path);
+    if (value) fs.writeFileSync(dir+'/release-revision',value);
+    return require(path).build([{name:'demo'}],{},'test',{});
+  };
+  const local = readBuild('local')({});
+  assert.equal(local.release_revision,null);
+  assert.equal(readBuild('bad','invalid')({}).release_revision,null);
+  const sha = 'ab'.repeat(20), image = readBuild('image',sha);
+  for(const args of [{},{tool:'demo'}]){
+    assert.equal(image(args).release_revision,sha);
+    assert.equal(image(args).interface_sha256,local.interface_sha256);
+  }
 });
