@@ -29,6 +29,7 @@ const unavailable = (reason, over = {}) => ({ captured_at: null, spot: null, for
 // Why a listed contract cannot be quoted, or null when it can.
 function problem(row, quote) {
   if (!row) return 'not_listed_in_capture';
+  if (row.invalidIdentity) return 'invalid_contract_identity';
   const bid = side(row.Bid), ask = side(row.Ask);
   if (bid === null && ask === null) return 'no_quote';
   if (bid === null) return 'bid_missing';
@@ -49,8 +50,11 @@ function contract(bucket, type, strike, quote, { spot, captured, forward, years 
 }
 
 function measure(rows, expiration, key, captured, provider = false) {
-  const chain = term.quotes(rows, expiration, key, captured, provider ? ['BidObservedAt','AskObservedAt'] : undefined), { strikes, spot } = chain, base = { captured_at: Number.isFinite(captured) ? iso(captured) : null, spot, forward: null, oldest_input_at: null, source_locator: key };
+  // Retain the listing for ATM selection and gap reporting, never for parity.
+  const eligible = provider ? rows.filter(r=>!r.invalidIdentity) : rows;
+  const chain = term.quotes(eligible, expiration, key, captured, provider ? ['BidObservedAt','AskObservedAt'] : undefined), { strikes, spot } = chain, base = { captured_at: Number.isFinite(captured) ? iso(captured) : null, spot, forward: null, oldest_input_at: null, source_locator: key };
   const all = reason => unavailable(reason, base);
+  if (provider && !eligible.length) return all('invalid_contract_identity');
   if (!provider && rows.length && !Object.hasOwn(rows[0], 'BidReceivedAt')) return all('quote_times_not_recorded');
   check(Number.isFinite(captured), 'Unsupported chain capture time.', key);
   if (!rows.length || spot === null) return all('no_two_sided_quotes');
@@ -115,8 +119,15 @@ function micros(s) {
   if (!Number.isFinite(ms) || iso(ms).slice(0,10) !== s.slice(0,10)) return NaN;
   return ms * 1000 + Number((s.match(/\.(\d+)/)?.[1] ?? '').padEnd(6,'0').slice(3));
 }
-function validated(row, captured, spot) {
-  const result = {...row, UnderlyingPrice:spot};
+function identityMatches(row, today) {
+  const id = typeof row.OptionSymbol === 'string' && /^QQQ(\d{6})([CP])(\d{8})$/.exec(row.OptionSymbol);
+  return Boolean(id && row.Expiration === today && id[1] === today.slice(2).replaceAll('-','') &&
+    id[2] === (row.Type === 'call' ? 'C' : 'P') && Number(id[3])/1000 === row.Strike);
+}
+
+function validated(row, captured, spot, today) {
+  if (!identityMatches(row,today)) return {Strike:row.Strike, Type:row.Type, invalidIdentity:true};
+  const result = {...row, UnderlyingPrice:spot, invalidIdentity:false};
   for (const field of ['Bid','Ask']) {
     const receipt = field+'ReceivedAt', observation = field+'ObservedAt';
     const received = micros(row[receipt]), observed = micros(row[observation]);
@@ -134,17 +145,19 @@ function minuteSnapshot(p, today, now) {
   if (p.date !== today || p.expiration !== today) return none('no_same_day_snapshot_yet');
   const spot = Number.isFinite(p.underlying_price) && p.underlying_price > 0 ? p.underlying_price : null, out = none('quote_times_not_published');
   if (spot === null || !p.rows.length) return out;
-  check(p.rows.every(r => object(r) && r.Expiration === today && Number(r.Strike) > 0 && ['call', 'put'].includes(r.Type)), 'Unsupported snapshot rows.', SNAPSHOT);
   if (Object.entries(SOURCE).every(([k,v]) => p.quote_time_source?.[k] === v)) {
     const captured = micros(p.timestamp);
     if (!Number.isFinite(captured) || at > now) return none('invalid_capture_time');
-    const rows = p.rows.map(r=>validated(r, captured, spot));
+    const rows = p.rows.filter(r=>object(r) && Number.isFinite(r.Strike) && r.Strike>0 &&
+      ['call','put'].includes(r.Type)).map(r=>validated(r, captured, spot, today));
+    const invalid = p.rows.length - rows.filter(r=>!r.invalidIdentity).length;
     const measured = measure(rows, today, SNAPSHOT, at, true);
     const pairs = rows.filter(r=>r.BidObservedAt && r.AskObservedAt).length;
     return {...measured, quote_times:pairs ? 'per_quote' : 'not_published',
-      quote_time_source:SOURCE, observed_pairs:pairs,
+      quote_time_source:SOURCE, observed_pairs:pairs, invalid_contract_identities:invalid,
       reasons:pairs ? measured.reasons : ['quote_times_not_published',...measured.reasons]};
   }
+  check(p.rows.every(r => object(r) && r.Expiration === today && Number(r.Strike) > 0 && ['call', 'put'].includes(r.Type)), 'Unsupported snapshot rows.', SNAPSHOT);
   const atm = p.rows.map(r => Number(r.Strike)).sort((a, b) => Math.abs(a - spot) - Math.abs(b - spot) || a - b)[0], shown = [];
   for (const type of ['put', 'call']) { const r = p.rows.find(x => Number(x.Strike) === atm && x.Type === type); if (r) shown.push({ type, strike: atm, option_symbol: r.OptionSymbol, bid: side(r.Bid), ask: side(r.Ask) }); }
   return { ...out, spot, at_the_money_as_published: { snapshot_at: iso(at), quote_times: 'not_published', contracts: shown } };

@@ -154,7 +154,7 @@ test('134 legacy rows have no clocks and a post-expiry file cannot reopen the ch
 const CLOCKS = {BidObservedAt:'DXLink.Quote.bidTime',AskObservedAt:'DXLink.Quote.askTime',
   BidReceivedAt:'collector.Quote.bid_ts',AskReceivedAt:'collector.Quote.ask_ts'};
 const EXP = '2026-12-29', stamp = seconds => new Date(CAPTURE-seconds*1000).toISOString();
-async function observed(edit=()=>{}, source=CLOCKS, now=NOW) {
+async function observed(edit=()=>{}, source=CLOCKS, now=NOW, multi=false) {
   const rows = chain(EXP).trim().split('\n').slice(1).map(line=>{
     const r = Object.fromEntries(HEAD.split(',').map((key,i)=>[key,line.split(',')[i]]));
     for(const k of ['Strike','Bid','Ask','UnderlyingPrice']) r[k] = Number(r[k]);
@@ -163,9 +163,9 @@ async function observed(edit=()=>{}, source=CLOCKS, now=NOW) {
     edit(r);
     return r;
   });
-  const files = store([]);
+  const files = multi ? store() : store([]);
   files['intraday/latest.json'] = minute({timestamp:stamp(0),rows,quote_time_source:source});
-  return call(files,{expiration:EXP},now);
+  return call(files,multi ? {} : {expiration:EXP},now);
 }
 
 test('DXLink observations date the ATM, forward, delta buckets and minute freshness', async () => {
@@ -214,4 +214,23 @@ test('no provider pair means no derived prices, even with recent receipts', asyn
   const wrong = await observed(undefined,{...CLOCKS,BidObservedAt:'collector.Quote.bid_ts'});
   assert.equal(wrong.rows[0].quote_times,'not_published');
   assert.deepEqual((await observed(undefined,CLOCKS,CAPTURE-1000)).rows[0].reasons,['invalid_capture_time']);
+});
+
+test('minute identity failures withhold just the affected contract before parity', async () => {
+  const clean = await observed(undefined,CLOCKS,NOW,true);
+  for (const bad of ['', 'QQQ261230C00600000', 'SPY261229P00600000',
+    'QQQ261230P00600000','QQQ261229C00600000','QQQ261229P00600500',null]) {
+    const out = await observed(r=>{
+      if (r.Strike===600 && r.Type==='put') r.OptionSymbol=bad;
+    },CLOCKS,NOW,true);
+    assert.deepEqual(out.errors,[],String(bad));
+    assert.equal(out.rows.length,3);
+    assert.deepEqual(out.rows.slice(1),clean.rows.slice(1));
+    const row = out.rows[0], put = find(row,'atm','put');
+    assert.deepEqual(put.reasons,['invalid_contract_identity']);
+    assert.equal(put.option_symbol,null);
+    for (const field of ['mid','iv','delta']) assert.equal(put[field],null);
+    assert.equal(row.observed_pairs,161);
+    assert.equal(find(row,'atm','call').status,'ok');
+  }
 });
