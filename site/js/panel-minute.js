@@ -12,6 +12,19 @@
     }
     return original.map(row => {
       const mark = overlay.prices[row.symbol];
+      if (feed === 'nasdaq' && overlay.enrichment_status === 'stale') {
+        const time = Date.parse(mark?.provider_observed_at);
+        const received = Date.parse(mark?.received_at);
+        const valid = ['nasdaq_watchlist', 'nasdaq_primary'].includes(mark?.source) &&
+          mark.freshness === 'fresh' && Number.isFinite(mark.price_usd) && mark.price_usd > 0 &&
+          time <= received && received <= now && now - time <= 60000;
+        const identity = {symbol: row.symbol, name: row.name, minuteOnly: true};
+        return valid ? {...identity, price: mark.price_usd, price_provider: 'nasdaq',
+          price_basis: mark.source, source_symbol: row.symbol, status: 'ok',
+          provider_observed_at: mark.provider_observed_at, collector_received_at: mark.received_at,
+          minuteLabel: 'Nasdaq minute · ' + mark.provider_observed_at}
+          : {...identity, price: null, status: 'source_unavailable', minuteLabel: 'Minute unavailable'};
+      }
       if (!mark || (feed === 'crypto' && mark.source !== row.source)) return row;
       const time = Date.parse(mark.provider_observed_at);
       const hourlyTime = Date.parse(row.provider_observed_at);

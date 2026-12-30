@@ -375,3 +375,61 @@ def test_two_confirmed_minutes_replay_same_old_trade(tmp_path):
         assert row["as_of"] == row["provider_observed_at"] == trade.isoformat()
         observations.add((row["symbol"], row["source"], row["provider_observed_at"], row["price"]))
     assert observations == {("X", "coinbase", trade.isoformat(), 123)}
+
+
+@pytest.mark.parametrize("label,value,status,accepted", [
+    ("Nov 27, 2026 12:58 PM ET", "$12", "Open", True),
+    ("Nov 27, 2026 12:56 PM ET", "$12", "Open", False),
+    ("Nov 27, 2026 12:59 PM ET", "$12", "Open", False),
+    ("Nov 27, 2026 12:58 PM ET", "$12", "Closed", False),
+    ("Nov 27, 2026", "$12", "Open", False),
+    ("Nov 27, 2026 12:58 PM ET", "NaN", "Open", False),
+])
+def test_nasdaq_roster_only(tmp_path, monkeypatch, label, value, status, accepted):
+    from market_data import panel_minute as minute, panel_prices
+    from market_data.nasdaq_collector.symbols import SYMBOLS
+    baseline = tmp_path / "latest.json"
+    state = tmp_path / "cooldown.json"
+    day = "2026-11-27"
+    hours = ["2026-11-27T14:30:00Z", "2026-11-27T18:00:00Z"]
+    (tmp_path / "sessions.json").write_text(json.dumps(
+        dict(start=day, end=day, sessions={day: hours})))
+    old = (NOW - timedelta(days=2)).isoformat()
+    original = json.dumps(dict(as_of=old, stocks=[
+        dict(symbol=s, price=999, percent_change=10) for s, _ in SYMBOLS]))
+    monkeypatch.setattr(minute, "utcnow", lambda: NOW)
+    monkeypatch.setattr(panel_prices, "utcnow", lambda: NOW)
+    def fake(self, provider, url, params):
+        assert provider == "nasdaq"
+        if url == panel_prices.WATCHLIST and ("symbol", "AAPL|stocks") in params:
+            return {"data": [dict(symbol="AAPL", lastSalePrice=value,
+                                  lastTradeTimestamp=label, marketStatus=status)]}, NOW
+        return None, None
+    monkeypatch.setattr(minute.StatefulCapture, "get", fake)
+    with pytest.raises(FileNotFoundError):
+        minute.capture("nasdaq", baseline, state)
+    baseline.write_text(original)
+    with patch.object(minute, "utcnow", return_value=NOW + timedelta(minutes=2)):
+        with pytest.raises(ValueError, match="Outside regular"):
+            minute.capture("nasdaq", baseline, state)
+    result = minute.capture("nasdaq", baseline, state)
+    assert baseline.read_text() == original
+    assert len(result["prices"]) == result["expected_listings"] == 101
+    assert result["ndx_status"] == "not_collected" and "NDX" not in result["prices"]
+    assert result["baseline_at"] == old and result["enrichment_status"] == "stale"
+    assert "enrichment" not in result
+    client = Mock()
+    prior = doc()
+    prior.update(baseline_at=old, started_at=(NOW-timedelta(minutes=2)).isoformat())
+    client.get_object.return_value = {"Body": BytesIO(json.dumps(prior).encode()), "ETag": "ok"}
+    if accepted:
+        assert publish(client, "bucket", "nasdaq", result, NOW) == "published"
+        saved = json.loads(client.put_object.call_args.kwargs["Body"])
+        assert saved["coverage"] == {"fresh": 1, "missing": 100}
+        assert saved["prices"]["AAPL"]["provider_observed_at"] == NOW.isoformat()
+        assert saved["prices"]["AAPL"]["source"] == "nasdaq_watchlist"
+    else:
+        with pytest.raises(ValueError, match="No priced rows"):
+            publish(client, "bucket", "nasdaq", result, NOW)
+        client.put_object.assert_not_called()
+    client.delete_object.assert_not_called()

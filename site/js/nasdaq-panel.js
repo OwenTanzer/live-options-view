@@ -276,6 +276,12 @@
   }
 
   function renderHero(data, stale) {
+    if (data.stocks[0]?.minuteOnly) {
+      const priced = data.stocks.filter(row => isFiniteNumber(row.price)).length;
+      return '<div class="nq-hero">Nasdaq minute prices · ' + priced + '/' + data.stocks.length +
+        ' · NDX, breadth and changes unavailable · Stale hourly roster from ' +
+        escapeHtml(fmtTime(data.as_of)) + '</div>';
+    }
     var idx = data.index || {};
     var b = breadth(idx, data.stocks);
     var total = b.advancers + b.decliners;
@@ -314,7 +320,7 @@
       return '<tr><td colspan="6" class="nq-empty">No stocks match.</td></tr>';
     }
     return stocks.map(function (s) {
-      var newsCount = isFiniteNumber(s.news_count) ? s.news_count :
+      var newsCount = s.minuteOnly ? '—' : isFiniteNumber(s.news_count) ? s.news_count :
         (Array.isArray(s.news) ? s.news.length : 0);
       return '<tr data-symbol="' + escapeHtml(s.symbol) + '">' +
         '<td class="nq-num">' + (isFiniteNumber(s.rank) ? s.rank : '—') + '</td>' +
@@ -664,6 +670,7 @@
 
   function renderNews(stock) {
     var news = Array.isArray(stock.news) ? stock.news : [];
+    if (stock.minuteOnly) return '<p class="nq-empty">Hourly headlines unavailable.</p>';
     if (!news.length) return '<p class="nq-empty">No headlines in this snapshot for ' + escapeHtml(stock.symbol) + '.</p>';
     return '<ul class="nq-news-list">' + news.map(function (item) {
       var href = safeUrl(item.url);
@@ -721,14 +728,16 @@
     var viewTableBtn = doc.getElementById('nasdaq-view-table');
     var view = state.view === 'table' ? 'table' : 'heatmap';
     var filtered = sortStocks(searchStocks(data.stocks, state.query), state.sortKey, state.sortDir);
-    statusEl.textContent = stale
+    statusEl.textContent = data.stocks[0]?.minuteOnly
+      ? 'Minute quotes only. Hourly enrichment is stale.'
+      : stale
       ? 'STALE — snapshot as of ' + fmtTime(data.as_of) + ' is older than ' + Math.round(STALE_AFTER_MS / 60000) +
         ' min. Showing last known data; do not treat it as current.'
       : 'Snapshot as of ' + fmtTime(data.as_of) + '. ' + snapshotSources(data) + '.';
     statusEl.setAttribute('data-state', stale ? 'stale' : 'live');
     heroEl.innerHTML = renderHero(data, stale);
     moversEl.innerHTML = renderMovers(data.stocks);
-    if (changesEl) changesEl.innerHTML = renderIndexChanges(data);
+    if (changesEl) changesEl.innerHTML = data.stocks[0]?.minuteOnly ? '' : renderIndexChanges(data);
     if (heatmapEl) {
       heatmapEl.innerHTML = renderHeatmap(filtered);
       heatmapEl.hidden = view !== 'heatmap';
