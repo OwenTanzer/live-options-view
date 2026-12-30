@@ -243,3 +243,35 @@ test('a fresh receipt never certifies untimed, future or stale prices', async ()
     assert.equal((await query()).rows[0].freshness.status, 'unknown');
   }
 });
+
+test('stock and NDX reject impossible civil dates before timezone conversion', async () => {
+  const now = () => Date.parse('2026-12-01T15:00:00Z');
+  for (const at of ['2026-11-31T14:59:00Z', '2026-11-31T09:59:00.123456-05:00',
+    '2026-02-29T12:00:00Z', '2026-11-30T24:00:00Z', '2026-12-01T15:00:00+24:00']) {
+    const p = snapshot();
+    p.stocks[0].provider_observed_at = p.index.provider_observed_at = at;
+    const {consumer} = setup({now, files:{'nasdaq/latest.json':JSON.stringify(p)}});
+    const out = await consumer.call('nasdaq_snapshot');
+    for (const row of [out.rows[0], out.index]) {
+      assert.equal(row.provider_observed_at, at);
+      assert.equal(row.freshness.status, 'unknown', at);
+      assert.equal(row.freshness.observed_at, null);
+      assert.equal(row.freshness.age_seconds, null);
+      assert.equal(row.freshness_at_capture.status, 'fresh');
+    }
+  }
+});
+
+test('valid local leap day and fractional timestamps survive UTC day changes', async () => {
+  const p = snapshot();
+  p.stocks[0].provider_observed_at = '2024-02-29T23:59:00.123456-05:00';
+  p.index.provider_observed_at = '2024-03-01T10:29:00.123456789+05:30';
+  const now = () => Date.parse('2024-03-01T05:00:00Z');
+  const {consumer} = setup({now, files:{'nasdaq/latest.json':JSON.stringify(p)}});
+  const out = await consumer.call('nasdaq_snapshot');
+  for (const row of [out.rows[0], out.index]) {
+    assert.equal(row.freshness.status, 'fresh');
+    assert.equal(row.freshness.observed_at, row.provider_observed_at);
+    assert.equal(row.freshness.age_seconds, 59.877);
+  }
+});

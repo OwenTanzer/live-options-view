@@ -153,12 +153,20 @@ function squeeze(p, isSuccess = false) {
 }
 const NASDAQ_KEY = 'nasdaq/latest.json';
 const NASDAQ_STALE_SECONDS = 3600; // hourly collector cadence
+function validNasdaqInstant(value) {
+  if (typeof value !== 'string') return false;
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  // Date.parse can roll Nov 31 into Dec 1. Check the supplied civil day
+  // separately because a valid offset may change the UTC day.
+  return new Date(match[1]).toISOString().slice(0, 10) === match[1];
+}
+
 // A retained file describes the producer's clock. Only a timed provider
 // observation can establish price freshness at this query.
 function nasdaqReading(row, now) {
   const at = row.provider_observed_at;
-  const observed = row.status === 'available' && typeof at === 'string' &&
-    /T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(at) && Date.parse(at) <= now ? at : null;
+  const observed = row.status === 'available' && validNasdaqInstant(at) && Date.parse(at) <= now ? at : null;
   return {...row, freshness_at_capture: row.freshness ?? null,
     freshness: {...age(observed, now, NASDAQ_STALE_SECONDS),
       assessed_at: new Date(now).toISOString(),
