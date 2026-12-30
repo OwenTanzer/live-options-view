@@ -61,16 +61,18 @@ class BudgetTests(unittest.TestCase):
         c.items[legacy] = {"Size": 5, "LastModified": NOW-timedelta(days=32)}
         c.items[recent] = {"Size": 5, "LastModified": NOW-timedelta(days=1)}
         result = b.clean_and_reserve(c, "b", DAY, 6, NOW)
-        self.assertEqual(c.deleted, [old+"inprogress/latest.json"])
+        self.assertEqual(c.deleted, [])
+        self.assertIn(old+"inprogress/latest.json", c.items)
         self.assertIn(old+"summary.json", c.items)
         self.assertIn(old+"sweeps/sweep_0001.jsonl.gz", c.items)
         self.assertIn(legacy, c.items)
         self.assertIn(recent, c.items)
-        self.assertEqual(result["expired_objects"], 1)
-    def test_cleanup_failure_stops_publication(self):
+        self.assertEqual(result["expired_objects"], 0)
+        self.assertEqual(result["held_objects"], 1)
+    def test_old_bytes_still_exhaust_budget(self):
         c=Store(); c.fail_delete=True
-        c.items[b.PREFIX+"2026-11-09/inprogress/latest.json"]={"Size":5,"LastModified":NOW-timedelta(days=31)}
-        with self.assertRaisesRegex(ValueError, "cleanup failed"):
+        c.items[b.PREFIX+"2026-11-09/inprogress/latest.json"]={"Size":b.MAX_BYTES,"LastModified":NOW-timedelta(days=31)}
+        with self.assertRaisesRegex(ValueError, "storage budget exhausted"):
             b.clean_and_reserve(c,"b",DAY,6,NOW)
         self.assertFalse(any("/budget/" in k for k in c.items))
     def test_unknown_key_and_historical_build_fail_closed(self):

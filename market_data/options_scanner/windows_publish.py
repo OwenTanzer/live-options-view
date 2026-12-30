@@ -779,7 +779,7 @@ def r2_backend() -> R2Backend:
 # numbers sized for windows instead of intraday snapshots. A window
 # revision reserves 20 MiB (flat members up to 9 MiB + the immutable
 # revision copy + pointer/ledger); the 8 GiB global cap matches the
-# scanner's reviewed bound; 90-day retention deletes expired revisions,
+# scanner's reviewed bound; 90-day age only flags held revisions,
 # flat members, pointers and ledgers together. The byte cap binds before
 # retention for full-universe windows near the per-member ceilings
 # (~400 revisions at the cap), so exhaustion refuses new publications
@@ -880,19 +880,14 @@ def clean_and_reserve(backend: StorageBackend, kind: str, window_id: str, revisi
 
     The reservation token is conditional (put-if-absent), so a retry after a
     crash cannot double-charge the same attempt slot. A dry run reports
-    what would be deleted and reserved without changing anything.
+    what is held and would be reserved without changing anything.
     """
     prefix = window_prefix(kind, window_id)
     objects = _inventory(backend, budget)
     cutoff = now - timedelta(days=budget.retention_days)
     expired = [o for o in objects if o["last_modified"] < cutoff]
-    if expired and not dry_run:
-        for obj in expired:
-            backend.delete(obj["key"])
-        remaining = _inventory(backend, budget)
-        if any(o["key"] in {x["key"] for x in expired} for o in remaining):
-            raise ValueError("window retention deletion not verified")
-        objects = remaining
+    # Keep old revisions, links and reservations in the charged inventory.
+    # Age alone cannot establish an independently replayable archive.
     tokens = [o for o in objects if _is_token_key(o["key"])]
     charged = sum(o["size"] for o in objects) + len(tokens) * budget.reservation_bytes
     if charged + budget.reservation_bytes > budget.max_bytes:
@@ -904,7 +899,7 @@ def clean_and_reserve(backend: StorageBackend, kind: str, window_id: str, revisi
     if dry_run:
         return {"reservation": None, "attempt": None, "retention_days": budget.retention_days,
                 "charged_bytes_before": charged, "max_bytes": budget.max_bytes,
-                "expired_objects": len(expired), "would_delete": [o["key"] for o in expired]}
+                "expired_objects": 0, "held_objects": len(expired), "would_delete": []}
     for attempt in range(1, budget.max_attempts_per_revision + 1):
         key = f"{prefix}/budget/{revision}-{attempt}.json"
         body = (json.dumps({"schema_version": 1, "kind": kind, "window_id": window_id,
@@ -922,7 +917,7 @@ def clean_and_reserve(backend: StorageBackend, kind: str, window_id: str, revisi
                 raise
             return {"reservation": key, "attempt": attempt, "retention_days": budget.retention_days,
                     "charged_bytes_before": charged, "max_bytes": budget.max_bytes,
-                    "expired_objects": len(expired)}
+                    "expired_objects": 0, "held_objects": len(expired)}
     raise ValueError("window remote retry budget exhausted")
 
 
