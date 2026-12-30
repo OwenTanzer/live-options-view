@@ -51,7 +51,7 @@ and runs a real local fixture child with no provider billing.
 The preceding rehearsal remains offline. The dependent `scripts.news_meter_host`
 command is a **first trial only**. Do not wire it into a timer. The command
 has no provider mutation methods. It does pause the user timer, temporarily
-mask its service, meter reads and change a local ledger if explicitly invoked.
+block its service with a runtime condition, meter reads and change a local ledger if explicitly invoked.
 
 ### Before commissioning
 
@@ -61,13 +61,28 @@ Use the incumbent Linux user and Python environment with boto3, its existing
 credentials into the plan. Confirm the host is the only writer, the same user
 owns all launch paths and manual launches are excluded for this window.
 Verify the exact service command, user timer, idle gap of at least ten minutes,
-runtime mask precedence and cgroup v2 visibility. If the local unit shadows
-runtime masks, stop. Do not edit the unit to make the trial work.
+and cgroup v2 visibility. The local service outranks a runtime mask.
+Instead, a trial-only runtime drop-in sets `ConditionPathExists=!/`.
+The guard checks the loaded fragment, sole drop-in and exact negated
+condition through systemd and D-Bus. Its two user manager reloads affect
+the entire user manager. Exclude pending unrelated unit edits beforehand.
+
+Both mediaflow-build-proof.timer and its service must be inactive with
+no pending job before admission and at each check. They charge the same
+ledger. Wait for separate retirement or separately authorized suspension
+of this temporary lane. Never rely on exhaustion of its copy slots.
+The adapter does not stop or disable that writer. The operator must exclude
+manual starts and reactivation throughout the window. These checks alone
+cannot serialize an out-of-band writer.
 
 An operator and independent reviewer must pin one private JSON plan. Use
 the following exact fields and retain the approved SHA-256 of the file bytes.
 
-* `unit` is the common user unit stem without .timer or .service. `ledger`
+* `worker` maps mediaflow-news.service, mediaflow-news.timer, python,
+  pilot.json, launch.py, __main__.py, budget.py, publish.py and archive.py
+  to independently checked SHA-256 hashes of the installed files. Include
+  integer ledger_inode and spool_inode. Recheck against the approved release.
+* `unit` is exactly `mediaflow-news`. `ledger`
   and `spool` are resolved absolute paths to the mode 0600 SQLite ledger and
   empty spool. `device` is their integer st_dev. Confirm both against the
   recovery mount. `account` is the existing R2 account ID. `buckets` is
@@ -98,7 +113,7 @@ python -B -m scripts.news_meter_host --apply-once "$PLAN" --plan-sha256 "$APPROV
 ```
 
 The directory must be new. The command holds a nonblocking ledger flock,
-stops only a waiting timer and verifies the runtime mask, idle service,
+stops only a waiting timer and verifies the effective condition, idle service,
 workers, spool and leases. It makes an integrity-checked SQLite backup.
 Each scan reads current keys, multipart uploads and parts for both buckets
 and conditionally reads fence, head, public index and private commit. The
@@ -131,10 +146,15 @@ rules only with retained or reconstructable evidence.
 ### Stop and rollback
 
 Leave the producer checkout untouched and withdraw the trial command.
-On normal exceptions the guard attempts to remove the runtime mask and
-restore the prior timer. After interruption inspect both units immediately.
-Only undo a confirmed trial-owned runtime mask and return the original
-waiting timer after verifying worker state. Never start the service directly.
+The guard exclusively creates the runtime override under
+`$XDG_RUNTIME_DIR/systemd/user/mediaflow-news.service.d/90-meter-hold.conf`.
+On ordinary failure it checks inode and bytes before removing the file and
+its dedicated directory, reloads the user manager and verifies original
+identity before restoring the waiting timer. On interruption, partial
+creation or replacement, inspect both units and the override immediately.
+Never remove an unknown file. Recover only proven trial-owned changes,
+reload and verify original identity, no extra conditions and idle workers
+before returning the timer to waiting. Never start the service directly.
 A successful release requires an active, waiting timer targeting only the
 expected service with no pending job. If timer recovery is required, recover
 the timer separately. Never repeat the adjustment to restart scheduling.
