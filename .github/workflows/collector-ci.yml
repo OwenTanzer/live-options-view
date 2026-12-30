@@ -152,6 +152,10 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_oa203_active*.py' -v
       - name: Run cross-market overview suite (#132)
         run: python -m unittest discover -s tests -p test_market_overview.py -v
+      - name: Overview history writer (#492, staged)
+        run: |
+          python -m pip install pytest
+          python -m pytest -q tests/test_overview_history.py
       - name: Run price observation provenance suite (#132)
         run: python -m unittest discover -s tests -p test_price_observations.py -v
       - name: Run extended price lane suite (#178)
