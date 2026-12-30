@@ -61,7 +61,8 @@ def push_health(s3, feed: DXLinkFeed, counters: Counters, tracker: SnapshotTrack
         "spot": {"price": spy_price, "observed_at": spy_ts, "status": spy_spot_status},
         "subscription_coverage": _spy_subscription_coverage(
             spy_context.get("subscription_coverage"), _fresh_spy_spot(spy_state, now)[0]),
-        "subscription_delivery": feed.get_subscription_delivery(),
+        "subscription_delivery": (feed.get_subscription_delivery(spy_context["startup_symbols"])
+                                  if "startup_symbols" in spy_context else feed.get_subscription_delivery()),
         "last_snapshot_upload_time": spy_counters.get()["last_snapshot_time"] if spy_counters else None,
         "cadence": spy_tracker.get() if spy_tracker else None,
     }

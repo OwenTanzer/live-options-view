@@ -239,3 +239,9 @@ rate errors leave acceptance uncertain until reconnect. After 61 seconds
 without another such error, only unsent changes resume. There is no batch
 identifier to safely replay ambiguous writes. Check actual expiry coverage
 and blank quote sides even when the feed is connected and the queue empty.
+
+Startup windows report their own pending and sent pairs. Unrelated weekly
+backlogs do not block a delivered SPY window. On reconnect each window waits
+for its own writes again. Optional BTC quote additions and removals share
+the channel 1 change budget and backoff. A deferred reset uses the latest
+requested set, including replacements made during the wait.

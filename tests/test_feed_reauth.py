@@ -284,6 +284,79 @@ class SubscriptionPacing(unittest.TestCase):
         self.assertTrue(feed.get_health()["channel_one_delivery"]["capacity_limited"])
         self.assertIn((".M199", "Quote"), self.pairs())
 
+
+    def test_spy_ready_while_weeklies_cannot_drain(self):
+        from market_data.live_market import runner
+        feed = self.feed
+        self.assertEqual(feed.add_option_subscriptions([f".W{i}" for i in range(3000)]), 12000)
+        spy = tuple(f".SPY{i}" for i in range(134))
+        self.assertEqual(feed.add_option_subscriptions(spy), 536)
+        feed.add_option_subscriptions([f".W{i}" for i in range(3000, 5000)])
+        context = {"startup_symbols": spy}
+        runner._update_window_delivery(feed, context)
+        self.assertEqual(context["status"], "subscription_pending")
+        for _ in range(140):
+            if not feed._retry_timer:
+                break
+            self.advance()
+        self.assertEqual(feed.get_subscription_delivery()["pending_event_pairs"], 1848)
+        self.assertEqual(feed.get_subscription_delivery(spy)["sent_event_pairs"], 536)
+        runner._update_window_delivery(feed, context)
+        self.assertEqual(context["status"], "collecting")
+        feed._on_open(None)
+        runner._update_window_delivery(feed, context)
+        self.assertEqual(context["status"], "subscription_pending")
+
+    def test_later_weekly_burst_does_not_suspend_delivered_window(self):
+        from market_data.live_market import runner
+        feed = self.feed
+        spy = tuple(f".SPY{i}" for i in range(134))
+        feed.add_option_subscriptions(spy)
+        feed.add_option_subscriptions([f".W{i}" for i in range(4000)])
+        context = {"startup_symbols": spy}
+        for _ in range(120):
+            runner._update_window_delivery(feed, context)
+            self.assertEqual(context["status"], "collecting")
+            if not feed._retry_timer:
+                break
+            self.advance()
+        self.assertGreaterEqual(self.now, 187)
+        self.assertEqual(feed.get_subscription_delivery()["pending_event_pairs"], 0)
+
+    def test_btc_replacement_during_deferred_reset(self):
+        feed = self.feed
+        feed.replace_btc_subscriptions(["A"])
+        feed._on_message(None, json.dumps({"type": "ERROR", "channel": 1,
+            "error": "BAD_ACTION", "message": "Your subscription rate is too high"}))
+        feed._on_open(None)
+        self.sent.clear()
+        self.configure()
+        feed.replace_btc_subscriptions(["B"])
+        self.assertFalse(self.sent)
+        self.advance()
+        self.assertEqual(self.now, 61)
+        self.assertTrue(self.sent[0][1]["reset"])
+        self.assertEqual(sum(msg["reset"] for _, msg in self.sent), 1)
+        self.assertNotIn(("A", "Quote"), self.pairs())
+        self.assertEqual(self.pairs().count(("B", "Quote")), 1)
+
+    def test_btc_coalesces_remove_add_and_charges_both(self):
+        feed = self.feed
+        feed.replace_btc_subscriptions(["A"])
+        feed._on_message(None, json.dumps({"type": "ERROR", "channel": 1,
+            "error": "BAD_ACTION", "message": "Your subscription rate is too high"}))
+        self.sent.clear()
+        feed.replace_btc_subscriptions(["B"])
+        feed.replace_btc_subscriptions(["C"])
+        self.assertFalse(self.sent)
+        self.advance()
+        self.assertEqual(self.pairs(), [("C", "Quote")])
+        self.assertEqual(self.sent[0][1]["remove"], [{"symbol": "A", "type": "Quote"}])
+        self.assertEqual(feed._changes[-1][1], 2)
+        feed.replace_btc_subscriptions([])
+        self.assertEqual(self.sent[-1][1]["remove"][0]["symbol"], "C")
+        self.assertNotIn(("Quote", "C"), feed._sent_pairs)
+
     def test_reconnect_and_stop_fence_old_callbacks(self):
         feed = self.feed
         feed.add_option_subscriptions([f".A{i}" for i in range(2000)])
