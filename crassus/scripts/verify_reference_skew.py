@@ -1,10 +1,10 @@
 """Exercise the reference strategies without a runner or order execution."""
-from crassus.strategies import max_pain, oi_skew, put_call_ratio
-from verify_put_call_ratio import make_ctx as pcr_context
 from datetime import datetime, timezone
 
 from verify_oi_skew import FLAT_ROWS, SKEWED_BULLISH_ROWS, fresh_quote, make_ctx
+from verify_put_call_ratio import make_ctx as pcr_context
 from crassus.replay import reset_strategy_state
+from crassus.strategies import max_pain, oi_skew, put_call_ratio
 from crassus.strategy import get
 
 
