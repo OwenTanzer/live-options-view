@@ -4,7 +4,7 @@ from contextlib import contextmanager
 import os
 import re
 import ssl
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from . import three_close as pilot
 from .private_cycle import check, day_plan, strict_load, verify
@@ -33,11 +33,18 @@ def binding(pin):
         raw = stream.read(4097)
     check(len(raw) <= 4096 and sha(raw) == digest(pin))
     b = strict_load(raw)
-    check(set(b) == {"item", "key_hash", "reviewer", "account", "access_hash", "root"})
+    check(set(b) == {"item", "key_hash", "reviewer", "account", "access_hash", "root", "billing_bounds"})
     check(b["root"] == pilot.ROOT and re.fullmatch("[a-z0-9]{26}", b["item"]))
     check(re.fullmatch("[a-f0-9]{32}", b["account"]) and sha(b["account"].encode()) == ACCOUNT_HASH)
     for name in ("key_hash", "reviewer", "access_hash"):
         digest(b[name])
+    # Independently pinned, contiguous monthly invoice boundaries (end exclusive).
+    bounds = b["billing_bounds"]
+    check(type(bounds) is list and len(bounds) in (2, 3))
+    dates = [date.fromisoformat(s) for s in bounds]
+    check(all(28 <= (end - start).days <= 31 for start, end in zip(dates, dates[1:])))
+    first, last = date.fromisoformat(pilot.DAYS[0]), date.fromisoformat(pilot.DAYS[-1])
+    check(dates[0] <= first < dates[1] and dates[-2] <= last < dates[-1])
     return b
 
 
@@ -60,7 +67,11 @@ def authorize(b, slot, statement, signature):
     length = proof.pop("length")
     check(type(length) is int and 0 < length <= 1 << 20)
     cost = proof.pop("total_cents")
-    check(type(cost) is int and 0 <= cost <= 100)
+    # Each affected period can independently cross one Standard Class B unit.
+    fees = proof.pop("tax_and_fees_cents")
+    check(type(fees) is int and fees >= 0)
+    units = len(b["billing_bounds"]) - 1
+    check(type(cost) is int and cost == 36 * units + fees and cost <= 100)
     closed = proof.pop("completed_at")
     check(type(closed) is int and closed <= issued)
     close = datetime.fromisoformat(slot[:10] + "T21:00:00+00:00")
@@ -72,7 +83,7 @@ def authorize(b, slot, statement, signature):
                     deployment=DEPLOYMENT, revision=REVISION, event="collector_complete",
                     run_id=day + "-" + owner, status="complete", partial_reasons=[],
                     manifest_key=name, writer_stopped=True, rights_confirmed=True,
-                    billing_confirmed=True, owner_approved=True, per_slot=MAX, total=3096)
+                    billing_confirmed=True, ledger_confirmed=True, owner_approved=True, per_slot=MAX, total=3096)
     check(encode(proof) == encode(expected))
     return issued, owner, pin, length, name, close
 
@@ -151,7 +162,11 @@ def acquire(slot, binding_pin, statement, signature, access, secret):
         start = datetime.fromisoformat(identity["acquired_at"])
         expiry = datetime.fromisoformat(identity["expires_at"])
         check(start < expiry and close <= expiry < now() and expiry.timestamp() <= issued)
-        check(start.date().isoformat() == slot[:10] and (expiry - start).total_seconds() <= 300)
+        check(start.date().isoformat() == slot[:10])
+        # Producer 330721b samples now() twice. Bound only that gap (4x observed
+        # 25 us), never the actual expiry, close or signed authorization time.
+        gap = expiry - start - timedelta(seconds=300)
+        check(timedelta(0) <= gap <= timedelta(microseconds=100))
         body, tag = fetch(name, length + 1)
         verify(body, length, pin)
         doc = strict_load(body)

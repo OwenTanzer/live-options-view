@@ -1,5 +1,5 @@
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,7 +21,8 @@ class Source(unittest.TestCase):
         self.clock = datetime(2026, 12, 30, 23, 5, tzinfo=timezone.utc)
         self.enterContext(patch.object(a, "now", return_value=self.clock))
         self.enterContext(patch.object(p, "datetime")).now.return_value = self.clock
-        self.b = dict(item="a"*26, key_hash="b"*64, root=p.ROOT, account="a"*32,
+        self.b = dict(item="a"*26, key_hash="b"*64, root=p.ROOT,
+                      billing_bounds=["2026-12-18", "2027-01-18"], account="a"*32,
                       access_hash=sha(b"fixture"), reviewer=self.signer.public_key().public_bytes_raw().hex())
         self.enterContext(patch.object(a, "ACCOUNT_HASH", sha(b"a"*32)))
         (root / (p.ROOT + ".binding")).write_bytes(encode(self.b))
@@ -34,6 +35,7 @@ class Source(unittest.TestCase):
         self.proof = dict(binding=sha(encode(self.b)), issued=int(self.clock.timestamp()),
                           completed_at=int(self.clock.timestamp())-7400, owner=self.lease["owner_id"],
                           manifest=sha(self.parts[0]), length=len(self.parts[0]), total_cents=36,
+                          ledger_confirmed=True, tax_and_fees_cents=0,
                           slot=SLOT, bucket=a.BUCKET, storage="STANDARD", deployment=a.DEPLOYMENT,
                           revision=a.REVISION, event="collector_complete", run_id=m["run_id"],
                           status="complete", partial_reasons=[], writer_stopped=True,
@@ -131,6 +133,75 @@ class Source(unittest.TestCase):
         self.pre.return_value = b""
         with self.assertRaises(ValueError):
             self.run_slot()
+        self.get.assert_not_called()
+
+    def producer_lease(self, gap, start="20:59:00"):
+        first = datetime.fromisoformat("2026-12-30T" + start + "+00:00")
+        second = first + timedelta(microseconds=gap)
+        self.lease.update(acquired_at=first.isoformat(),
+                          expires_at=(second + timedelta(seconds=300)).isoformat())
+
+    def test_one_microsecond(self):
+        self.producer_lease(1)
+        self.run_slot()
+        self.publish.assert_called_once()
+
+    def test_twenty_five_microseconds(self):
+        self.producer_lease(25)
+        self.run_slot()
+        self.publish.assert_called_once()
+
+    def test_excess_duration(self):
+        self.producer_lease(101)
+        with self.assertRaises(ValueError):
+            self.run_slot()
+        self.get.assert_called_once()
+
+    def test_negative_duration(self):
+        self.producer_lease(-301000000, "21:04:00")
+        with self.assertRaises(ValueError):
+            self.run_slot()
+        self.get.assert_called_once()
+
+    def test_negative_sample_gap(self):
+        self.producer_lease(-1)
+        with self.assertRaises(ValueError):
+            self.run_slot()
+        self.get.assert_called_once()
+
+    def test_active_by_one_microsecond(self):
+        self.producer_lease(1, "23:00:00")
+        with self.assertRaises(ValueError):
+            self.run_slot()
+        self.get.assert_called_once()
+
+    def split_period(self):
+        self.b["billing_bounds"] = ["2026-12-01", "2027-01-01", "2027-02-01"]
+        (p.base._root() / (p.ROOT + ".binding")).write_bytes(encode(self.b))
+        self.proof["binding"] = sha(encode(self.b))
+
+    def test_split_at_cap(self):
+        self.split_period()
+        self.run_slot(total_cents=100, tax_and_fees_cents=28)
+        self.publish.assert_called_once()
+
+    def test_split_denied_before_reservation(self):
+        self.split_period()
+        for fields in [dict(total_cents=36), dict(total_cents=101, tax_and_fees_cents=29),
+                       dict(total_cents=100, tax_and_fees_cents=29),
+                       dict(total_cents=72, ledger_confirmed=False),
+                       dict(total_cents=72, tax_and_fees_cents=None),
+                       dict(total_cents=71, tax_and_fees_cents=-1)]:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.run_slot(**fields)
+        self.get.assert_not_called()
+        self.assertFalse(p.path(SLOT, "source").exists())
+
+    def test_incomplete_billing_coverage(self):
+        self.b["billing_bounds"] = ["2026-12-01", "2027-01-01"]
+        (p.base._root() / (p.ROOT + ".binding")).write_bytes(encode(self.b))
+        with self.assertRaises(ValueError):
+            self.run_slot(binding=sha(encode(self.b)))
         self.get.assert_not_called()
 
     def test_active(self):
