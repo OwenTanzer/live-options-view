@@ -1,5 +1,6 @@
 """Supervised pilot library. No scheduler, provider access, provisioning or retirement."""
 import base64
+from contextvars import ContextVar
 import hmac
 import os
 import re
@@ -20,11 +21,12 @@ TITLE = "OptionsView Tradier 20261230 three-close pilot"
 # Pin a dedicated Personal item ID and SHA256 of its random 32-byte key at commissioning.
 # Never fall back to a canary key or ask the source for a key.
 KEY_PIN = None
+bound_key = ContextVar('pilot_binding', default=None)
 
 
 def key():
-    check(KEY_PIN is not None)
-    item, digest = KEY_PIN
+    check(KEY_PIN is not None or bound_key.get() is not None)
+    item, digest = bound_key.get() or KEY_PIN
     check(re.fullmatch("[a-z0-9]{26}", item))
     options = base._personal()
     row = base._op("item", "get", item, *options)
@@ -102,7 +104,7 @@ def command():
 
 def exchange(action, receipt, payload=b""):
     slot, pin, n = (receipt[k] for k in ("slot", "ciphertext", "size"))
-    check(action in ("put", "verify", "restore") and slot in LIMITS)
+    check(action in ("put", "verify", "restore", "preflight") and slot in LIMITS)
     check(type(n) is int and 28 < n <= LIMITS[slot] and re.fullmatch("[a-f0-9]{64}", pin))
     if action == "put":
         verify(payload, n, pin)
@@ -150,7 +152,7 @@ def restore(slot, receipt_pin):
     return readback(slot, strict_load(body), key(), "restore")
 
 
-def publish(slot, manifest_pin, read):
+def publish(slot, manifest_pin, read, *, before_send=None):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     check(slot in LIMITS and re.fullmatch("[a-f0-9]{64}", manifest_pin))
     if path(slot, "verified").exists():
@@ -159,7 +161,7 @@ def publish(slot, manifest_pin, read):
         check(old["manifest"] == manifest_pin and old["slot"] == slot)
         check(path(slot, "put").read_bytes() == body)
         return dict(status="prior receipt only", receipt=sha(body))
-    check(KEY_PIN is not None)
+    check(KEY_PIN is not None or bound_key.get() is not None)
     now = datetime.now(timezone.utc)
     check(now.date().isoformat() == slot[:10] and now.hour == 23)
     reserve(slot, "admit", manifest_pin.encode())
@@ -171,6 +173,8 @@ def publish(slot, manifest_pin, read):
     receipt = dict(report, ciphertext=sha(encrypted), size=len(encrypted))
     end = datetime.now(timezone.utc)
     check(end.date().isoformat() == slot[:10] and end.hour == 23)
+    if before_send is not None:
+        before_send()
     reserve(slot, "put", encode(receipt))
     check(exchange("put", receipt, encrypted) == receipt["ciphertext"].encode())
     readback(slot, receipt, secret, "verify")

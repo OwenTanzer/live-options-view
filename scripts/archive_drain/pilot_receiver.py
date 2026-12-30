@@ -86,10 +86,15 @@ def persist(directory, name, data, final=None):
 
 def request(directory, action, slot, pin, size, stream):
     require(slot in LIMITS and 28 < size <= LIMITS[slot])
-    require(action in ("put", "verify", "restore"))
+    require(action in ("put", "verify", "restore", "preflight"))
     require(len(pin) == 64 and bytes.fromhex(pin).hex() == pin)
     fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
     budget(directory)
+    if action == "preflight":
+        require(not stream.read(1))
+        budget(directory, LIMITS[slot])
+        require(not any(name.startswith(slot + ".") for name in os.listdir(directory)))
+        return b"ready"
     name = slot + ".bin"
     if action == "put":
         data = stream.read(size + 1)
