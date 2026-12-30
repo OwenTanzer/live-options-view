@@ -95,6 +95,13 @@ PRICE_LANE_ENABLED = os.environ.get("PRICE_LANE_ENABLED", "1") != "0"
 # a field/event rejection cannot disturb the accepted quote/trade feed. Set 0 to
 # disable the probe without reverting the release.
 PRICE_LANE_TIMESALE = os.environ.get("PRICE_LANE_TIMESALE", "1") != "0"
+# SPY's strip price is a bid/ask midpoint, and Quote events on this feed carry no
+# provider time, so its observation time is always unknown (#459). Set 1 to use the
+# last trade, which does carry one, like every other symbol. The midpoint stays the
+# fallback and stays untimed.
+SPY_TIMED_PRICE = os.environ.get("SPY_TIMED_PRICE", "0") == "1"
+# Ex-dividend fields on the HYG, LQD, IEF and TLT rows (#492). See dividends.py.
+DIVIDEND_CONTEXT = os.environ.get("DIVIDEND_CONTEXT", "0") == "1"
 PRICE_LANE_HEALTH_KEY = "intraday/price_lane_health.json"
 PRICE_LANE_HEALTH_SECS = 30
 PRICE_LANE_MIN_BACKOFF_SECS = 60
@@ -268,6 +275,8 @@ __all__ = [
     "COLLECT_DRAM",
     "OPT_IN_UNDERLYINGS",
     "COLLECT_SPY",
+    "SPY_TIMED_PRICE",
+    "DIVIDEND_CONTEXT",
     "STRIKE_WINDOW",
     "SPY_MAX_STRIKES",
     "SNAPSHOT_SECS",

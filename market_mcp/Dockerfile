@@ -4,6 +4,7 @@ ENV NODE_ENV=production
 COPY --chown=node:node \
   market_mcp/auth.js \
   market_mcp/production.js \
+  market_mcp/monitor_bundle.js \
   market_mcp/source.js \
   market_mcp/consumer.js \
   market_mcp/overview.js \
@@ -12,7 +13,9 @@ COPY --chown=node:node \
   market_mcp/order_flow.js \
   market_mcp/volume_pace.js \
   market_mcp/term_structure.js \
+  market_mcp/hedge_cost.js \
   market_mcp/treasury_curve.js \
+  market_mcp/theme_watchlist.js \
   market_mcp/server.js \
   market_mcp/http.js \
   ./market_mcp/

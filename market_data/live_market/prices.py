@@ -22,8 +22,8 @@ import yfinance as yf
 import market_data.live_market as _entry
 from market_data.overview import INSTRUMENTS, UNIVERSE_VERSION
 from .config import (
-    COLLECT_SPY, ET, EXTENDED_QUOTE_MAX_AGE_SECS, EXTENDED_QUOTE_MAX_SPREAD_PCT,
-    PRICES_SECS, PRICE_TICKERS, R2_BUCKET, STALE_FEED_SECS,
+    COLLECT_SPY, DIVIDEND_CONTEXT, ET, EXTENDED_QUOTE_MAX_AGE_SECS, EXTENDED_QUOTE_MAX_SPREAD_PCT,
+    PRICES_SECS, PRICE_TICKERS, R2_BUCKET, SPY_TIMED_PRICE, STALE_FEED_SECS,
     YF_SYMBOL_MAP, log, past_stop,
 )
 from .feed import DXLinkFeed
@@ -376,8 +376,18 @@ def _select_price_input(raw, *, market_session=None, session_start=None, now=Non
     return _midpoint_input(raw)
 
 
-def _spy_selection(raw):
-    """SPY keeps its accepted midpoint-first selector, with event provenance."""
+def _spy_selection(raw, *, market_session=None, session_start=None, now=None):
+    """SPY keeps its accepted midpoint-first selector, with event provenance.
+
+    With SPY_TIMED_PRICE it follows the rule of every other symbol instead, but only
+    when that gives a price with a provider time inside the active session. Otherwise
+    the midpoint stands, with its unknown time: a receipt time is never used instead.
+    """
+    if SPY_TIMED_PRICE:
+        timed = _select_price_input(raw, market_session=market_session, session_start=session_start, now=now)
+        observed, start = _parse_instant((timed or {}).get("observed")), _parse_instant(session_start)
+        if observed is not None and (start is None or observed >= start):
+            return timed
     price, receipt, basis = _observed_spy_price_with_basis(raw)
     observed = None
     if basis == "bid_ask_midpoint":
@@ -556,7 +566,9 @@ def push_prices(s3, feed: DXLinkFeed, counters: Counters,
         )
     # SPY retains its receipt-based price selector, with event provenance added.
     raw_spy = state.get("SPY", {}) if COLLECT_SPY else {}
-    prices["SPY"] = _dx_row("SPY", "SPY", raw_spy, _spy_selection(raw_spy),
+    spy_input = _spy_selection(raw_spy, market_session=sessions.get("SPY"),
+                               session_start=session_starts.get("SPY"), now=ts_utc)
+    prices["SPY"] = _dx_row("SPY", "SPY", raw_spy, spy_input,
                             market_session=sessions.get("SPY"), now=ts_utc)
     midpoint_clocks = {}
     for label, row in prices.items():
@@ -582,6 +594,12 @@ def push_prices(s3, feed: DXLinkFeed, counters: Counters,
     if quote_registry is not None:
         quote_registry.update_ticker_fallbacks(prices, ts_utc.isoformat(),
                                                midpoint_clocks=midpoint_clocks)
+    if DIVIDEND_CONTEXT:
+        try:
+            from .dividends import attach
+            attach(prices, ts_utc)
+        except Exception as error:  # optional context; prices are published either way
+            log.warning(f"Dividend context skipped: {type(error).__name__}")
     payload = {
         "schema_version": 2, "universe_version": UNIVERSE_VERSION, "timestamp": ts_utc.isoformat(),
         "snapshot_time": ts_utc.astimezone(ET).strftime("%H:%M ET"),

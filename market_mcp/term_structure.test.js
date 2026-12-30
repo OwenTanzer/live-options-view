@@ -40,8 +40,16 @@ test('the normal distribution and volatility solver are accurate and refuse impo
   assert.equal(ts.impliedVol(0, 600, 590, 0.02, 'put'), null); assert.equal(ts.impliedVol(600, 600, 590, 0.02, 'call'), null);
 });
 
-test('expiry is 16:00 New York in winter and summer', () => {
-  assert.equal(new Date(ts.closeOf('2026-12-31')).toISOString(), '2026-12-31T21:00:00.000Z'); assert.equal(new Date(ts.closeOf('2026-07-15')).toISOString(), '2026-07-15T20:00:00.000Z');
+test('expiry is the close of that day: 16:00 New York, 13:00 on an early close, unknown off the calendar', () => {
+  for (const [day, at] of [['2026-12-31', '2026-12-31T21:00:00.000Z'], ['2027-07-15', '2027-07-15T20:00:00.000Z'], ['2026-12-24', '2026-12-24T18:00:00.000Z'], ['2027-11-26', '2027-11-26T18:00:00.000Z']]) assert.equal(new Date(ts.closeOf(day)).toISOString(), at);
+  for (const day of ['2026-12-25', '2027-01-02', '2028-01-21']) assert.ok(Number.isNaN(ts.closeOf(day)), day);
+});
+
+test('IV on an early-close expiration uses the 13:00 close', () => {
+  const capture = Date.parse('2026-12-24T17:00:00Z'), years = 3600000 / ts.YEAR_MS, at = new Date(capture - 1000).toISOString(), rows = []; // noon, one hour left
+  for (let k = 490; k <= 510; k++) for (const type of ['call', 'put']) { const mid = ts.price(500, k, 0.2, years, type); if (mid > 0.002) rows.push({ Expiration: '2026-12-24', Strike: k, Type: type, OptionSymbol: `QQQ261224${type === 'call' ? 'C' : 'P'}00${k}000`, Bid: mid - 0.001, Ask: mid + 0.001, UnderlyingPrice: 500, BidReceivedAt: at, AskReceivedAt: at }); }
+  assert.ok(Math.abs(ts.measure(rows, '2026-12-24', 'k', capture).atm_iv.iv - 0.2) < 1e-3); assert.deepEqual(ts.measure(rows, '2026-12-24', 'k', capture + 3600000).reasons, ['expired_at_capture']);
+  const unknown = rows.map(r => ({ ...r, Expiration: '2028-01-21' })); assert.deepEqual(ts.measure(unknown, '2028-01-21', 'k', capture).reasons, ['expiration_cutoff_unverified']);
 });
 
 test('forward, at-the-money IV and 25-delta skew are recovered from quotes, ignoring the feed IV column', async () => {
@@ -152,4 +160,39 @@ test('only QQQ chain files and the manifest are readable, and the tool is read-o
   permitted('manifest.json'); permitted(name('2026-12-30'));
   for (const key of ['manifests/weekly/SPY.json', 'raw/weekly-spy/20261230/spy_chain_20261229_114501633561.csv', 'raw/weekly/20261230/../x.csv', 'raw/qqq_chain_20261229.csv']) assert.throws(() => permitted(key));
   const tool = tools.find(t => t.name === 'qqq_term_structure'); assert.equal(tool.annotations.readOnlyHint, true); assert.equal(tool.inputSchema.additionalProperties, false);
+});
+
+const FAR = require('../tests/fixtures/far_tenors_v1.json');
+test('the staged one- and three-month captures clear missing_tenors with no change here', async () => {
+  const day = '2026-12-29', near = ['2026-12-30', '2026-12-31', '2027-01-04', '2027-01-05', '2027-01-06', '2027-01-08', '2027-01-11'], early = name => name.replace('114502', '093002');
+  const files = {}, weekly = { ...FAR.weekly_expirations }; for (const e of near) { const key = early(name(e)); weekly[e] = [key]; files[key] = chain(e, { capture: Date.parse('2026-12-29T14:30:02Z') }); }
+  for (const [key, lines] of Object.entries(FAR.files)) files[key] = lines.join('\n') + '\n';
+  files['manifest.json'] = JSON.stringify({ weekly_expirations: weekly });
+  const { consumer, calls } = setup(files, Date.parse('2026-12-29T14:40:00Z')), out = await consumer.call('qqq_term_structure');
+  assert.deepEqual(out.errors, []); assert.deepEqual(out.coverage.missing_tenors, []); assert.equal(out.coverage.furthest_days, 92); assert.ok(calls.length <= LIMITS.requests);
+  assert.deepEqual(out.rows.map(r => r.expiration), [...near.slice(0, 6), '2027-01-29', '2027-03-31'], 'both tenors stay when more expirations are published than fit');
+  for (const r of out.rows.slice(-2)) { assert.equal(r.status, 'ok', r.reasons.join()); near2(r.atm_iv.iv, 0.2); near2(r.put_25_delta.iv, 0.2); assert.equal(r.trade_date, day); assert.equal(r.freshness, 'fresh'); }
+  assert.equal(out.status, 'available');
+});
+const near2 = (a, b) => assert.ok(Math.abs(a - b) < 0.003, `${a} vs ${b}`);
+
+test('an hourly expiration is judged against its own cadence', async () => {
+  const run = async (minutes, e) => { const files = store(['2026-12-31', e]); files[name('2026-12-31')] = chain('2026-12-31'); return (await setup(files, CAPTURE + minutes * 60000).consumer.call('qqq_term_structure', { expiration: e })); };
+  let out = await run(70, '2027-01-29'); assert.equal(out.freshness.status, 'fresh'); assert.equal(out.freshness.stale_after_seconds, 5400);
+  assert.equal((await run(95, '2027-01-29')).freshness.status, 'stale'); out = await run(70, '2027-01-06'); assert.equal(out.freshness.status, 'stale'); assert.equal(out.freshness.stale_after_seconds, 2400);
+});
+
+test('a replaced monthly expiration is history, but a near one that stops is a delay', () => {
+  const list = (e, ...days) => days.map(d => ({ day: d, key: e, captured: 0 })), of = (map, today) => { const { live, dormant } = ts.collected(Object.fromEntries(Object.entries(map).map(([e, d]) => [e, list(e, ...d)])), today); return [live, dormant]; };
+  const day = '2026-12-29', prior = '2026-12-28';
+  assert.deepEqual(of({ '2026-12-30': [day], '2027-01-22': [prior], '2027-01-29': [day] }, day), [['2026-12-30', '2027-01-29'], ['2027-01-22']], 'replaced by its neighbour');
+  assert.deepEqual(of({ '2026-12-30': [day], '2027-01-29': [prior], '2027-03-31': [day] }, day), [['2026-12-30', '2027-01-29', '2027-03-31'], []], 'the other tenor is not a replacement');
+  assert.deepEqual(of({ '2026-12-30': [day], '2027-01-29': ['2026-12-23'] }, day), [['2026-12-30'], ['2027-01-29']], 'gone for more than a session');
+  assert.deepEqual(of({ '2026-12-30': [day], '2026-12-31': ['2026-12-22'] }, day), [['2026-12-30', '2026-12-31'], []], 'always collected this close to expiry');
+});
+
+test('the tenor ranges match the staged collector', t => {
+  let text; try { text = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'market_data', 'far_tenors.py'), 'utf8'); } catch { return t.skip('the collector source is not mounted here'); }
+  const rows = [.../^TENORS = \((.*)\)$/m.exec(text)[1].matchAll(/\("(\w+)", \d+, (\d+), (\d+)\)/g)].map(m => [m[1], Number(m[2]), Number(m[3])]);
+  assert.deepEqual(rows, ts.TENORS.slice(1).map(r => [...r]));
 });

@@ -1,0 +1,11 @@
+{
+  "schema": "theme-watchlist-v1",
+  "revision": 1,
+  "max_symbols": 20,
+  "themes": [
+    {"id": "semiconductor_equipment", "label": "Semiconductor equipment", "symbols": ["AMAT", "ASML", "LRCX", "KLAC"]},
+    {"id": "foundry", "label": "Chip foundry", "symbols": ["TSM"]},
+    {"id": "nuclear", "label": "Uranium and nuclear power", "symbols": ["CCJ", "CEG"]},
+    {"id": "rare_earths", "label": "Rare earths", "symbols": ["MP", "CRML"]}
+  ]
+}

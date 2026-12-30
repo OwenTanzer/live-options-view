@@ -1,0 +1,33 @@
+{
+  "note": "Known distribution date for HYG, LQD, IEF and TLT: the 2026-12-01 and 2026-12-18 ex-dates and amounts are real. Every close is synthetic.",
+  "bars": {
+    "HYG": [
+      {"date": "2026-12-01", "close": 99.0, "dividend": 0.395},
+      {"date": "2026-12-16", "close": 99.5, "dividend": 0.0},
+      {"date": "2026-12-17", "close": 100.0, "dividend": 0.0},
+      {"date": "2026-12-18", "close": 99.8, "dividend": 0.421},
+      {"date": "2026-12-21", "close": 99.9, "dividend": 0.0}
+    ],
+    "LQD": [
+      {"date": "2026-12-01", "close": 99.0, "dividend": 0.439},
+      {"date": "2026-12-16", "close": 99.5, "dividend": 0.0},
+      {"date": "2026-12-17", "close": 100.0, "dividend": 0.0},
+      {"date": "2026-12-18", "close": 99.8, "dividend": 0.461},
+      {"date": "2026-12-21", "close": 99.9, "dividend": 0.0}
+    ],
+    "IEF": [
+      {"date": "2026-12-01", "close": 99.0, "dividend": 0.306},
+      {"date": "2026-12-16", "close": 99.5, "dividend": 0.0},
+      {"date": "2026-12-17", "close": 100.0, "dividend": 0.0},
+      {"date": "2026-12-18", "close": 99.8, "dividend": 0.334},
+      {"date": "2026-12-21", "close": 99.9, "dividend": 0.0}
+    ],
+    "TLT": [
+      {"date": "2026-12-01", "close": 99.0, "dividend": 0.325},
+      {"date": "2026-12-16", "close": 99.5, "dividend": 0.0},
+      {"date": "2026-12-17", "close": 100.0, "dividend": 0.0},
+      {"date": "2026-12-18", "close": 99.8, "dividend": 0.326},
+      {"date": "2026-12-21", "close": 99.9, "dividend": 0.0}
+    ]
+  }
+}

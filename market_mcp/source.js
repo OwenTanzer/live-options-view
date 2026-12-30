@@ -25,6 +25,7 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 // Every readable artifact name, one per line. An exact list: nothing a caller sends can add to it.
 const KEYS = [
   'manifest\\.json',
+  'theme-watchlist/v1/latest\\.json',
   'raw/weekly/\\d{8}/qqq_chain_\\d{8}_\\d{12}\\.csv',
   'crypto/latest\\.json',
   'intraday/overview_history_v1\\.json',

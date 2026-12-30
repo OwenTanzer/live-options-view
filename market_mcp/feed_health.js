@@ -160,11 +160,12 @@ const row = (feed, key, fields) => ({ id: feed.id, name: feed.name, status: 'unk
   source_locator: key, error: null, detail: null, ...fields });
 const failed = (feed, key, error) => row(feed, key, { status: error.code === 'missing_artifact' ? 'missing' : 'failed', reasons: [error.code], error });
 
-async function read(q, now, calendar) {
+// `given` replaces one feed's file with evidence the caller has already read, by feed id.
+async function read(q, now, calendar, given = {}) {
   const rows = [];
   for (const feed of FEEDS) {
-    const key = typeof feed.key === 'function' ? feed.key(now) : feed.key;
-    const probe = await q.optionalJson(key);
+    const key = given[feed.id]?.key ?? (typeof feed.key === 'function' ? feed.key(now) : feed.key);
+    const probe = given[feed.id] ?? await q.optionalJson(key);
     if (probe.error) {
       // The scanner writes no in-progress file until its first six sweeps finish.
       const early = feed.id === 'options_scanner' && probe.error.code === 'missing_artifact' &&
@@ -173,7 +174,7 @@ async function read(q, now, calendar) {
       continue;
     }
     try {
-      const evidence = feed.read(probe.value, now);
+      const evidence = (given[feed.id]?.read ?? feed.read)(probe.value, now);
       const verdict = judge({ ...evidence, lateAfter: feed.lateAfter, window: feed.window }, now);
       const at = instant(evidence.at);
       rows.push(row(feed, key, { status: verdict.status, reasons: verdict.reasons, age_seconds: verdict.age,
