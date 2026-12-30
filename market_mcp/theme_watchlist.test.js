@@ -23,7 +23,7 @@ test('missing until it is published', async () => {
 test('every name has a labelled, timed price and dated context', async () => {
   const out = await call(); assert.deepEqual(out.errors, []); assert.equal(out.status, 'available'); assert.equal(out.freshness.status, 'fresh'); assert.deepEqual(out.rows.map(r => r.symbol), NINE);
   for (const r of out.rows) { assert.deepEqual([r.price, r.price_source, r.price_basis, r.observed_at], [110, 'yahoo_finance', 'yahoo_regular_market_price', '2026-12-29T16:00:05+00:00']); assert.ok(Math.abs(r.change_pct - 10) < 1e-9); assert.equal(r.volume_pace.ratio, 1.5); assert.equal(r.daily_reference.average_volume_20d, 1000); assert.deepEqual(r.reasons, []); }
-  assert.deepEqual(out.actual.themes.map(t => t.id), ['semiconductor_equipment', 'foundry', 'nuclear', 'rare_earths']); assert.deepEqual(out.coverage, { symbols_in_watchlist: 9, max_symbols: 20, returned: 9, priced: 9, with_daily_reference: 9, with_volume_pace: 9 });
+  assert.deepEqual(out.actual.themes.map(t => t.id), ['semiconductor_equipment', 'foundry', 'nuclear', 'rare_earths']); assert.deepEqual(out.coverage, { symbols_in_watchlist: 9, max_symbols: 20, returned: 9, priced: 9, with_previous_close: 9, with_daily_reference: 9, with_volume_pace: 9 });
 });
 
 test('symbols and themes filter, and an outside symbol is never looked up', async () => {
@@ -33,9 +33,39 @@ test('symbols and themes filter, and an outside symbol is never looked up', asyn
 });
 
 test('a price without a source, basis or time is withheld with a reason', async () => {
-  for (const change of [{ observed_at: null }, { received_at: null }, { price_basis: 'nasdaq_last_sale' }, { price_source: 'other' }, { price: 0 }, { price: '110' }, { change_pct: 11 }, { observed_at: '2026-12-29T17:00:00+00:00' }, { observed_at: '2026-12-29T16:00:05' }]) {
+  for (const change of [{ observed_at: null }, { received_at: null }, { price_basis: 'nasdaq_last_sale' }, { price_source: 'other' }, { price: 0 }, { price: '110' }, { observed_at: '2026-12-29T17:00:00+00:00' }, { observed_at: '2026-12-29T16:00:05' }]) {
     const out = await call({}, p => Object.assign(p.rows[0], change)), r = out.rows[0]; assert.equal(out.status, 'partial'); assert.equal(r.status, 'unavailable', JSON.stringify(change)); for (const k of ['price', 'change_pct', 'observed_at', 'previous_close']) assert.equal(r[k], null); assert.ok(r.reasons.includes('price_failed_validation')); assert.equal(r.freshness, 'unknown'); assert.equal(out.rows[1].status, 'available');
   }
+});
+
+test('a price needs a source the selector may name, with that source\'s own basis', async () => {
+  // An unknown source and a deleted basis are both undefined in a plain lookup, so they used to match.
+  for (const edit of [r => { r.price_source = 'bogus'; delete r.price_basis; }, r => { delete r.price_source; delete r.price_basis; }, r => { r.price_source = 'constructor'; delete r.price_basis; }, r => { r.price_source = 'toString'; r.price_basis = null; }, r => { r.price_source = ['yahoo_finance']; }, r => { delete r.price_basis; }, r => { r.price_source = 'nasdaq'; }, r => { r.price_source = 'unavailable'; r.price_basis = 'none'; }]) {
+    const out = await call({}, p => edit(p.rows[0])), r = out.rows[0]; assert.deepEqual([r.symbol, r.status, r.price, r.price_source, r.price_basis, r.change_pct], ['AMAT', 'unavailable', null, 'unavailable', 'none', null]); assert.deepEqual(r.reasons, ['price_failed_validation']); assert.equal(r.daily_reference.price, 110); assert.equal(r.volume_pace.ratio, 1.5); assert.equal(out.coverage.priced, 8); assert.equal(out.coverage.with_previous_close, 8); assert.equal(out.rows[1].price, 110);
+  }
+});
+
+test('nothing in the file can be newer than the file', async () => {
+  const late = '2026-12-29T16:04:59Z'; // after the file was written at 16:00:20, before the 16:05 query
+  for (const change of [{ observed_at: late, received_at: late }, { received_at: late }, { observed_at: '2026-12-29T16:00:10Z', received_at: '2026-12-29T16:00:09Z' }]) {
+    const out = await call({}, p => Object.assign(p.rows[0], change)), r = out.rows[0]; assert.equal(r.price, null, JSON.stringify(change)); assert.deepEqual(r.reasons, ['price_failed_validation']); assert.equal(r.freshness, 'unknown'); assert.equal(out.freshness.observed_at, '2026-12-29T16:00:05+00:00'); assert.equal(out.coverage.priced, 8); assert.equal(out.status, 'partial');
+  }
+  assert.equal((await call({}, p => Object.assign(p.rows[0], { received_at: p.generated_at }))).rows[0].price, 110, 'received in the moment it was written');
+  // A generation time ahead of the clock cannot make a future price acceptable.
+  const ahead = await call({}, p => { p.generated_at = '2026-12-29T18:00:00Z'; Object.assign(p.rows[0], { observed_at: '2026-12-29T17:00:00Z', received_at: '2026-12-29T17:00:01Z' }); }); assert.equal(ahead.rows[0].price, null);
+  for (const [field, change] of [['daily_reference', { session: '2026-12-30' }], ['volume_pace', { through: '2026-12-29T11:04:00-05:00' }], ['volume_pace', { session: '2026-12-28', typical_sessions: ['2026-12-21', '2026-12-22', '2026-12-23'] }]]) {
+    const out = await call({}, p => Object.assign(p.rows[0][field], change)), r = out.rows[0]; assert.equal(r[field], null, JSON.stringify(change)); assert.deepEqual(r.reasons, [`${field}_failed_validation`]); assert.equal(r.price, 110); assert.equal(out.coverage[`with_${field}`], 8); assert.equal(out.status, 'partial');
+  }
+});
+
+test('a previous close must be from before the observed day, and a bad one leaves the price', async () => {
+  for (const change of [{ previous_close_date: '2027-12-31' }, { previous_close_date: '2026-12-29' }, { previous_close_date: '2026-02-30' }, { previous_close_date: null }, { previous_close: 0 }, { previous_close: null }, { change_pct: 11 }, { change_pct: null }]) {
+    const out = await call({}, p => Object.assign(p.rows[0], change)), r = out.rows[0]; assert.deepEqual([r.status, r.price, r.price_source, r.observed_at], ['available', 110, 'yahoo_finance', '2026-12-29T16:00:05+00:00'], JSON.stringify(change));
+    assert.deepEqual([r.previous_close, r.previous_close_date, r.change_pct], [null, null, null]); assert.deepEqual(r.reasons, ['previous_close_failed_validation']); assert.equal(out.coverage.priced, 9); assert.equal(out.coverage.with_previous_close, 8); assert.equal(out.status, 'partial'); assert.equal(out.rows[1].change_pct, 10);
+  }
+  const none = await call({}, p => Object.assign(p.rows[0], { previous_close: null, previous_close_date: null, change_pct: null })); assert.deepEqual(none.rows[0].reasons, []); assert.equal(none.status, 'available');
+  // The exchange day is the New York one: 01:00 UTC on the 30th is still the 29th.
+  const evening = await call({}, p => { p.generated_at = '2026-12-30T01:00:10Z'; Object.assign(p.rows[0], { observed_at: '2026-12-30T01:00:00Z', received_at: '2026-12-30T01:00:05Z', previous_close_date: '2026-12-29' }); }, Date.parse('2026-12-30T01:01:00Z')); assert.equal(evening.rows[0].previous_close, null); assert.equal(evening.rows[0].price, 110);
 });
 
 test('context that does not add up is withheld by itself, and a producer reason is kept', async () => {
