@@ -12,8 +12,15 @@ receiver tests use a temporary directory on Linux and no SSH.
    independently via Desktop Commander with the existing MSI known_hosts
    record. HOST_PIN commits to the full single address, algorithm and key
    line without its line ending. Confirm owner UID, sole private group,
-   existing ext4 free space, absent target and an unchanged restricted MSI
+   existing ext4 free space, empty provisioned target and an unchanged restricted MSI
    PrivateEvidence ACL. Any conflict stops the trial. No new host trust.
+   The exact target is /srv/optionsview-ibit-20261229. Have the local
+   administrator create it once with mkdir -m 0700 and only on success
+   chown 1000:1000. Never adopt or modify an unknown existing directory.
+   Check stat and getfacl independently before any key or transfer. Require
+   root:root 0755 on / and /srv, UID:GID 1000:1000 and 0700 on the leaf,
+   no extended or default ACL anywhere, same filesystem and no symlinks.
+   No home storage fallback. Leave an unused directory empty on hold.
 2. Use the existing MSI CurrentUser DPAPI evidence reader. Pipe only in memory
    the original manifest followed by artifacts 0000 through 0132 in order to
    linux_canary.run(raw). No plaintext on disk, terminal or command line.
@@ -23,7 +30,7 @@ receiver tests use a temporary directory on Linux and no SSH.
    item ID before sending any ciphertext. Keep that key only in Personal.
 3. One SSH upload of 9,823,425 bytes. One verification and one independent
    restore download of that size each. Total payload 29,470,275 bytes.
-   No retries. One new private directory, one staged ciphertext inode with
+   No retries. One pre-provisioned private directory, one staged ciphertext inode with
    a create-only final hard link, two remote read markers and ten or fewer
    MSI receipts. No Linux key, persistent helper, network listener or paid
    resource. Remote stdin contains ciphertext only. The public receiver

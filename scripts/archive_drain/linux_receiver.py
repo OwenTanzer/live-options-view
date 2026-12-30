@@ -1,12 +1,12 @@
 """Executed with /usr/bin/python3 -I -S through pinned SSH. Ciphertext only."""
+import errno
 import hashlib
 import os
 import socket
 import stat
 import sys
 
-HOME = os.path.expanduser("~")
-NAME = ".ov-ibit-20261229"
+NAME = "optionsview-ibit-20261229"
 SIZE = 9823425
 FLAGS = os.O_NOFOLLOW | os.O_DIRECTORY | os.O_RDONLY
 
@@ -16,9 +16,36 @@ def require(ok):
         raise ValueError("Linux archive guard")
 
 
+def no_acl(fd):
+    for name in ("system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            os.getxattr(fd, name)
+        except OSError as error:
+            require(error.errno == errno.ENODATA)
+        else:
+            raise ValueError("extended or inherited access")
+
+
+def ancestor(fd):
+    info = os.fstat(fd)
+    require(info.st_uid == info.st_gid == 0 and info.st_mode == stat.S_IFDIR | 0o755)
+    no_acl(fd)
+
+
+def archive():
+    root = os.open("/", FLAGS)
+    ancestor(root)
+    srv = os.open("srv", FLAGS, dir_fd=root)
+    ancestor(srv)
+    directory = os.open(NAME, FLAGS, dir_fd=srv)
+    require(os.fstat(root).st_dev == os.fstat(srv).st_dev == os.fstat(directory).st_dev)
+    return directory
+
+
 def owner(fd, mode):
     info = os.fstat(fd)
-    require(info.st_uid == os.getuid() and info.st_mode == mode)
+    require(info.st_uid == os.getuid() and info.st_gid == os.getgid() and info.st_mode == mode)
+    no_acl(fd)
 
 
 def create(directory, name, data):
@@ -36,20 +63,15 @@ def serve(action, digest):
     require(action in ("put", "verify", "restore"))
     require(len(digest) == 64 and bytes.fromhex(digest).hex() == digest)
     os.umask(0o077)
-    require(os.path.realpath(HOME) == HOME)
-    parent = os.open(HOME, FLAGS)
-    home = os.fstat(parent)
-    require(home.st_uid == os.getuid() and home.st_gid == os.getgid()
-            and not home.st_mode & 0o002)
-    if action == "put":
-        require(os.statvfs(parent).f_bavail * os.statvfs(parent).f_frsize > 1 << 30)
-        data = sys.stdin.buffer.read(SIZE + 1)
-        require(len(data) == SIZE and hashlib.sha256(data).hexdigest() == digest)
-        os.mkdir(NAME, 0o700, dir_fd=parent)
-        os.fsync(parent)
-    directory = os.open(NAME, FLAGS, dir_fd=parent)
+    directory = archive()
     owner(directory, stat.S_IFDIR | 0o700)
     if action == "put":
+        with os.scandir(directory) as entries:
+            require(next(entries, None) is None)
+        space = os.fstatvfs(directory)
+        require(space.f_bavail * space.f_frsize > 1 << 30)
+        data = sys.stdin.buffer.read(SIZE + 1)
+        require(len(data) == SIZE and hashlib.sha256(data).hexdigest() == digest)
         create(directory, ".staged", data)
         # link(2) publishes a complete file atomically or fails on collision.
         # Keep the staging link. Both names refer to the same inode.
@@ -76,6 +98,4 @@ if __name__ == "__main__":
     require(os.getuid() == os.getgid() == 1000)
     require(hashlib.sha256(socket.gethostname().encode()).hexdigest() ==
             "078073f74046001b72f7e66136d70d5e60c4054c75416eb236e983e53a2621f5")
-    require(hashlib.sha256(HOME.encode()).hexdigest() ==
-            "402b31ad2979c1bf5f7671e2fc4eeb8211157498ba7962a55c79daac7e78ca90")
     serve(*sys.argv[1:])

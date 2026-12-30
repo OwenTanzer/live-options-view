@@ -114,12 +114,13 @@ class Host(unittest.TestCase):
 class Receiver(unittest.TestCase):
     def setUp(self):
         self.home = self.enterContext(tempfile.TemporaryDirectory())
-        self.path = Path(self.home) / ".ov-ibit-20261229"
+        self.path = Path(self.home) / "optionsview-ibit-20261229"
+        self.path.mkdir(mode=0o700)
         self.data = b"fake ciphertext"
 
     def send(self, action, data=b""):
         script = ("from scripts.archive_drain import linux_receiver as r; "
-                  f"r.HOME={self.home!r}; r.SIZE={len(self.data)}; "
+                  f"r.archive=lambda: r.os.open({str(self.path)!r},r.FLAGS); r.SIZE={len(self.data)}; "
                   f"r.serve({action!r},{c.sha(self.data)!r})")
         return subprocess.run([sys.executable, "-B", "-c", script], input=data,
                               capture_output=True, timeout=10)
@@ -135,8 +136,46 @@ class Receiver(unittest.TestCase):
 
     def test_conflict_and_symlink(self):
         self.assertNotEqual(self.send("put", b"bad").returncode, 0)
-        self.assertFalse(self.path.exists())
+        self.assertFalse(list(self.path.iterdir()))
+        self.path = Path(self.home) / "link"
         self.path.symlink_to(self.home)
         self.assertNotEqual(self.send("put", self.data).returncode, 0)
         self.assertNotEqual(self.send("restore").returncode, 0)
         self.assertFalse((Path(self.home) / "one.bin").exists())
+
+    def test_leaf_mode_or_existing_data(self):
+        self.path.chmod(0o770)
+        self.assertNotEqual(self.send("put", self.data).returncode, 0)
+        self.path.chmod(0o700)
+        (self.path / "unrelated").write_bytes(b"preserve")
+        self.assertNotEqual(self.send("put", self.data).returncode, 0)
+        self.assertFalse((self.path / ".staged").exists())
+
+    def test_ancestor_acl_and_mode(self):
+        import errno
+        import stat
+        from types import SimpleNamespace
+        from scripts.archive_drain import linux_receiver as r
+        info = SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFDIR | 0o755)
+        missing = OSError(errno.ENODATA, "absent")
+        with patch.object(r.os, "fstat", return_value=info), patch.object(r.os, "getxattr") as get:
+            get.side_effect = [missing, missing]
+            r.ancestor(1)
+            for effects in ([b"access"], [missing, b"default"], [PermissionError()]):
+                get.side_effect = effects
+                with self.assertRaises(ValueError):
+                    r.ancestor(1)
+            info.st_mode |= 0o020
+            with self.assertRaises(ValueError):
+                r.ancestor(1)
+
+    def test_fixed_chain(self):
+        from scripts.archive_drain import linux_receiver as r
+        with patch.object(r.os, "open", side_effect=[1, 2, 3]) as op, \
+                patch.object(r, "ancestor") as guard, patch.object(r.os, "fstat") as st:
+            st.return_value.st_dev = 1
+            self.assertEqual(r.archive(), 3)
+            self.assertEqual([x.args[0] for x in op.call_args_list],
+                             ["/", "srv", "optionsview-ibit-20261229"])
+            self.assertEqual([x.args[0] for x in guard.call_args_list], [1, 2])
+            self.assertTrue(all(x.args[1] & os.O_NOFOLLOW for x in op.call_args_list))
