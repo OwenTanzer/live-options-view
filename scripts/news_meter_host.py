@@ -174,6 +174,19 @@ def pages(call, markers, **kwargs):
         more = page.get("IsTruncated")
         require(type(more) is bool, "ambiguous pagination")
         cursor = tuple(page.get("Next" + key) for key in markers)
+        if "KeyMarker" in markers:
+            # Keys are ordered, upload IDs are opaque. Only resume exactly
+            # after the final returned pair, never after an unseen upload.
+            last = kwargs.get("KeyMarker", "")
+            rows = page.get("Uploads", [])
+            require(rows or not (more or last), "empty multipart continuation")
+            for row in rows:
+                key, uid = row.get("Key"), row.get("UploadId")
+                require(isinstance(key, str) and key and key >= last and isinstance(uid, str) and uid,
+                        "invalid or backward upload key")
+                last = key
+            if more:
+                require(cursor == (last, rows[-1]["UploadId"]), "skipped multipart boundary")
         if "PartNumberMarker" in markers:
             # A final parts page can echo its last part number even when complete.
             last = int(kwargs.get("PartNumberMarker", 0))

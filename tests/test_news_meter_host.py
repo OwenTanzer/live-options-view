@@ -382,3 +382,49 @@ class Host(unittest.TestCase):
         for field in ("Bucket", "Key", "UploadId", "PartNumberMarker", "NextPartNumberMarker"):
             with self.subTest(field=field), self.assertRaises(Hold):
                 read(dict(last, **{field: "foreign"}))
+
+    def multipart(self, mode):
+        items = [("a", "one"), ("b", "two"), ("c", "three")]
+        if mode == "opaque":
+            items[1] = ("a", "A+/==")
+        sizes = dict(zip(items, (123, 1000000, 321)))
+
+        def uploads(Bucket, KeyMarker="", UploadIdMarker=""):
+            self.p.send("ListMultipartUploads")
+            page = dict(Bucket=Bucket, KeyMarker=KeyMarker, UploadIdMarker=UploadIdMarker,
+                        IsTruncated=not KeyMarker)
+            if not KeyMarker:
+                boundary = items[1] if mode == "skip" else items[0]
+                page.update(NextKeyMarker=boundary[0], NextUploadIdMarker=boundary[1])
+                rows = items[:1]
+            else:
+                rows = items[items.index((KeyMarker, UploadIdMarker)) + 1:]
+                if mode == "backward":
+                    rows = [("0", "earlier")] + rows
+            return dict(page, Uploads=[dict(Key=k, UploadId=u) for k, u in rows])
+
+        def parts(**kwargs):
+            self.p.send("ListParts")
+            size = sizes.get((kwargs["Key"], kwargs["UploadId"]), 1)
+            return dict(**kwargs, IsTruncated=False, Parts=[dict(PartNumber=1, Size=size, ETag="e")])
+
+        with patch.object(self.p, "list_multipart_uploads", uploads), patch.object(self.p, "list_parts", parts):
+            return self.run_cli()
+
+    def test_skipped_upload_boundary(self):
+        with self.assertRaises(Hold):
+            self.multipart("skip")
+        self.assert_charged_hold(3)
+
+    def test_backward_upload_page(self):
+        with self.assertRaises(Hold):
+            self.multipart("backward")
+        self.assert_charged_hold(5)
+
+    def test_complete_upload_pages(self):
+        self.assertEqual(self.multipart("normal")["components"]["multipart"], 1000444)
+        with closing(host.connect(self.ledger)) as db:
+            self.assertEqual(usage(db)[MONTH], 150 + 20 * 4500 + 12 * 360)
+
+    def test_opaque_upload_ids_are_not_sorted(self):
+        self.assertEqual(self.multipart("opaque")["components"]["multipart"], 1000444)
