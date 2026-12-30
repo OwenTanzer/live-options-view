@@ -37,7 +37,7 @@ def systemctl(*args):
 
 
 def unit(name):
-    fields = "LoadState,ActiveState,SubState,MainPID,ControlPID,ControlGroup,Job,Triggers,UnitFileState"
+    fields = "LoadState,ActiveState,SubState,MainPID,ControlPID,ControlGroup,Job,Triggers,UnitFileState,Id,FragmentPath,DropInPaths,NeedDaemonReload"
     return dict(line.split("=", 1) for line in systemctl("show", "--all", name, "--property=" + fields).splitlines())
 
 
@@ -66,13 +66,58 @@ class Supervisor:
         self.ledger = Path(plan["ledger"])
         self.until = plan["expires"]
         self.checks = []
+        self.proof_group = ""
 
-    def confirm(self, masked=True):
+        require(name == "mediaflow-news", "only the approved incumbent")
+        state = Path.home() / ".local/state/mediaflow-news"
+        require(self.ledger == state / "budget.sqlite" and self.spool == state / "spool"
+                and os.environ["XDG_RUNTIME_DIR"] == f"/run/user/{os.getuid()}", "wrong host paths")
+        self.pins = plan["worker"]
+        self.drop = Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd/user" / (self.service + ".d/90-meter-hold.conf")
+
+    def identity(self, guarded):
+        for name in (self.service, self.timer):
+            u = unit(name)
+            path = Path.home() / ".config/systemd/user" / name
+            require(u["Id"] == name and u["LoadState"] == "loaded" and u["NeedDaemonReload"] == "no"
+                    and u["FragmentPath"] == str(path) and not path.is_symlink()
+                    and sha256(path.read_bytes()).hexdigest() == self.pins[name]
+                    and u["DropInPaths"].split() == ([str(self.drop)] if guarded and name == self.service else []),
+                    "unexpected unit identity")
+        root = Path.home() / ".local/share/mediaflow-news"
+        for path in (root / "venv/bin/python", self.ledger.parent / "pilot.json",
+                     *(root / "repo/market_data/news" / f"{m}.py"
+                       for m in ("launch", "__main__", "budget", "publish", "archive"))):
+            require(sha256(path.read_bytes()).hexdigest() == self.pins[path.name], "worker changed")
+        require(self.ledger.stat().st_ino == self.pins["ledger_inode"]
+                and self.spool.stat().st_ino == self.pins["spool_inode"], "storage identity changed")
+        conditions = json.loads(subprocess.run(
+            ["busctl", "--user", "--json=short", "get-property", "org.freedesktop.systemd1",
+             "/org/freedesktop/systemd1/unit/mediaflow_2dnews_2eservice", "org.freedesktop.systemd1.Unit",
+             "Conditions"], check=True, capture_output=True, text=True, timeout=5).stdout)["data"]
+        require([c[:4] for c in conditions] == ([["ConditionPathExists", False, True, "/"]] if guarded else []),
+                "unexpected effective conditions")
+
+    def quiet(self):
+        for name in ("mediaflow-build-proof.timer", "mediaflow-build-proof.service"):
+            u = unit(name)
+            require(u["ActiveState"] == "inactive" and not u["Job"], "build proof may charge ledger")
+            if name.endswith(".service"):
+                require(u["MainPID"] == u["ControlPID"] == "0", "build proof worker still present")
+                # Keep checking the observed cgroup if systemd clears ControlGroup on exit.
+                group = u["ControlGroup"]
+                require(not group or not self.proof_group or group == self.proof_group,
+                        "build proof cgroup changed")
+                self.proof_group = group or self.proof_group
+                no_workers(self.proof_group)
+
+    def confirm(self, guarded=True):
+        self.identity(guarded)
+        self.quiet()
         require(time.time() < self.until and time.monotonic() < self.deadline, "window expired")
         timer, service = unit(self.timer), unit(self.service)
         require(timer["ActiveState"] == "inactive" and not timer["Job"]
-                and (not masked or service["UnitFileState"] == "masked-runtime")
-                and service["LoadState"] == ("masked" if masked else "loaded")
+                and service["LoadState"] == "loaded"
                 and service["ActiveState"] == "inactive" and not service["Job"]
                 and service["MainPID"] == service["ControlPID"] == "0", "writer not excluded")
         no_workers(service["ControlGroup"] or self.group)
@@ -97,21 +142,31 @@ class Supervisor:
                     and not service["UnitFileState"].startswith("masked"), "not an idle scheduled gap")
             runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd/user" / self.service
             require(not os.path.lexists(runtime), "runtime unit already present")
+            require(not os.path.lexists(self.drop.parent), "unexpected drop-in directory")
+            self.identity(False)
+            self.quiet()
             self.group = service["ControlGroup"]
             try:
                 systemctl("stop", self.timer)
                 self.confirm(False)
+                self.drop.parent.mkdir(parents=True, mode=0o700)
+                data = b"[Unit]\nConditionPathExists=!/\n"
+                with self.drop.open("xb") as f:
+                    f.write(data)
+                    owned = os.fstat(f.fileno())
                 try:
-                    systemctl("mask", "--runtime", self.service)
+                    systemctl("daemon-reload")
                     self.confirm()
                     yield
                 finally:
-                    if ((runtime.is_symlink() and os.readlink(runtime) == "/dev/null")
-                            or unit(self.service)["UnitFileState"] == "masked-runtime"):
-                        systemctl("unmask", "--runtime", self.service)
-                        require(not os.path.lexists(runtime), "verify runtime mask removal")
+                    require(os.path.samestat(owned, self.drop.lstat()) and self.drop.read_bytes() == data,
+                            "foreign guard, manual recovery required")
+                    self.drop.unlink()
+                    self.drop.parent.rmdir()
+                    systemctl("daemon-reload")
             finally:
                 try:
+                    self.identity(False)
                     require(unit(self.service)["LoadState"] == "loaded", "service not restored")
                     systemctl("start", self.timer)
                     self.released = unit(self.timer)
