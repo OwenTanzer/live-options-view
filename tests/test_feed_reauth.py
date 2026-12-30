@@ -196,5 +196,109 @@ class LaneRecoversFromExpiry(unittest.TestCase):
         self.assertEqual(self.lane.health()["state"], "streaming")
 
 
+
+class SubscriptionPacing(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        self.now = 0
+        clock = patch("market_data.live_market.feed.time.monotonic", lambda: self.now)
+        timer = patch("market_data.live_market.feed.threading.Timer")
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.timer = timer.start()
+        self.addCleanup(timer.stop)
+        self.feed = DXLinkFeed("unused", "unused")
+        self.sent = []
+        self.feed._send = lambda msg: self.sent.append((self.now, msg)) if "add" in msg else None
+        self.feed.set_subscriptions([f".Q{i}" for i in range(1040)], [f"P{i}" for i in range(88)])
+        self.configure()
+
+    def configure(self):
+        self.feed._on_message(None, json.dumps({"type": "FEED_CONFIG", "channel": 1}))
+
+    def pairs(self):
+        return [(e["symbol"], e["type"]) for _, msg in self.sent for e in msg["add"]]
+
+    def advance(self):
+        delay, callback = self.timer.call_args.args
+        self.now += delay
+        callback()
+
+    def test_startup_and_weekly_drain(self):
+        feed = self.feed
+        feed.add_option_subscriptions([f".S{i}" for i in range(478)])
+        self.assertEqual(len(self.pairs()), 6424)
+        self.now = 62
+        weekly = [f".W{i}" for i in range(3500)]
+        self.assertEqual(feed.add_option_subscriptions(weekly), 14000)
+        self.assertEqual(feed.add_option_subscriptions(weekly), 0)
+        self.configure()
+        self.assertGreater(feed.get_subscription_delivery()["pending_event_pairs"], 0)
+        for _ in range(120):
+            if not feed._retry_timer:
+                break
+            self.advance()
+        self.assertEqual(len(set(self.pairs())), 20424)
+        self.assertEqual(len(self.pairs()), 20424)
+        self.assertEqual(sum(m["reset"] for _, m in self.sent), 1)
+        for t, msg in self.sent:
+            self.assertLessEqual(len(msg["add"]), 200)
+            self.assertLessEqual(sum(len(m["add"]) for at, m in self.sent if t-60 <= at <= t), 8000)
+
+    def test_rejection_never_confirms_or_replays(self):
+        feed = self.feed
+        feed._ingest([{"eventType": "Quote", "eventSymbol": ".Q0", "bidPrice": 1}])
+        before = feed.get_health()["last_feed_event_time"]
+        for i in range(36):
+            self.now = i
+            feed._on_message(None, json.dumps({"type": "ERROR", "channel": 1,
+                "error": "BAD_ACTION", "message": "Your subscription rate is too high"}))
+        feed.add_option_subscriptions([".Q0", ".new"])
+        self.now = 95
+        feed.retry_pending_option_subscriptions()
+        self.assertEqual(len(self.pairs()), 4512)
+        self.now = 96
+        feed.retry_pending_option_subscriptions()
+        self.assertEqual(len(self.pairs()), 4516)
+        health = feed.get_health()
+        self.assertEqual(health["last_feed_event_time"], before)
+        coverage = health["channel_one_delivery"]
+        self.assertEqual(coverage["rate_errors_since_connect"], 36)
+        self.assertEqual(coverage["observed_pairs_since_connect"], 1)
+        self.assertEqual(coverage["acceptance"], "uncertain")
+
+    def test_capacity_reserves_monthlies(self):
+        feed = self.feed
+        feed.add_option_subscriptions([f".W{i}" for i in range(5000)])
+        for _ in range(130):
+            if not feed._retry_timer:
+                break
+            self.advance()
+        self.assertEqual(len(self.pairs()), 23200)
+        feed.add_option_subscriptions([f".M{i}" for i in range(200)], monthly=True)
+        for _ in range(10):
+            if not feed._retry_timer:
+                break
+            self.advance()
+        self.assertEqual(len(set(self.pairs())), 24000)
+        self.assertTrue(feed.get_health()["channel_one_delivery"]["capacity_limited"])
+        self.assertIn((".M199", "Quote"), self.pairs())
+
+    def test_reconnect_and_stop_fence_old_callbacks(self):
+        feed = self.feed
+        feed.add_option_subscriptions([f".A{i}" for i in range(2000)])
+        old = self.timer.call_args.args[1]
+        feed._on_open(None)
+        self.configure()
+        count = len(self.sent)
+        old()
+        self.assertEqual(len(self.sent), count)
+        self.assertLessEqual(len(self.pairs()), 8000)
+        callback = self.timer.call_args.args[1]
+        feed.stop()
+        callback()
+        self.assertEqual(len(self.sent), count)
+
+
 if __name__ == "__main__":
     unittest.main()

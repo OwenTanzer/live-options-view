@@ -78,6 +78,7 @@ def push_health(s3, feed: DXLinkFeed, counters: Counters, tracker: SnapshotTrack
             "last_loop_time": now.isoformat(),
         },
         "feed": {
+            "channel_one_delivery": fh.get("channel_one_delivery"),
             "connected":            fh["connected"],
             "authorized":           fh["authorized"],
             "channel_open":         fh["channel_open"],

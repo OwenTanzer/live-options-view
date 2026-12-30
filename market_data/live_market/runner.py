@@ -306,7 +306,7 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
                 pending = feed.get_subscription_delivery()["pending_event_pairs"]
                 context.update(status="subscription_pending" if pending else "collecting",
                                    reason="subscription_delivery_incomplete" if pending else None)
-                log.info(f"SPY fixed startup window: {len(us_strikes)} chain strikes, "
+                log.info(f"{us.symbol} fixed startup window: {len(us_strikes)} chain strikes, "
                          f"{len(selected)} selected strikes, {len(symbols)} option symbols, "
                          f"{added} added event/symbol pairs; spot={spot} at {spot_ts}")
 

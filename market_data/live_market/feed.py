@@ -7,6 +7,7 @@ snapshot/price/health loops. It reads no other collector subsystem, only
 the shared log, so it moves out with no import churn elsewhere.
 """
 
+from collections import deque
 import json
 import math
 import re
@@ -46,6 +47,17 @@ class DXLinkFeed:
         self._ready = threading.Event()
         self._subs: list[dict] = []
         self._pending_option_subs: list[dict] = []
+        # Keep the rolling budget across redials. A successful local write
+        # does not acknowledge delivery, and an ERROR has no batch identifier.
+        self._changes = deque()
+        self._resume_at = 0.0
+        self._retry_timer = None
+        self._reset_pending = False
+        self._sent_pairs = set()
+        self._seen_pairs = set()
+        self._rate_errors = 0
+        self._limited = False
+        self._monthly_pairs = 0
         self._btc_symbols = set()
         self._btc_option_symbols = set()
         self._btc_owned = set()
@@ -82,17 +94,17 @@ class DXLinkFeed:
     def set_subscriptions(self, option_symbols: list[str], price_symbols: list[str],
                           timesale_symbols: list[str] | None = None):
         self._subs = []
-        for sym in option_symbols:
+        for sym in dict.fromkeys(option_symbols):
             for event_type in ("Quote", "Summary", "Trade", "Greeks"):
                 self._subs.append({"type": event_type, "symbol": sym})
-        for sym in price_symbols:
+        for sym in dict.fromkeys(price_symbols):
             for event_type in ("Quote", "Trade", "TradeETH", "Summary"):
                 self._subs.append({"type": event_type, "symbol": sym})
         # Held separately: sent on its own channel with its own FEED_SETUP.
         self._timesale_symbols = [sym for sym in (timesale_symbols or []) if sym]
 
-    def add_option_subscriptions(self, option_symbols: list[str]):
-        """Add the fixed SPY window after a fresh spot arrives; retain it on reconnect."""
+    def add_option_subscriptions(self, option_symbols: list[str], *, monthly=False):
+        """Queue unique changes. Return newly requested pairs, never an acceptance count."""
         with self._lock:
             known = {(entry["type"], entry["symbol"]) for entry in self._subs}
             additions = []
@@ -102,8 +114,19 @@ class DXLinkFeed:
                     if key not in known:
                         additions.append({"type": event_type, "symbol": sym})
                         known.add(key)
-            self._subs.extend(additions)
-            self._pending_option_subs.extend(additions)
+            if monthly and additions:
+                # Reserve the worker's existing 200-contract budget even
+                # when a weekly tail has reached the channel ceiling.
+                if self._monthly_pairs + len(additions) > self._MONTHLY_RESERVE:
+                    raise ValueError("monthly subscription budget exceeded")
+                self._monthly_pairs += len(additions)
+                self._limited = False
+                pos = len(self._subs) - len(self._pending_option_subs)
+                self._subs[pos:pos] = additions
+                self._pending_option_subs[:0] = additions
+            else:
+                self._subs.extend(additions)
+                self._pending_option_subs.extend(additions)
             if self._subscribed:
                 self._flush_pending_option_subscriptions_locked()
         return len(additions)
@@ -132,19 +155,73 @@ class DXLinkFeed:
             self._btc_symbols = wanted
             self._btc_option_symbols = set(option_symbols) & wanted
 
+    # https://developer.tastytrade.com/docs/concepts/streaming/
+    # 10k changes/minute, 25k active/session. Leave headroom for
+    # separate price/print traffic. Never sleep on the WebSocket reader.
+    _ROLLING_LIMIT = 8000
+    _WINDOW = 61
+    _ACTIVE_LIMIT = 24000
+    _MONTHLY_RESERVE = 800
+
+    def _cancel_retry_locked(self):
+        if self._retry_timer:
+            self._retry_timer.cancel()
+            self._retry_timer = None
+
+    def _defer_locked(self, delay):
+        if self._retry_timer is not None:
+            return
+
+        def drain():
+            with self._lock:
+                if self._retry_timer is not timer:
+                    return
+                self._retry_timer = None
+                if self._subscribed and not self._stopped:
+                    self._flush_pending_option_subscriptions_locked()
+
+        timer = threading.Timer(delay, drain)
+        timer.daemon = True
+        self._retry_timer = timer
+        timer.start()
+
     def _flush_pending_option_subscriptions_locked(self):
+        if self._stopped:
+            return
         while self._pending_option_subs:
-            batch = self._pending_option_subs[:200]
+            now = time.monotonic()
+            while self._changes and now - self._changes[0][0] >= self._WINDOW:
+                self._changes.popleft()
+            reserved = self._MONTHLY_RESERVE - self._monthly_pairs
+            room = self._ACTIVE_LIMIT - reserved - len(self._sent_pairs)
+            if room <= 0:
+                self._limited = True
+                self._subscription_error = "session_capacity"
+                return
+            batch = self._pending_option_subs[:min(room, 200)]
+            used = sum(size for _, size in self._changes)
+            if used + len(batch) > self._ROLLING_LIMIT:
+                self._resume_at = max(self._resume_at, self._changes[0][0] + self._WINDOW)
+            if self._resume_at > now:
+                self._defer_locked(self._resume_at - now)
+                return
             try:
                 self._send({"type": "FEED_SUBSCRIPTION", "channel": 1,
-                            "reset": False, "add": batch})
+                            "reset": self._reset_pending, "add": batch})
             except Exception as exc:
                 self._subscription_error = str(exc)
-                log.warning(f"SPY subscription delivery interrupted; {len(self._pending_option_subs)} "
-                            f"event/symbol pairs pending retry: {exc}")
+                log.warning("DXLink subscription write failed, %d pairs pending", len(self._pending_option_subs))
+                self._defer_locked(self._WINDOW)
                 return
+            self._reset_pending = False
+            self._changes.append((time.monotonic(), len(batch)))
+            self._sent_pairs.update((x["type"], x["symbol"]) for x in batch)
             del self._pending_option_subs[:len(batch)]
+            # Preserve the initial 0DTE burst, then spread the weekly fan-out.
+            if len(self._sent_pairs) >= 6500:
+                self._resume_at = time.monotonic() + 2
         self._subscription_error = None
+        self._cancel_retry_locked()
 
     def retry_pending_option_subscriptions(self):
         with self._lock:
@@ -181,6 +258,14 @@ class DXLinkFeed:
     def get_health(self) -> dict:
         with self._lock:
             return {
+                "channel_one_delivery": {
+                    "sent_pairs": len(self._sent_pairs),
+                    "pending_pairs": len(self._pending_option_subs),
+                    "observed_pairs_since_connect": len(self._seen_pairs),
+                    "rate_errors_since_connect": self._rate_errors,
+                    "capacity_limited": self._limited,
+                    "acceptance": "uncertain" if self._rate_errors else "unconfirmed",
+                },
                 "connected":            self._connected,
                 "authorized":           self._authorized,
                 "channel_open":         self._channel_open,
@@ -278,6 +363,7 @@ class DXLinkFeed:
     def stop(self):
         with self._lock:
             self._stopped = True
+            self._cancel_retry_locked()
         if self._ws:
             self._ws.close()
 
@@ -300,6 +386,11 @@ class DXLinkFeed:
             for symbol in self._btc_symbols:
                 self._state.pop(symbol, None)
             self._btc_clock.reset()
+            self._cancel_retry_locked()
+            self._sent_pairs.clear()
+            self._seen_pairs.clear()
+            self._rate_errors = 0
+            self._limited = False
             self._connected = True
             # A silent redial skips _on_close, so clear the previous connection's
             # auth/channel state here; health must not report a dead login.
@@ -419,19 +510,11 @@ class DXLinkFeed:
                 if self._subscribed:
                     return
                 self._subscribed = True
-                subscriptions = list(self._subs)
-                log.info("DXLink feed configured -- sending subscriptions")
-                if subscriptions:
-                    batch_size = 200
-                    for i in range(0, len(subscriptions), batch_size):
-                        batch = subscriptions[i:i + batch_size]
-                        self._send({
-                            "type": "FEED_SUBSCRIPTION", "channel": 1,
-                            "reset": i == 0, "add": batch,
-                        })
-                    log.info(f"subscribed to {len(subscriptions)} event/symbol pairs ({batch_size}/batch)")
-                self._pending_option_subs.clear()
-                self._subscription_error = None
+                self._pending_option_subs = list(self._subs)
+                self._reset_pending = bool(self._subs)
+                self._flush_pending_option_subscriptions_locked()
+                log.info("DXLink channel 1 configured: %d sent, %d pending",
+                         len(self._sent_pairs), len(self._pending_option_subs))
             self._ready.set()
 
         elif mtype == "FEED_DATA":
@@ -449,6 +532,13 @@ class DXLinkFeed:
             log.error(f"DXLink server error: {msg}")
             if msg.get("channel", 0) == 0 and str(msg.get("error") or "").upper() == "UNAUTHORIZED":
                 self._record_auth_rejection(str(msg.get("message") or "UNAUTHORIZED"))
+            elif (msg.get("channel") == 1 and msg.get("error") == "BAD_ACTION"
+                  and "subscription rate" in str(msg.get("message")).lower()):
+                with self._lock:
+                    self._rate_errors += 1
+                    # Never blindly replay ambiguous batches. Only resume
+                    # unsent work after a quiet window.
+                    self._resume_at = time.monotonic() + self._WINDOW
             elif msg.get("channel") == self._TIMESALE_CHANNEL:
                 with self._lock:
                     self._ts_error = str(msg.get("error") or msg.get("message")
@@ -721,6 +811,8 @@ class DXLinkFeed:
             if not sym:
                 continue
             with self._lock:
+                if isinstance(et, str) and (et, sym) in self._sent_pairs:
+                    self._seen_pairs.add((et, sym))
                 self._last_event_time = now
                 s = self._state.setdefault(sym, {})
                 if et:
@@ -802,6 +894,8 @@ class DXLinkFeed:
 
     def _on_close(self, ws, code, msg):
         with self._lock:
+            self._cancel_retry_locked()
+            self._subscribed = False
             never_authorized   = not self._authorized
             self._connected    = False
             self._authorized   = False
