@@ -122,6 +122,13 @@ class Linux(unittest.TestCase):
         self.assertEqual(self.rx.LIMITS, p.LIMITS)
         self.assertLess(sum(p.LIMITS.values()) + self.rx.SLACK, 1 << 30)
 
+    def test_preflight_no_side_effect(self):
+        self.assertEqual(self.call("preflight"), b"ready")
+        self.assertFalse(list(self.tmp.iterdir()))
+        self.call()
+        with self.assertRaises(ValueError):
+            self.call("preflight")
+
     def test_slots(self):
         self.assertEqual(self.call(), self.pin.encode())
         for action in ("verify", "restore"):
