@@ -62,9 +62,7 @@ def project_snapshot(payload):
     return [{**base, "source": "price", "value": price}, {**base, "source": "skew", "value": skew}]
 
 
-def publish_snapshot(s3, bucket, payload, csv_bytes):
-    started = time.monotonic()
-    transport = publication_transport(s3)
+def snapshot_bytes(payload):
     # Unknown numeric cells are explicit nulls in JSON evidence; preserve the
     # original CSV separately. Non-finite optional Greeks must not prevent a
     # valid publication of unrelated, qualified public price/skew readings.
@@ -76,8 +74,14 @@ def publish_snapshot(s3, bucket, payload, csv_bytes):
         if isinstance(value, (list, tuple)):
             return [json_value(item) for item in value]
         return value
-    evidence_payload = json.dumps(json_value(payload), default=str, allow_nan=False,
+    return json.dumps(json_value(payload), default=str, allow_nan=False,
                                   sort_keys=True, separators=(",", ":")).encode()
+
+
+def publish_snapshot(s3, bucket, payload, csv_bytes):
+    started = time.monotonic()
+    transport = publication_transport(s3)
+    evidence_payload = snapshot_bytes(payload)
     publisher = PublicationLog(transport, bucket, source="collector-chain", instrument=payload["symbol"],
                                owner="market_data.live_market", outputs=OUTPUTS)
     try:
