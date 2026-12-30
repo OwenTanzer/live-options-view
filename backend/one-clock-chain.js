@@ -32,7 +32,12 @@ export function projectChainCsv(text,instrument,session) {
     if(!['call','put'].includes(raw.Type) || !validSession(raw.Expiration)) throw new Error('invalid contract');
     if(raw.Symbol && raw.Symbol!==instrument) throw new Error('wrong underlying');
     const row=Object.fromEntries(numbers.map(name=>[name,finite(raw[name])]));
-    if(!(row.Strike>0) || row.OpenInterest===null || row.OpenInterest<0) throw new Error('invalid strike or interest');
+    if(!(row.Strike>0)) throw new Error('invalid strike');
+    // Empty cells mean unobserved. A malformed count must still fail closed.
+    for(const name of ['OpenInterest','Volume']) {
+      if(!header.includes(name) || raw[name]==='') continue;
+      if(!/^\d+(?:\.0+)?$/.test(raw[name]) || !Number.isSafeInteger(row[name])) throw new Error('invalid count');
+    }
     let optionSymbol=null;
     if(raw.OptionSymbol) {
       const compact=raw.OptionSymbol.replaceAll(' ','');

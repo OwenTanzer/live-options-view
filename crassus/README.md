@@ -230,6 +230,15 @@ anchor. `StrategyContext.account_alias` carries the runner's account identity;
 behavior, including two same-band accounts and one different-band account in
 one process.
 
+**Missing open interest.** PCR and Max Pain require observed contract counts
+on both sides of every strike. Fixed and adaptive skew check only the selected
+window. A reported zero is valid. Incomplete counts produce an unavailable
+reading before a strategy can record an OI observation or act on its direction.
+An incomplete board cannot rearm a Max Pain episode. Independent premium,
+time, risk and flatten exits still apply. Shared price-only strategies may
+continue to record valid prices. Older numeric zeros cannot be distinguished
+from fabricated zeros by this guard. Preserve historical evidence separately.
+
 **Absolute OI Skew** is a separate QQQ paper account using the same registered
 strategy as OI Skew. The loader inherits the parent account's effective
 parameters, then sets the minimum movement from the session-start imbalance

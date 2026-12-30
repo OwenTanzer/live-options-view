@@ -279,6 +279,29 @@ function ibitPayload(over = {}) {
   assert.match(ad('meta').textContent, / · session closed$/);
   checks += 5;
 }
+{ // In-band null, missing leg and observed zero have different meanings.
+  const { m, ad } = harness();
+  const rows = chain([25, 25.5, 26, 26.5, 27, 27.5].map(k => [k, 10, 10]));
+  const show = () => m.IBIT.update(ibitPayload({ rows, underlying_price: 26.5 }), NOW);
+  rows[0].OpenInterest = null; // outside the adaptive window
+  assert.equal(computeAdaptiveOiSkew(rows, 26.5).imbalance, 0);
+  checks++;
+  for (const side of ['put', 'call']) {
+    const leg = rows.find(r => r.Strike === 26.5 && r.Type === side);
+    leg.OpenInterest = 0;
+    show();
+    assert.equal(ad('value').textContent, side === 'put' ? '+0.111' : '−0.111');
+    leg.OpenInterest = null;
+    show();
+    assert.equal(ad('value').textContent, '—');
+    assert.equal(ad('marker').hidden, true);
+    assert.equal(ad().dataset.lean, 'none');
+    assert.match(ad('detail').textContent, /missing inside the adaptive window/);
+    assert.equal(computeAdaptiveOiSkew(rows.filter(r => r !== leg), 26.5).ok, false);
+    leg.OpenInterest = 10;
+    checks += 6;
+  }
+}
 { // insufficient coverage: no adaptive value, published reading still shown
   const { m, ad, e } = harness();
   m.IBIT.update(ibitPayload({ rows: chain([[39, 336, 4472], [40, 10, 0], [38, 0, 5]]) }), NOW);

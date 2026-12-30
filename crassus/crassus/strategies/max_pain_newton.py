@@ -10,6 +10,8 @@ VERSION = "1.0.0"
 
 
 def decide(ctx: StrategyContext) -> Decision:
+    if ctx.session_phase == "open" and max_pain.incomplete_oi(ctx.snapshot.rows):
+        return Decision.no_trade(max_pain.INCOMPLETE_OI, STRATEGY_ID, VERSION)
     # Both accounts use the same QQQ observation history. Also warm the series
     # while holding positions and on quiet pin boards for standalone replay.
     signal, source_error = momentum_qqq.observe_signal(ctx)
