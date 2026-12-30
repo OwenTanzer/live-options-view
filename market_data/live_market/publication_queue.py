@@ -15,8 +15,8 @@ from datetime import datetime, timedelta, timezone
 
 from ..overview.readings import finish_publication, readings_digest
 from .config import log
-from .one_clock import publish_snapshot
-from .publications import EVIDENCE_BYTES, _missing
+from .one_clock import OUTPUTS, project_snapshot, publish_snapshot, snapshot_bytes
+from .publications import ENTRY_BYTES, EVIDENCE_BYTES, PublicationLog, digest, snapshot_publication_id, _missing
 from .state import UNDERLYING_SESSIONS
 
 
@@ -90,7 +90,67 @@ class PublicationQueue:
         self.wake.set()
         return True
 
-    def _admit(self, store, key, raw, snapshot_key):
+    @staticmethod
+    def _attempt(value, payload):
+        if not isinstance(value, str):
+            raise ValueError("invalid publication attempt")
+        stamp = datetime.fromisoformat(value)
+        if (stamp.tzinfo is None or stamp.utcoffset() != timedelta(0)
+                or not datetime.fromisoformat(payload["timestamp"]) <= stamp <= datetime.now(timezone.utc)):
+            raise ValueError("invalid publication attempt")
+        return stamp
+
+    def _completed(self, store, raw, final):
+        record = json.loads(final)
+        if "one_clock_publication" not in record:
+            return False
+        pending = json.loads(raw)
+        payload, expected = pending["payload"], pending["provenance"]
+        key = payload["snapshot_key"]
+        ref = record["one_clock_publication"]
+        if (not isinstance(ref, dict) or type(ref.get("sequence")) is not int
+                or payload["symbol"] != self.lane.symbol or record.get("snapshot_key") != key):
+            raise ValueError("unrelated publication receipt")
+        log_reader = PublicationLog(store, self.bucket, source="collector-chain", instrument=self.lane.symbol,
+                                    owner="market_data.live_market", outputs=OUTPUTS)
+        seq = ref["sequence"]
+        entry_key = log_reader.key(seq)
+        entry_raw, _ = read(store, self.bucket, entry_key, ENTRY_BYTES)
+        entry = log_reader._validate_entry(entry_raw, seq)
+        pid = snapshot_publication_id(key)
+        if (ref != {"stream": log_reader.stream, "sequence": seq, "key": entry_key,
+                    "digest": digest(entry_raw), "publicationId": pid}
+                or entry["publicationId"] != pid or len(entry["evidence"]) != 2):
+            raise ValueError("publication receipt identity mismatch")
+        if "first_attempt_at" in pending:
+            readings = payload["market_readings"]
+            stamp = self._attempt(record["market_readings"][0]["published_at"], payload)
+            finish_publication(readings, published_at=stamp, status="published")
+            expected["market_readings"] = readings
+            payload["market_readings_digest"] = expected["market_readings_digest"] = readings_digest(readings)
+        projected, created = log_reader._records(project_snapshot(payload), payload["timestamp"])
+        csv, evidence = entry["evidence"]
+        if (entry["records"] != projected or entry["createdAt"] != created
+                or csv["schema"] != "collector.snapshot.csv.v1" or csv["sha256"] != pending["csv_sha256"]
+                or evidence["schema"] != "collector.snapshot.payload.v1"
+                or evidence["sha256"] != digest(snapshot_bytes(payload))):
+            raise ValueError("publication evidence mismatch")
+        for blob in (csv, evidence):
+            data, _ = read(store, self.bucket, blob["key"], EVIDENCE_BYTES)
+            if len(data) != blob["bytes"] or digest(data) != blob["sha256"]:
+                raise ValueError("publication blob mismatch")
+        published = record["latest_published_at"]
+        if published is not None:
+            self._attempt(published, payload)
+        expected["latest_published_at"] = published
+        expected["one_clock_publication"] = ref
+        expected["publication"] = {"status": "published" if published else "committed",
+                                   "reason": None if published else "newer_latest_exists"}
+        if encode(expected) != final:
+            raise ValueError("capture provenance mismatch")
+        return True
+
+    def _admit(self, store, key, raw, snapshot_key, *, verify=False):
         try:
             store.put_object(Bucket=self.bucket, Key=key, Body=raw,
                                ContentType="application/json", IfNoneMatch="*")
@@ -104,15 +164,20 @@ class PublicationQueue:
                 # Another in-flight wake may already have finished this job.
                 meta_key = snapshot_key[:-4] + ".provenance.json"
                 final, _ = read(store, self.bucket, meta_key, EVIDENCE_BYTES)
-                receipt = json.loads(final)
-                if receipt.get("snapshot_key") == snapshot_key and receipt.get("one_clock_publication"):
+                if self._completed(store, raw, final):
                     return
                 raise
             restored = json.loads(existing)
-            if "first_attempt_at" in restored:
+            if restored.get("first_attempt_at") is not None:
+                self._attempt(restored["first_attempt_at"], restored["payload"])
                 restored["first_attempt_at"] = None
             if encode(restored) != raw:
                 raise ValueError("pending snapshot collision")
+        else:
+            if verify:
+                saved, _ = read(store, self.bucket, key, 2 * EVIDENCE_BYTES)
+                if saved != raw:
+                    raise ValueError("spool admission readback mismatch")
 
     def publish_oldest(self):
         page = self.s3.list_objects_v2(Bucket=self.bucket, Prefix=self.prefix, MaxKeys=1)
@@ -131,16 +196,9 @@ class PublicationQueue:
                         raise
                     completed = False
                 else:
-                    record = json.loads(meta)
-                    completed = record.get("snapshot_key") == csv_key and record.get("one_clock_publication")
+                    completed = self._completed(self.s3, raw, meta)
                 if not completed:
-                    self._admit(self.s3, key, raw, csv_key)
-                    saved, _ = read(self.s3, self.bucket, key, 2 * EVIDENCE_BYTES)
-                    restored = json.loads(saved)
-                    if "first_attempt_at" in restored:
-                        restored["first_attempt_at"] = None
-                    if encode(restored) != raw:
-                        raise ValueError("spool admission readback mismatch")
+                    self._admit(self.s3, key, raw, csv_key, verify=True)
                 with self._spool_connection() as db:
                     db.execute("DELETE FROM pending WHERE key = ? AND body = ?", (key, raw))
                 return True
@@ -168,7 +226,7 @@ class PublicationQueue:
                 self.s3.put_object(Bucket=self.bucket, Key=key, Body=encode(pending),
                                    ContentType="application/json", IfMatch=metadata["ETag"])
             readings = payload["market_readings"]
-            finish_publication(readings, published_at=datetime.fromisoformat(pending["first_attempt_at"]),
+            finish_publication(readings, published_at=self._attempt(pending["first_attempt_at"], payload),
                                status="published")
             provenance["market_readings"] = readings
             payload["market_readings_digest"] = provenance["market_readings_digest"] = readings_digest(readings)
