@@ -20,6 +20,7 @@ import tempfile
 import time
 import uuid
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -383,6 +384,107 @@ def upload_file_verified(
     return {"key": key, "bytes": size, "sha256": sha256_file(path)}
 
 
+class SegmentConflict(RuntimeError):
+    """Keep a changed source or quarantined candidate for reconciliation."""
+
+
+def segment_identity(path):
+    import stat
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise SegmentConflict("not a regular segment")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def retire_segment(path, identity, digest):
+    # Never unlink the public spool name. A replacement between lstat and
+    # rename is quarantined, rechecked and retained on any discrepancy.
+    if segment_identity(path) != identity:
+        raise SegmentConflict("segment replaced before retirement")
+    private = Path(tempfile.mkdtemp(dir=path.parent, prefix=".verify-"))
+    candidate = private / path.name
+    try:
+        path.rename(candidate)
+        if (segment_identity(candidate) != identity or sha256_file(candidate) != digest
+                or segment_identity(candidate) != identity):
+            raise SegmentConflict("quarantined segment changed")
+        candidate.unlink()
+    finally:
+        if not any(private.iterdir()):
+            private.rmdir()
+    if os.path.lexists(path):
+        raise SegmentConflict("new segment at prior spool name")
+
+
+def retire_empty(path):
+    identity = segment_identity(path)
+    digest = sha256_file(path)
+    with gzip.open(path, "rb") as stream:
+        if stream.read(1):
+            raise SegmentConflict("nonempty replacement")
+    retire_segment(path, identity, digest)
+
+
+def _create_segment_object(client, bucket, key, body, **options):
+    try:
+        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", **options)
+    except Exception as exc:
+        # A retry after an ambiguous completion may find the original object.
+        # Never replace it. Only exact readback can establish success.
+        response = getattr(exc, "response", {}) or {}
+        if (response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 412
+                and response.get("Error", {}).get("Code") not in ("412", "PreconditionFailed")):
+            raise
+
+
+def _verify_segment_bytes(client, bucket, key, size, digest):
+    stream = client.get_object(Bucket=bucket, Key=key)["Body"]
+    actual = hashlib.sha256()
+    remaining = size
+    try:
+        while remaining:
+            chunk = stream.read(min(remaining, 1 << 20))
+            if not chunk or len(chunk) > remaining:
+                raise RuntimeError("segment readback length mismatch")
+            actual.update(chunk)
+            remaining -= len(chunk)
+        if stream.read(1) or actual.hexdigest() != digest:
+            raise RuntimeError("segment readback mismatch")
+    finally:
+        stream.close()
+
+
+def verify_segment_receipt(client, bucket, key, path, digest):
+    size = path.stat().st_size
+    _verify_segment_bytes(client, bucket, key, size, digest)
+    artifact = {"key": key, "bytes": size, "sha256": digest}
+    receipt_key = key + ".receipt.json"
+    data = json.dumps({"schema": "tradier.segment.v1", **artifact},
+                      sort_keys=True, separators=(",", ":")).encode()
+    _create_segment_object(client, bucket, receipt_key, data, ContentType="application/json")
+    _verify_segment_bytes(client, bucket, receipt_key, len(data), hashlib.sha256(data).hexdigest())
+    if sha256_file(path) != digest:
+        raise RuntimeError("segment changed during upload")
+    return {**artifact, "receipt_key": receipt_key}
+
+
+def upload_segment_verified(
+    client: Any,
+    bucket: str,
+    path: Path,
+    key: str,
+    content_type: str,
+    content_encoding: str | None = None,
+) -> dict[str, Any]:
+    digest = sha256_file(path)
+    extra = {"ContentType": content_type}
+    if content_encoding:
+        extra["ContentEncoding"] = content_encoding
+    with path.open("rb") as stream:
+        _create_segment_object(client, bucket, key, stream, **extra)
+    return verify_segment_receipt(client, bucket, key, path, digest)
+
+
 class Stats:
     def __init__(self) -> None:
         self.counts: Counter[str] = Counter()
@@ -526,7 +628,7 @@ class SegmentWriter:
 
     def _open(self) -> None:
         self.path = self.directory / f"normalized-events-part-{self.index:03d}.ndjson.gz"
-        self.handle = gzip.open(self.path, "wt", encoding="utf-8")
+        self.handle = gzip.open(self.path, "xt", encoding="utf-8")
         self.records = 0
         self.opened_at = self.clock()
 
@@ -542,16 +644,17 @@ class SegmentWriter:
         self.handle.close()
         if self.records:
             key = f"{self.prefix}/{self.path.name}"
+            identity = segment_identity(self.path)
             upload_started = self.clock()
-            artifact = upload_file_verified(
+            artifact = upload_segment_verified(
                 self.r2, self.bucket, self.path, key, "application/x-ndjson", "gzip"
             )
             artifact["upload_seconds"] = round(self.clock() - upload_started, 3)
             artifact["records"] = self.records
+            retire_segment(self.path, identity, artifact["sha256"])
             self.artifacts.append(artifact)
-            self.path.unlink()
         elif self.path.exists():
-            self.path.unlink()
+            retire_empty(self.path)
         self.handle = None
         self.path = None
         if not final:
@@ -676,6 +779,17 @@ def json_artifact(
     return put_bytes_verified(r2, bucket, key, body, "application/json")
 
 
+@contextmanager
+def _probe_spool():
+    # A failed readback must survive unwinding the one-shot probe too.
+    path = Path(tempfile.mkdtemp(prefix="moo144-", dir=os.getenv("MOO144_SPOOL_DIR") or None))
+    try:
+        yield path
+    finally:
+        if not any(path.iterdir()):
+            path.rmdir()
+
+
 def main() -> int:
     token = os.getenv("TRADIER_TOKEN")
     if not token:
@@ -732,7 +846,7 @@ def main() -> int:
     }), flush=True)
 
     stats = Stats()
-    with tempfile.TemporaryDirectory(prefix="moo144-") as tmp:
+    with _probe_spool() as tmp:
         writer = SegmentWriter(
             Path(tmp), prefix, r2, bucket, checkpoint_seconds
         )

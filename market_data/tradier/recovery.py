@@ -2,8 +2,7 @@
 
 A restarted process must know, per segment name, whether R2 already holds
 exactly this content before deleting local evidence. Content identity is
-verified (downloading and hashing when the listing ETag alone cannot establish
-it), never assumed. A stale date's leftover spool is recovered under its own
+verified by downloading and hashing every local match and its receipt, never assumed. A stale date's leftover spool is recovered under its own
 archive prefix, never under today's.
 """
 
@@ -38,31 +37,15 @@ def _is_readable_gzip_ndjson(path: Path) -> bool:
 def _remote_content_matches(
     r2: Any, bucket: str, key: str, local_path: Path, remote_item: dict[str, Any],
 ) -> bool:
-    """Verify local file content against the durable remote object.
-
-    Always returns a definitive True/False -- unknown identity must never
-    authorize deletion. When the listing's ETag is a plain MD5 (the normal
-    case for our single-part uploads) it's compared directly. When it
-    isn't (e.g. a multipart upload, or missing), the listing alone can't
-    establish identity, so the actual remote bytes are fetched and hashed
-    instead of trusting the upload's own historical verification.
-    """
-    import hashlib
-    local_digest = hashlib.md5()
-    with local_path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            local_digest.update(chunk)
-    local_hex = local_digest.hexdigest()
-
-    etag = str(remote_item.get("ETag") or "").strip('"')
-    if etag and "-" not in etag:
-        return local_hex == etag
-
+    """Never authorize unlink from a listing or a historical ETag."""
+    from .probe import sha256_file, verify_segment_receipt
+    if remote_item.get("Key") != key:
+        return False
     try:
-        remote_bytes = r2.get_object(Bucket=bucket, Key=key)["Body"].read()
+        verify_segment_receipt(r2, bucket, key, local_path, sha256_file(local_path))
+        return True
     except Exception:
-        return False  # can't verify -- never delete on an unverifiable identity
-    return local_hex == hashlib.md5(remote_bytes).hexdigest()
+        return False
 
 
 def reconcile_existing_segments(
@@ -106,13 +89,21 @@ def reconcile_existing_segments(
     resume: list[Path] = []
     needs_review: list[str] = []
     if spool_dir.exists():
+        from .probe import segment_identity, sha256_file, verify_segment_receipt, retire_segment
+        for held in spool_dir.glob(".verify-*/*.ndjson.gz"):
+            needs_review.append(f"{held.name}: quarantined segment requires review")
         for path in sorted(spool_dir.glob("*.ndjson.gz")):
             remote = uploaded.get(path.name)
             if remote is not None:
                 key = f"{prefix}/{path.name}"
-                if _remote_content_matches(r2, bucket, key, path, remote):
-                    path.unlink(missing_ok=True)
-                else:
+                try:
+                    if remote.get("Key") != key:
+                        raise ValueError("segment key mismatch")
+                    identity = segment_identity(path)
+                    digest = sha256_file(path)
+                    verify_segment_receipt(r2, bucket, key, path, digest)
+                    retire_segment(path, identity, digest)
+                except Exception:
                     needs_review.append(f"{path.name}: local content differs from archived object of the same name")
                 continue
             if _is_readable_gzip_ndjson(path):
