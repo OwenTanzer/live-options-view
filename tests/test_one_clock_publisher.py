@@ -364,8 +364,57 @@ class PendingQueueTests(unittest.TestCase):
                 def lost_ack(key):
                     if key.startswith(q.prefix) or "/entries/" in key:
                         raise StoreError("LostAck")
+                with q._spool_connection() as db:
+                    original = db.execute("SELECT key,body FROM pending").fetchone()
+
+                def assert_pending():
+                    with q._spool_connection() as db:
+                        self.assertEqual(db.execute("SELECT key,body FROM pending").fetchall(), [original])
+
+                initial = s.data[sidekey]
+                s.data[sidekey] = json.dumps({"snapshot_key": waiting["snapshot_key"],
+                                              "one_clock_publication": {"wrong": "unrelated"}}).encode()
+                with self.assertRaisesRegex(ValueError, "unrelated publication"):
+                    q.publish_oldest()
+                assert_pending()
+                s.before = reject_admission
+                with self.assertRaisesRegex(ValueError, "unrelated publication"):
+                    q._admit(s, *original, waiting["snapshot_key"])
+                assert_pending()
+                s.before = None
+                s.data[sidekey] = initial
+
+                def bad_clock(key):
+                    item = json.loads(s.data[key])
+                    item["first_attempt_at"] = "garbage"
+                    s.data[key] = json.dumps(item, separators=(",", ":")).encode()
+                s.after = bad_clock
+                with self.assertRaisesRegex(ValueError, "spool admission readback"):
+                    q.publish_oldest()
+                assert_pending()
+                s.after = None
+                with self.assertRaises(ValueError):
+                    q.publish_oldest()
+                assert_pending()
+                s.data.pop(original[0])
+
+                def corrupt_admission(key):
+                    if key.startswith(q.prefix):
+                        s.data[key] = b"{}"
+                s.after = corrupt_admission
+                with self.assertRaisesRegex(ValueError, "spool admission readback"):
+                    q.publish_oldest()
+                with q._spool_connection() as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM pending").fetchone()[0], 1)
+                s.data.pop(next(k for k in s.data if k.startswith(q.prefix)))
                 s.after = lost_ack
                 self.assertTrue(q.publish_oldest())  # durable admission, even on lost ack
+                # Replay a local leftover against an already advanced remote job.
+                with q._spool_connection() as db:
+                    db.execute("INSERT INTO pending VALUES (?,?)", original)
+                advanced = json.loads(s.data[original[0]])
+                advanced["first_attempt_at"] = published.isoformat()
+                s.data[original[0]] = json.dumps(advanced, separators=(",", ":")).encode()
                 class Clock(datetime):
                     @classmethod
                     def now(cls, tz=None):
@@ -373,8 +422,30 @@ class PendingQueueTests(unittest.TestCase):
                 s.after = None
                 with patch("market_data.live_market.publication_queue.datetime", Clock):
                     self.assertTrue(queue().publish_oldest())
+                    with q._spool_connection() as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM pending").fetchone()[0], 0)
+                    self.assertTrue(queue().publish_oldest())
                     self.assertFalse(queue().publish_oldest())
                 final = json.loads(s.data[sidekey])
+                # A restart must prove the exact immutable publication before
+                # retiring a leftover local row. A matching key alone is insufficient.
+                with q._spool_connection() as db:
+                    db.execute("INSERT INTO pending VALUES (?,?)", original)
+                committed = s.data[sidekey]
+                s.data[sidekey] = json.dumps({**final, "constructed_at": "wrong"}).encode()
+                with self.assertRaises(ValueError):
+                    queue().publish_oldest()
+                assert_pending()
+                s.data[sidekey] = committed
+                entry_key = final["one_clock_publication"]["key"]
+                saved_entry = s.data.pop(entry_key)
+                with self.assertRaises(StoreError):
+                    queue().publish_oldest()
+                assert_pending()
+                s.data[entry_key] = saved_entry
+                with patch("market_data.live_market.publication_queue.datetime", Clock):
+                    self.assertTrue(queue().publish_oldest())
+                    self.assertFalse(queue().publish_oldest())
                 market._put_snapshot_provenance(s, waiting, create_only=True)
                 self.assertEqual(json.loads(s.data[sidekey]), final)
                 entries = [key for key in s.data if "/entries/" in key]
@@ -483,6 +554,13 @@ class PendingQueueTests(unittest.TestCase):
         with self.assertRaises(StoreError):
             queue.publish_oldest()
         first = json.loads(s.data[us.latest_key])
+        def corrupt_sidecar(key):
+            if key.endswith(".provenance.json"):
+                s.data[key] = b"!" + s.data[key][1:]
+        s.after = corrupt_sidecar
+        with self.assertRaisesRegex(ValueError, "provenance readback"):
+            queue.publish_oldest()
+        self.assertEqual(len([k for k in s.data if k.startswith(queue.prefix)]), 2)
         s.after = None
         self.assertTrue(queue.publish_oldest())
         self.assertTrue(queue.publish_oldest())

@@ -16,11 +16,16 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
-from ._probe import upload_file_verified
+from .probe import (SegmentConflict, retire_empty, retire_segment, segment_identity,
+                    upload_segment_verified)
 
 
 class SpoolExhausted(RuntimeError):
     """Raised when the upload spool has grown past its configured cap."""
+
+
+def held_size(directory):
+    return sum(p.lstat().st_size for p in directory.glob(".verify-*/*.ndjson.gz"))
 
 
 class Uploader:
@@ -50,6 +55,9 @@ class Uploader:
         self.lock = threading.RLock()
         self.artifacts: list[dict[str, Any]] = []
         self.failures = 0
+        self.held_bytes = 0
+        self.retiring_bytes = 0
+        self.blocked = False
         self.overloaded = False
         self.peak_spool_bytes = 0
         self._stop = False
@@ -58,14 +66,14 @@ class Uploader:
     def spool_bytes(self) -> int:
         total = 0
         with self.lock:
-            for path in self.queue:
-                # The upload thread unlinks a finished segment before taking the
-                # lock to dequeue it; a vanished file is uploaded, not an error.
+            for index, path in enumerate(self.queue):
+                # Keep the in-flight charge through the private rename.
                 try:
-                    total += path.stat().st_size
+                    size = path.stat().st_size
                 except FileNotFoundError:
-                    pass
-        return total
+                    size = 0
+                total += max(size, self.retiring_bytes) if index == 0 else size
+            return total + self.held_bytes
 
     def enqueue(self, path: Path) -> None:
         with self.lock:
@@ -86,22 +94,33 @@ class Uploader:
             while True:
                 try:
                     key = f"{self.prefix}/{path.name}"
-                    artifact = upload_file_verified(
+                    identity = segment_identity(path)
+                    artifact = upload_segment_verified(
                         self.r2, self.bucket, path, key, "application/x-ndjson", "gzip"
                     )
                     # Only read the file for a record count once the upload
                     # has actually succeeded -- not on every failed retry.
                     artifact["records"] = count_ndjson_gz_records_local(path)
-                    self.artifacts.append(artifact)
-                    path.unlink(missing_ok=True)
                     with self.lock:
+                        self.retiring_bytes = identity[2]
+                    retire_segment(path, identity, artifact["sha256"])
+                    self.artifacts.append(artifact)
+                    with self.lock:
+                        self.retiring_bytes = 0
                         self.queue.popleft()
                         if self.spool_bytes() <= self.max_spool_bytes:
                             self.overloaded = False
                     break
-                except Exception:
+                except Exception as error:
                     self.failures += 1
                     attempt += 1
+                    if isinstance(error, SegmentConflict) or attempt >= 4:
+                        with self.lock:
+                            self.blocked = True
+                            self.retiring_bytes = 0
+                            self.held_bytes = held_size(path.parent)
+                            self.peak_spool_bytes = max(self.peak_spool_bytes, self.spool_bytes())
+                        return
                     delay = min(2 ** attempt, 30)
                     self.sleeper(delay)
 
@@ -144,11 +163,13 @@ class SegmentSpool:
         self.handle: Any = None
         self.segment_records: dict[str, int] = {}
         self.spool_dir.mkdir(parents=True, exist_ok=True)
+        with self.uploader.lock:
+            self.uploader.held_bytes = held_size(self.spool_dir)
         self._open()
 
     def _open(self) -> None:
         self.path = self.spool_dir / f"{self.owner_id}-part-{self.index:04d}.ndjson.gz"
-        self.handle = gzip.open(self.path, "wt", encoding="utf-8")
+        self.handle = gzip.open(self.path, "xt", encoding="utf-8")
         self.records = 0
         self.opened_at = self.clock()
 
@@ -158,6 +179,8 @@ class SegmentSpool:
     def write(self, event: dict[str, Any]) -> None:
         total_outstanding = self.uploader.spool_bytes() + self._current_size()
         self.uploader.peak_spool_bytes = max(self.uploader.peak_spool_bytes, total_outstanding)
+        if self.uploader.blocked:
+            raise SpoolExhausted("upload retries exhausted or segment changed")
         if total_outstanding > self.uploader.max_spool_bytes:
             self.uploader.overloaded = True
             raise SpoolExhausted(
@@ -178,7 +201,7 @@ class SegmentSpool:
             self.segment_records[self.path.name] = self.records
             self.uploader.enqueue(self.path)
         elif self.path.exists():
-            self.path.unlink()
+            retire_empty(self.path)
         self.handle = None
         self.path = None
         if not final:

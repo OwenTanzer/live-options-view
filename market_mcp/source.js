@@ -27,6 +27,7 @@ const KEYS = [
   'manifest\\.json',
   'raw/weekly/\\d{8}/qqq_chain_\\d{8}_\\d{12}\\.csv',
   'crypto/latest\\.json',
+  'intraday/overview_history_v1\\.json',
   'intraday/(?:spy/)?latest\\.json',
   'intraday/(?:prices|health|price_lane_health|treasury_curve)\\.json',
   'baselines/(?:qqq|spy)_rvol_buckets\\.json',

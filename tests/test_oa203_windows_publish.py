@@ -411,7 +411,7 @@ class ReadbackAndBudget(unittest.TestCase):
             pub.publish_window(self.root, KIND, WINDOW_ID, self.backend, now=NOW)
         self.assertNotIn(f"{prefix}/latest.json", self.backend.objects)
 
-    def test_retention_deletes_expired_windows(self):
+    def test_retention_preserves_expired_windows(self):
         old_prefix = "oa203/windows/oa203-windows-v1/overnight/overnight-2026-10-01_2026-10-02"
         old = datetime(2026, 6, 1, tzinfo=timezone.utc)
         for key in (f"{old_prefix}/summary.json", f"{old_prefix}/rankings.csv",
@@ -420,8 +420,12 @@ class ReadbackAndBudget(unittest.TestCase):
             self.backend.set_mtime(key, old)
         result = pub.publish_window(self.root, KIND, WINDOW_ID, self.backend, now=NOW)
         self.assertEqual(result["status"], "published")
-        for key in list(self.backend.objects):
-            self.assertFalse(key.startswith(old_prefix + "/"), key)
+        report = pub.clean_and_reserve(self.backend, KIND, WINDOW_ID, "rev_" + "a" * 64,
+                                       pub.WindowBudget(), NOW, dry_run=True)
+        self.assertEqual(report["held_objects"], 4)
+        self.assertEqual(report["expired_objects"], 0)
+        self.assertEqual(report["would_delete"], [])
+        self.assertEqual(sum(k.startswith(old_prefix + "/") for k in self.backend.objects), 4)
 
     def test_revision_budget_exhausted(self):
         prefix = f"oa203/windows/oa203-windows-v1/{KIND}/{WINDOW_ID}"

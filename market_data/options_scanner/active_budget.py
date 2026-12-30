@@ -57,15 +57,8 @@ def clean_and_reserve(client, bucket, day, sweep, now=None):
     cutoff = now - timedelta(days=RETENTION_DAYS)
     expired = [o for o in objects if o["day"] >= POLICY_START
                and o["day"] < cutoff.date() and o["LastModified"] < cutoff]
-    for offset in range(0, len(expired), 1000):
-        result = client.delete_objects(Bucket=bucket, Delete={
-            "Objects": [{"Key": o["Key"]} for o in expired[offset:offset+1000]], "Quiet": True})
-        if result.get("Errors"):
-            raise ValueError("active retention cleanup failed")
-    if expired:
-        objects = inventory(client, bucket)
-        if any(o["Key"] in {x["Key"] for x in expired} for o in objects):
-            raise ValueError("active retention deletion not verified")
+    # Age is diagnostic only. Charge all retained bytes and reservations
+    # until each issued generation has durable, replayable evidence.
     tokens = [o for o in objects if TOKEN.fullmatch(o["relative"])]
     # Charge the full permitted generation even if a failed upload left no bytes.
     # Plus actual bytes: conservative double accounting also covers legacy data.
@@ -92,7 +85,7 @@ def clean_and_reserve(client, bucket, day, sweep, now=None):
             raise
         return {"reservation": key, "retention_days": RETENTION_DAYS,
                 "charged_bytes_before": charged, "max_bytes": MAX_BYTES,
-                "expired_objects": len(expired), "attempt": attempt}
+                "expired_objects": 0, "held_objects": len(expired), "attempt": attempt}
     raise ValueError("active remote retry budget exhausted")
 
 def constrain_builder():

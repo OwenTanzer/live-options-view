@@ -327,8 +327,21 @@ def fetch_treasury():
         response = requests.get(TREASURY_URL, params={'data': 'daily_treasury_yield_curve',
             'field_tdr_date_value': str(year)}, timeout=20)
         response.raise_for_status()
+        # Treasury can return an empty Atom feed before January's first close.
+        # Only skip a metadata-only feed. An error document or unusable entry
+        # must still fail even if December has a valid observation.
+        root = ElementTree.fromstring(response.content)
+        atom = '{http://www.w3.org/2005/Atom}'
+        metadata = {atom + tag for tag in ('title', 'id', 'updated', 'link', 'author',
+                                            'category', 'generator', 'subtitle', 'rights', 'icon', 'logo')}
+        if (root.tag == atom + 'feed' and not (root.text or '').strip()
+                and all(child.tag in metadata and not (child.tail or '').strip() for child in root)
+                and not any(node.tag.split('}')[-1] in ('entry', 'properties', 'error') for node in root.iter())):
+            continue
         rows.append(treasury_observation(response.content, now.isoformat()))
         documents.append(response.content)
+    if not rows:
+        raise ValueError('no dated Treasury observations')
     # The curve is an extra: a problem here must not cost the UST2Y row.
     try:
         curve = treasury_curve(documents, now.isoformat())

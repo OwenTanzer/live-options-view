@@ -47,9 +47,7 @@ price. ``current_prediction`` still only ever returns the
 latest estimate as of a cutoff, and a reader that wants the
 live next-hour estimate must check that the returned row's
 target hour has not passed — see :func:`current_prediction`.
-The file keeps up to 7 days of past predictions, then prunes
-the oldest; the retention window is a bound on file size, not
-a retraction.
+The file retains issued predictions pending verified archival.
 """
 
 from __future__ import annotations

@@ -131,7 +131,7 @@ class Activation(unittest.TestCase):
             import json
             return json.loads(self.body)['days']
 
-    def _refresh(self, state, documents, now):
+    def _refresh(self, state, documents, now, *, with_row=False):
         """One daily download at ``now``; returns the years requested."""
         class Clock(datetime):
             @classmethod
@@ -144,8 +144,34 @@ class Activation(unittest.TestCase):
             response.content = documents[params['field_tdr_date_value']]
             return response
         with patch.object(sources, '_CURVE', state), patch.object(sources, 'datetime', Clock), patch.object(sources.requests, 'get', get):
+            row = sources.fetch_treasury()
+        return (requested, row) if with_row else requested
+
+    def test_january_empty_atom_keeps_december_date_until_first_new_observation(self):
+        state = {"latest": None, "published": None}
+        empty = b'<feed xmlns="http://www.w3.org/2005/Atom"><title>Rates</title></feed>'
+        docs = {"2027": empty, "2026": self._xml(("2026-12-31", {"BC_2YEAR": "4.2"}))}
+        years, row = self._refresh(state, docs, datetime(2027, 1, 1, tzinfo=timezone.utc), with_row=True)
+        self.assertEqual(years, ["2027", "2026"])
+        self.assertEqual((row["observation_date"], row["price"]), ("2026-12-31", 4.2))
+        self.assertEqual(state["latest"]["days"][-1]["date"], "2026-12-31")
+        docs["2027"] = self._xml(("2027-01-04", {"BC_2YEAR": "4.3"}))
+        _, row = self._refresh(state, docs, datetime(2027, 1, 5, tzinfo=timezone.utc), with_row=True)
+        self.assertEqual((row["observation_date"], row["price"]), ("2027-01-04", 4.3))
+        self.assertEqual(row["reference"]["observation_date"], "2026-12-31")
+        self.assertEqual(state["latest"]["days"][-1]["date"], "2027-01-04")
+
+    def test_treasury_empty_is_not_an_error_or_malformed_feed(self):
+        empty = b'<feed xmlns="http://www.w3.org/2005/Atom"/>'
+        now = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        old = self._xml(("2026-12-31", {"BC_2YEAR": "4.2"}))
+        for new, prior in [(empty, empty), (b'<html/>', old), (b'<feed', old),
+                           (empty.replace(b'/>', b'><entry/></feed>'), old),
+                           (empty.replace(b'/>', b'><error/></feed>'), old)]:
+            with self.subTest(new=new), self.assertRaises((ValueError, sources.ElementTree.ParseError)):
+                self._refresh({}, {"2027": new, "2026": prior}, now)
+        with patch.object(sources.requests, "get", side_effect=TimeoutError), self.assertRaises(TimeoutError):
             sources.fetch_treasury()
-        return requested
 
     def test_february_rollover_and_restart_keep_forty_days_without_extra_requests(self):
         # CM-32's review case: the same latest observation on Jan 31 and Feb 1 shrank 40 days to 21.

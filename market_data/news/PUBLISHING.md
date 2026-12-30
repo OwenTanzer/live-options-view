@@ -293,9 +293,61 @@ distinct buckets (or distinct non-nested directories locally), configured throug
   source count (estimate). Review at the end of the pilot.
 - **Public views:** the live generation (the last 7 UTC dates) plus reader-protected generations for
   at least 45 min after they are replaced (see "Generations"); bounded by the 6,300-page cap.
-- **Snapshots:** the last 3 published generations, in the private store. The live generation and its
-  predecessor are never pruned.
-- **Receipts:** one per publish, restore and withdrawal, kept for the pilot.
+- **Snapshots:** keep the configured window in the private store (five on the
+  incumbent host). Protect the live generation and its predecessor.
+- **Historical builds:** before rotation the candidate preserves at most one
+  eligible snapshot per publish under `news/v1/publish/builds/v1/<gen>/<sha256>.gz`.
+  The digest covers the exact snapshot manifest. The compressed stream contains
+  its four-byte big-endian length, original manifest bytes and each original
+  file in sorted key order. The manifest supplies lengths, hashes, creation
+  time and the complete generation digest. Cap each build at 512 files, a
+  1 MiB manifest and 64 MiB packed and expanded. Retain the archive indefinitely
+  pending a separate retention decision.
+- **Receipts and commits:** preserve the publication receipt and immutable
+  commit record with each build. A snapshot alone cannot prove publication.
+
+### Exact historical replay
+
+The publication receipt is created and read back immediately after the new
+index is observed committed, before optional snapshot work. It describes
+that publication. Inspect the returned cycle report for subsequent rotation
+outcomes. A snapshot listing, preservation or reclaim fault sets
+`snapshot_hold` with the stage and exception type. The next publication
+re-lists and revalidates remaining duplicates against the durable build
+before resuming. A failure to persist the publication receipt itself is a
+publication error and prevents rotation on that attempt.
+
+The publisher lease must exclude all other snapshot writers. The new path uses
+create-only storage, reads back the authoritative object and restores the
+manifest and all files before retiring any duplicate. Check `archived_build`
+on the rotating publication. Any failed proof or untracked file leaves the
+source in place and reports `snapshot_hold`. Investigate immediately because
+the window can grow. A retry can finish a partially rotated verified copy.
+This requires private immutable keys and reliable metadata listings. There
+is no protection against an out-of-band writer bypassing the lease.
+
+For a **read-only** recovery use the archive key, the original publication
+receipt key for that generation (distinct from the later rotation receipt)
+and its referenced commit in a trusted private store. Call
+`observed_at, files = publish.historical_publication(private, build_key, receipt_key)`.
+It returns the receipt time and exact public key-to-bytes mapping in memory.
+The receipt records observation after publication, not the first instant
+of public visibility. V1 uses the original unqualified files, incarnation
+number and commit nonce with the deterministic transformation in
+`market_data/news/views.py` (Git blob `7cfffda58679a5748e37cba5d6939a3312ea26f3`).
+It checks the public index and every page against the original commit hashes.
+Retain that transform for v1 replay. No network fetch of source feeds,
+reclassification, new publish, backdating or inferred availability is needed.
+This preserves served JSON, not historical browser code. Previously rotated
+builds without matching evidence cannot be certified by this change.
+
+**Release boundary.** Offline review only. Once installed this path would run
+during ordinary rotation. Measure the extra private PUT, reads, transfer,
+retained bytes and launcher duration before commissioning. The incumbent
+request and attempted-byte meters still apply. Verify the oldest candidate,
+its receipt and an isolated restore under independent supervision first.
+Do not use a rollback that would resume unchecked rotation. No changes here
+to raw retention, public expiry, stop, withdraw, deployment or scheduling.
 
 ## Ownership
 

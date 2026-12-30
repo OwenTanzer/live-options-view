@@ -179,7 +179,12 @@ With One Clock enabled, acquisition stages the exact payload, sidecar and CSV
 digest in R2 under `collector-pending/v1/<symbol>/`. A single background worker
 per symbol recovers the oldest pending item, verifies the archived CSV, and
 commits the existing immutable UUID before conditionally advancing latest. The
-worker retires the pending copy only after the sidecar write. Ambiguous failures
+worker retires the pending copy only after an exact sidecar readback
+(one bounded GET outside the immutable commit budget). Recovering a
+leftover local input requires an exact queue readback or a matching
+final sidecar, validated entry and both digest-verified evidence blobs.
+A changed attempt clock is accepted only on reconciliation of an existing
+job and must be UTC between capture and verification. Ambiguous failures
 retry from exact bytes with exponential delays up to 60 seconds. Each immutable
 attempt has a 20-second cooperative budget, at most 40 requests, and bounded
 socket timeouts. A permanently invalid item holds that instrument's publication
