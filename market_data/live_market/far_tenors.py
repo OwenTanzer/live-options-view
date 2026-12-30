@@ -191,7 +191,7 @@ def run(s3, feed, fetch_expirations, today: date, session_ended, *, clock=None, 
                     log.warning("far tenors stopped at session subscription budget")
                     return
                 subscribed.update(symbols)
-                if feed.add_option_subscriptions(sorted(symbols)):
+                if feed.add_option_subscriptions(sorted(symbols), monthly=True):
                     continue
             for chain in pending:
                 try:

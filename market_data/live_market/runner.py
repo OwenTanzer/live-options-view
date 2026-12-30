@@ -136,6 +136,13 @@ def _discover_weekly_collections(access_token, today, discovered, session_ended,
                     log.exception("optional QQQ archive worker unavailable")
 
 
+def _update_window_delivery(feed, context):
+    """Gate each startup chain only on its own local subscription writes."""
+    pending = feed.get_subscription_delivery(context["startup_symbols"])["pending_event_pairs"]
+    context.update(status="subscription_pending" if pending else "collecting",
+                   reason="subscription_delivery_incomplete" if pending else None)
+
+
 def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegistry):
     run_id        = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + secrets.token_hex(3)
     process_start = datetime.now(timezone.utc)
@@ -303,10 +310,9 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
                 quote_registry.set_session(feed, contracts)
                 symbols = list(dict.fromkeys(row[f"{side}_sym"] for row in selected for side in ("call", "put")))
                 added = feed.add_option_subscriptions(symbols)
-                pending = feed.get_subscription_delivery()["pending_event_pairs"]
-                context.update(status="subscription_pending" if pending else "collecting",
-                                   reason="subscription_delivery_incomplete" if pending else None)
-                log.info(f"SPY fixed startup window: {len(us_strikes)} chain strikes, "
+                context["startup_symbols"] = tuple(symbols)
+                _update_window_delivery(feed, context)
+                log.info(f"{us.symbol} fixed startup window: {len(us_strikes)} chain strikes, "
                          f"{len(selected)} selected strikes, {len(symbols)} option symbols, "
                          f"{added} added event/symbol pairs; spot={spot} at {spot_ts}")
 
@@ -387,11 +393,11 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
                     raise
             feed.restart_if_dead()
 
+            if any(c.get("status") == "subscription_pending" for c in extra_contexts.values()):
+                feed.retry_pending_option_subscriptions()
             for context in extra_contexts.values():
-                if context.get("status") == "subscription_pending":
-                    feed.retry_pending_option_subscriptions()
-                    if not feed.get_subscription_delivery()["pending_event_pairs"]:
-                        context.update(status="collecting", reason=None)
+                if "startup_symbols" in context:
+                    _update_window_delivery(feed, context)
 
             captured_state = feed.get_state()
             capture = (datetime.now(timezone.utc), captured_state)

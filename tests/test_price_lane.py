@@ -1008,8 +1008,8 @@ class LaneContractRecovery(unittest.TestCase):
         self.full_map()
         self.sources.RESOLVED_CONTRACTS["/CL"]["expiry"] = "2025-12-01"
         self.lane._resolve = self.sources.resolve_futures
-        self.lane.cycle()
         with patch.object(self.sources.requests, "get", side_effect=RuntimeError("network")):
+            self.lane.cycle()
             self.now[0] += timedelta(seconds=6 * 3600 + 1)
             self.lane.cycle()
         self.assertEqual(entry.PRICE_TICKERS["/CL"], "/CLZ26:XNYM",

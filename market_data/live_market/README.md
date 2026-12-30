@@ -220,3 +220,28 @@ expiration per slot include warmup. Expect at most 14 CSVs in a normal session
 plus index updates and retries. Missing captures remain gaps. Check both expiry
 prefixes and the weekly manifest after warmup. Deployment and enabling require
 collector coordination. Removing the flag at replacement disables future runs.
+
+### DXLink channel 1 option delivery
+
+[Streaming limits](https://developer.tastytrade.com/docs/concepts/streaming/)
+are 10,000 changes per minute and 25,000 subscriptions per session. The
+option feed counts event/symbol pairs. It permits 8,000 per rolling 61 seconds
+and up to 24,000 per connection, including 800 reserved for the two monthly
+windows. After the startup burst reaches 6,500 pairs, further batches of
+at most 200 wait two seconds apiece. The rolling budget survives reconnects.
+A capacity-limited tail stays pending. No existing contract is evicted.
+
+In intraday/health.json, feed.channel_one_delivery reports local sends,
+pending work and distinct event/symbol pairs seen since connection. A quiet
+pair may be subscribed. An observed pair need not be fresh. Use the quote
+receipt and observation timestamps for freshness. Channel 1 subscription
+rate errors leave acceptance uncertain until reconnect. After 61 seconds
+without another such error, only unsent changes resume. There is no batch
+identifier to safely replay ambiguous writes. Check actual expiry coverage
+and blank quote sides even when the feed is connected and the queue empty.
+
+Startup windows report their own pending and sent pairs. Unrelated weekly
+backlogs do not block a delivered SPY window. On reconnect each window waits
+for its own writes again. Optional BTC quote additions and removals share
+the channel 1 change budget and backoff. A deferred reset uses the latest
+requested set, including replacements made during the wait.

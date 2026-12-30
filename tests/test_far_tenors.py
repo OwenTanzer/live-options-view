@@ -47,7 +47,8 @@ class Feed:
     def __init__(self, clock):
         self.clock, self.known, self.touched, self.calls = clock, set(), [], []
 
-    def add_option_subscriptions(self, symbols):
+    def add_option_subscriptions(self, symbols, *, monthly=False):
+        assert monthly
         added = set(symbols) - self.known
         self.known |= added
         self.touched.append((self.clock(), "subscribe"))
