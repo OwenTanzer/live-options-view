@@ -268,3 +268,35 @@ test('MCP tools/call returns matching text and structured overview', async () =>
   assert.deepEqual(JSON.parse(out.result.content[0].text), out.result.structuredContent);
   assert.equal(out.result.structuredContent.rows[0].unit, 'USD_per_BTC');
 });
+
+const DIVIDEND = { ex_dividend_today: false, last_ex_dividend_date: '2026-10-01', last_dividend_amount: 0.35, dividend_reason: null, dividend_source: 'yfinance', dividend_checked_at: '2026-10-12T13:00:00Z' };
+test('ex-dividend fields pass through checked, and older rows are unchanged', async () => {
+  const files = fixtures(), today = new Date(NOW).toLocaleDateString('en-CA', { timeZone: 'America/New_York' }), run = async fields => {
+    const copy = { ...files }; edit(copy, v => { v.timestamp = new Date(NOW - 5000).toISOString(); const at = new Date(NOW - 10000).toISOString(), r = { instrument_id: 'etf.tlt', price: 99, source: 'dxlink', source_symbol: 'TLT', price_basis: 'last_trade', quote_ts: at, observed_at: at, observation_granularity: 'event', observation_timezone: 'UTC', session: 'regular',
+      reference: { value: 100, source: 'dxlink', source_symbol: 'TLT', price_basis: 'previous_close', observation_date: new Date(NOW - 86400000).toISOString().slice(0, 10) }, ...fields }; v.schema_version = 2; v.universe_version = 'market-overview-100-v1'; v.prices = { TLT: r }; });
+    const out = await setup({ files: copy }).consumer.call('market_overview', { symbols: ['TLT'] }); assert.deepEqual(out.errors, []); return out.rows[0]; };
+  assert.equal((await run({})).dividend, null);
+  const plain = await run({ ...DIVIDEND, last_ex_dividend_date: '2026-01-02' }); assert.equal(plain.dividend.ex_dividend_today, false); assert.equal(plain.dividend.percent_including_dividend, null); assert.ok(!plain.warnings.some(w => /Ex-dividend/.test(w)));
+  // The payout is added back only when both prices are known to be unadjusted, on the right days.
+  const REFERENCE = { value: 100, source: 'dxlink', source_symbol: 'TLT', price_basis: 'previous_close', observation_date: new Date(NOW - 86400000).toISOString().slice(0, 10) }, EX = { ...DIVIDEND, ex_dividend_today: true, last_ex_dividend_date: today, last_dividend_amount: 0.4 };
+  const based = (current, reference, over = {}, ref = {}) => run({ ...EX, adjustment_basis: current, reference: { ...REFERENCE, adjustment_basis: reference, ...ref }, ...over });
+  const ex = await based('unadjusted', 'unadjusted'); assert.equal(ex.dividend.ex_dividend_today, true); assert.equal(ex.dividend.last_dividend_amount, 0.4); assert.ok(ex.warnings.some(w => /Ex-dividend today: 0.4 USD of the move .* is the distribution/.test(w))); assert.equal(ex.change.absolute, -1); assert.equal(ex.dividend.percent_including_dividend, -0.6); assert.equal(ex.dividend.percent_reason, null);
+  const yesterday = new Date(NOW - 86400000).toISOString(), older = new Date(NOW - 5 * 86400000).toISOString().slice(0, 10);
+  for (const [name, row, reason] of [['no basis', await run(EX), 'adjustment_basis_unverified'], ['both unknown', await based('unknown', 'unknown'), 'adjustment_basis_unverified'], ['current only', await based('unadjusted', 'unknown'), 'change_unavailable'], ['current only, reference silent', await based('unadjusted', undefined), 'adjustment_basis_unverified'], ['reference only', await based(undefined, 'unadjusted'), 'adjustment_basis_unverified'],
+    ['both adjusted', await based('adjusted', 'adjusted'), 'prices_not_unadjusted'], ['mixed', await based('unadjusted', 'dividend_adjusted'), 'change_unavailable'], ['last trade was yesterday', await based('unadjusted', 'unadjusted', { observed_at: yesterday, quote_ts: yesterday }, { observation_date: older }), null], ['undated reference', await based('unadjusted', 'unadjusted', {}, { observation_date: null }), 'reference_not_from_the_previous_session']]) {
+    assert.equal(row.dividend.ex_dividend_today, true, name); assert.equal(row.dividend.last_dividend_amount, 0.4, name); assert.equal(row.dividend.percent_including_dividend, null, name); if (reason) assert.equal(row.dividend.percent_reason, reason, name); else assert.ok(row.dividend.percent_reason, name);
+    assert.ok(row.warnings.some(w => /Ex-dividend today: 0.4 USD\. .* not established/.test(w)), name); assert.ok(!row.warnings.some(w => /is the distribution/.test(w)), name); assert.equal(row.price, 99, name);
+  }
+  const early = await run({ ...DIVIDEND, ex_dividend_today: null, last_ex_dividend_date: '2026-01-02', dividend_reason: 'no_daily_bar_for_today_yet' }); assert.equal(early.dividend.ex_dividend_today, null); assert.equal(early.dividend.reason, 'no_daily_bar_for_today_yet');
+  for (const bad of [{ last_dividend_amount: -1 }, { last_dividend_amount: null }, { last_ex_dividend_date: '2999-01-01' }, { last_ex_dividend_date: '2026-02-30' }, { ex_dividend_today: 'yes' }, { ex_dividend_today: true, last_ex_dividend_date: null, last_dividend_amount: null }]) {
+    const r = await run({ ...DIVIDEND, last_ex_dividend_date: '2026-01-02', ...bad }); assert.equal(r.dividend.reason, 'failed_validation', JSON.stringify(bad)); assert.equal(r.dividend.last_dividend_amount, null); assert.equal(r.price, 99);
+  }
+  assert.equal((await run({ ...DIVIDEND, ex_dividend_today: true, last_ex_dividend_date: '2026-01-02' })).dividend.reason, 'published_on_an_earlier_day', 'a true from an earlier day is not true today');
+});
+
+test('a SPY price is live only with its own provider time', async () => {
+  const run = async fields => { const files = fixtures(), at = new Date(NOW - 5000).toISOString(); edit(files, v => { v.schema_version = 2; v.universe_version = 'market-overview-100-v1'; v.timestamp = at; v.feed_stale = false; v.prices = { SPY: { instrument_id: 'etf.spy', price: 700, source: 'dxlink', source_symbol: 'SPY', quote_ts: at, session: 'regular', ...fields } }; }); return (await setup({ files }).consumer.call('market_overview', { symbols: ['SPY'] })).rows[0]; };
+  const untimed = await run({ price_basis: 'bid_ask_midpoint', observed_at: null, observation_granularity: null, observation_time_reason: 'provider_quote_time_unavailable' }); assert.equal(untimed.freshness.live, false); assert.equal(untimed.observed_at, null); assert.equal(untimed.freshness.status, 'unknown_time');
+  assert.equal((await run({ price_basis: 'bid_ask_midpoint', observed_at: null, observation_granularity: 'event' })).freshness.live, false, 'never live without a time, whatever else the row claims');
+  const timed = await run({ price_basis: 'last_trade', observed_at: new Date(NOW - 6000).toISOString(), observation_granularity: 'event', observation_timezone: 'UTC' }); assert.equal(timed.freshness.live, true); assert.equal(timed.price_basis, 'last_trade');
+});

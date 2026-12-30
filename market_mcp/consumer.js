@@ -13,6 +13,7 @@ const hedgeCost = require('./hedge_cost');
 const treasury = require('./treasury_curve');
 const themeWatchlist = require('./theme_watchlist');
 
+const monitorBundle = require('./monitor_bundle');
 const DATASETS = ['qqq_snapshot', 'spy_snapshot', 'scheduled_squeeze', 'options_returns', 'cross_market_overview', 'options_active', 'options_windows', 'crypto_snapshot', 'nasdaq_snapshot'];
 // Chain underlyings (#121). QQQ keeps its original artifact and dataset id, so
 // an omitted selector behaves exactly as before; SPY has its own tree.
@@ -295,6 +296,7 @@ units.qqq_hedge_cost = hedgeCost.units;
 units.treasury_curve = treasury.units;
 units.theme_watchlist = themeWatchlist.units;
 units.feed_health = { age_seconds: 'seconds between the last evidence and this query', cadence_seconds: 'seconds between expected publications', late_after_seconds: 'age at which an expected feed is called late' };
+units.monitor_bundle = monitorBundle.units;
 units.crypto_snapshot = { price: 'USD', high_24h: 'USD', low_24h: 'USD', change_24h_pct: 'percentage points', change_1h_pct: 'percentage points', change_7d_pct: 'percentage points', volume_24h: 'USD', market_cap: 'USD', rank: 'producer market-cap rank' };
 const warnings = {
   cross_market_overview: overview.warnings,
@@ -310,6 +312,7 @@ warnings.spy_snapshot = [...warnings.qqq_snapshot,
 warnings.crypto_snapshot = ['A Coinbase price is never substituted for a CoinGecko price or vice versa; a missing source publishes a null price with status source_unavailable.', 'Rank, market cap and 1h/7d change are CoinGecko metadata, not the price basis.', 'Fear & Greed is best-effort; an unavailable feed publishes value null, never a fabricated value.', 'Crypto trades 24/7; freshness is judged against each provider observation time, not an equity session clock.'];
 warnings.theme_watchlist = themeWatchlist.warnings;
 warnings.feed_health = feedHealth.warnings;
+warnings.monitor_bundle = monitorBundle.warnings;
 warnings.qqq_order_flow = orderFlow.warnings;
 warnings.volume_pace = volumePace.warnings;
 warnings.qqq_term_structure = termStructure.warnings;
@@ -331,6 +334,7 @@ const TOOL_DATASETS = Object.freeze({
   market_overview: 'cross_market_overview',
   overview_history: 'overview_history',
   crypto_snapshot: 'crypto_snapshot',
+  monitor_bundle: 'monitor_bundle',
   nasdaq_snapshot: 'nasdaq_snapshot',
   feed_health: 'feed_health',
   order_flow: 'qqq_order_flow',
@@ -366,6 +370,7 @@ class Consumer {
     try {
       if (name === 'discover_sources') out = await this.discover(a, q, out);
       else if (name === 'market_context') out = await this.market(a, q, out);
+      else if (name === 'monitor_bundle') out = await this.monitor(a, q, out);
       else if (name === 'crypto_snapshot') out = await this.crypto(a, q, out);
       else if (name === 'squeeze_results') out = await this.squeeze(a, q, out);
       else if (name === 'return_rankings') out = await this.returns(a, q, out);
@@ -410,6 +415,14 @@ class Consumer {
       out = this.envelope(out.dataset, a, {evidence: []}); out.status = 'failed';
       out.errors.push(errorRecord(new DataError('excessive_response', 'Output limit exceeded; narrow filters or reduce limit.')));
     }
+    return out;
+  }
+  async monitor(a, q, out) {
+    args(a, ['symbols']);
+    check(a.symbols === undefined || Array.isArray(a.symbols) && a.symbols.length >= 1 && a.symbols.length <= monitorBundle.MAX_SYMBOLS && a.symbols.every(s => typeof s === 'string' && overview.SELECTOR.test(s)),
+      `symbols must be 1..${monitorBundle.MAX_SYMBOLS} strip labels or instrument ids.`, 'invalid_filter');
+    Object.assign(out, await monitorBundle.read(q, this.now(), this.calendar, a.symbols));
+    out.sources = out.sources.map(({ link, ...evidence }) => evidence); // the locator already names the file
     return out;
   }
   async health(a, q, out) {
@@ -552,6 +565,7 @@ class Consumer {
     out.order_flow = {tool:'order_flow',dataset:'qqq_order_flow',underlying:'QQQ',windows_minutes:orderFlow.WINDOWS,availability:'query required'};
     out.overview_history = {tool:'overview_history',dataset:'overview_history',source_locator:overviewHistory.KEY,measures:['points','window_change','session_high','session_low'],availability:'query required'};
     out.feed_health = {tool:'feed_health',scope:'every published feed judged against its own cadence and market hours'};
+    out.monitor_bundle = {tool:'monitor_bundle',scope:'selected prices, every feed status, what each feed should be doing now and the remaining daily requests, in one call'};
     out.unsupported = ['shared_PCR','shared_max_pain','historical_VWAP_RVOL','account_trading_momentum','buy_only_Black_Scholes','private_accounts_positions_orders'];
     out.limits = LIMITS; out.status = out.capabilities.some(c => ['missing_publication','failed'].includes(c.availability)) ? 'partial' : 'available'; return out;
   }

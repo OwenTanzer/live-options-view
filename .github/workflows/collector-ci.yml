@@ -12,6 +12,8 @@ on:
       - "tests/producer_packaging.py"
       - "tests/test_market_overview.py"
       - "tests/test_price_observations.py"
+      - "tests/test_dividend_context.py"
+      - "tests/fixtures/bond_etf_distribution_v1.json"
       - "tests/test_price_lane.py"
       - "tests/test_btc_options.py"
       - "tests/test_single_stock_historical_backfill.py"
@@ -69,6 +71,8 @@ on:
       - "tests/producer_packaging.py"
       - "tests/test_market_overview.py"
       - "tests/test_price_observations.py"
+      - "tests/test_dividend_context.py"
+      - "tests/fixtures/bond_etf_distribution_v1.json"
       - "tests/test_price_lane.py"
       - "tests/test_btc_options.py"
       - "tests/test_single_stock_historical_backfill.py"
@@ -162,6 +166,9 @@ jobs:
           python -m pytest -q tests/test_overview_history.py
       - name: Run price observation provenance suite (#132)
         run: python -m unittest discover -s tests -p test_price_observations.py -v
+
+      - name: Check ex-dividend context (switched off by default)
+        run: python -m unittest discover -s tests -p test_dividend_context.py -v
       - name: Run extended price lane suite (#178)
         run: python -m unittest discover -s tests -p test_price_lane.py -v
       - name: Run DXLink streamer-token expiry suite (E1)
