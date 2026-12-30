@@ -109,6 +109,28 @@ class Archive(unittest.TestCase):
         self.db.execute("UPDATE users SET record=?", (json.dumps(dict(trades=[])),))
         self.assertEqual(self.copy()["pins"], 0)
 
+    def test_outside_id_cannot_hide_contradictory_pin(self):
+        self.add("outside", "extra", "{}", END)
+        arc = self.trade["provenance"]["archive"]
+        original = arc["digest"]
+        outside = k.sha(b"{}")
+        for stamp, digest in ((START, original), (START, outside), (END, original)):
+            with self.subTest(stamp=stamp, original=digest == original):
+                arc.update(id="outside", received_at=stamp, digest=digest)
+                self.db.execute("UPDATE users SET record=?", (json.dumps(dict(trades=[self.trade])),))
+                with self.assertRaises(ValueError):
+                    self.copy()
+                self.assertFalse(self.store.items)
+
+    def test_exact_outside_receipt_stays_in_its_own_partition(self):
+        self.add("outside", "extra", "{}", END)
+        self.trade["provenance"]["archive"] = dict(id="outside", digest=k.sha(b"{}"), received_at=END)
+        self.db.execute("UPDATE users SET record=?", (json.dumps(dict(trades=[self.trade])),))
+        self.assertEqual(self.copy()["pins"], 0)
+        other = k.copy_partition(self.store, self.query, OWNER, END, "2026-12-23T03:00:00.000Z")
+        self.assertEqual(other["pins"], 1)
+        self.assertFalse(other["reclaim"])
+
     def test_orphan_fill_blocks_archive(self):
         self.trade["provenance"]["archive"]["id"] = "absent"
         self.db.execute("UPDATE users SET record=?", (json.dumps(dict(trades=[self.trade])),))

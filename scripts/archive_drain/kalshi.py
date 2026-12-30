@@ -66,11 +66,14 @@ def extract(query, owner, start, end):
         WHERE u.username=? AND json_extract(t.value,'$.provenance.archive.id') IS NOT NULL
         ORDER BY t.key LIMIT 1001""", (owner,)))
     # A missing user, truncated result, or dangling pin must not certify a
-    # complete graph. Keep out-of-window fills out of this partition.
+    # complete graph. Match the full receipt before partition filtering so
+    # an unrelated existing ID cannot hide an in-window fill.
     census = list(query("""SELECT count(t.key) AS n, count(e.id) AS linked
         FROM users u LEFT JOIN json_each(u.record,'$.trades') t ON true
         LEFT JOIN kalshi_evidence e ON e.account_id=u.username
             AND e.id=json_extract(t.value,'$.provenance.archive.id')
+            AND e.received_at=json_extract(t.value,'$.provenance.archive.received_at')
+            AND e.digest=json_extract(t.value,'$.provenance.archive.digest')
         WHERE u.username=? AND json_type(u.record,'$.trades')='array'
         GROUP BY u.username""", (owner,)))
     require(len(pins) <= 1000 and census == [{"n": len(pins), "linked": len(pins)}])
