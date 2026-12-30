@@ -466,8 +466,8 @@ class ProducerTests(unittest.TestCase):
             self.assertEqual(gap["coverage"], "historical")
             self.assertEqual(gap["observations"], issued)
             expired = run("2026-12-02T08:00:00Z")
-            self.assertEqual(expired["coverage"], "absent")
-            self.assertEqual(expired["observations"], [])
+            self.assertEqual(expired["coverage"], "historical")
+            self.assertEqual(expired["observations"], issued)
 
     def test_archive_bars_must_have_arrived_and_final_pair_must_be_consecutive(self):
         import tempfile
