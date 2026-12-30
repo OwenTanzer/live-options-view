@@ -405,6 +405,25 @@ def _put_snapshot_provenance(s3, record: dict[str, Any], *, create_only=False) -
         log.warning(f"provenance sidecar upload failed (non-fatal): {e}")
 
 
+def _option_side_times(data, captured):
+    """Keep the clocks of the reported price, including stale observations."""
+    result = {}
+    for side in ("bid", "ask"):
+        price = data.get(side)
+        received = _read_time(data.get(side + "_ts"))
+        observed = _read_time(data.get(side + "_observed_at"))
+        if (price is None or not math.isfinite(price) or price < 0 or
+                received is None or received.tzinfo is None or received > captured):
+            received = None
+        if (received is None or observed is None or observed.tzinfo is None or
+                observed > received or observed.year < 2000):
+            observed = None
+        for clock, stamp in (("Observed", observed), ("Received", received)):
+            result[side.title() + clock + "At"] = (
+                stamp.astimezone(timezone.utc).isoformat() if stamp else None)
+    return result
+
+
 def take_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
                   exp_date: str, tier: str, today: date,
                   counters: Counters, tracker: SnapshotTracker,
@@ -478,6 +497,7 @@ def take_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
         s3, quote, underlying, spot_ts_str, ts_et, ts_utc, today, us, selection)
 
     rows = []
+    quote_times = []
     for s in strikes:
         strike = s["strike"]
         if atm is not None and abs(strike - atm) > STRIKE_WINDOW:
@@ -504,6 +524,8 @@ def take_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
                 lbl.replace("/", "_"): remembered.get("price")
                 for lbl, remembered in _last_prices.items()
             }
+            if us.symbol == "QQQ":
+                quote_times.append(_option_side_times(data, ts_utc))
             rows.append({
                 "TradeDate":       today.isoformat(),
                 "Expiration":      exp_date,
@@ -641,6 +663,15 @@ def take_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
         "market_readings":  readings,
         "market_readings_digest": readings_sha,
     }
+    if us.symbol == "QQQ":
+        # Same capture and row order. Keep the historical CSV layout unchanged.
+        payload["rows"] = [dict(row, **times) for row, times in zip(rows, quote_times, strict=True)]
+        payload["quote_time_source"] = {
+            "BidObservedAt": "DXLink.Quote.bidTime",
+            "AskObservedAt": "DXLink.Quote.askTime",
+            "BidReceivedAt": "collector.Quote.bid_ts",
+            "AskReceivedAt": "collector.Quote.ask_ts",
+        }
     if us.symbol == "QQQ" and (ts_et.hour, ts_et.minute) >= (9, 30):
         # This independent artifact cannot stop minute publication. The
         # exchange calendar, not a late restart, establishes the opening slot.

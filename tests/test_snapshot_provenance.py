@@ -164,6 +164,40 @@ class SelectionContract(unittest.TestCase):
 
 
 class StrikeObservations(unittest.TestCase):
+    def test_qqq_option_side_clocks_from_dxlink(self):
+        feed = collector.DXLinkFeed("", "")
+        sym = QQQ_STRIKES[0]["call_sym"]
+        with mock.patch.object(sys.modules[feed.__class__.__module__], "datetime", wraps=datetime) as clock:
+            clock.now.return_value = NOW
+            feed._ingest([{"eventType": "Quote", "eventSymbol": sym,
+                           "bidPrice": 1, "askPrice": 2,
+                           "bidTime": int((NOW.timestamp()-600)*1000),
+                           "askTime": int((NOW.timestamp()-5)*1000)}])
+        state = feed.get_state()
+        state["QQQ"] = {"last": 600, "last_ts": FRESH}
+        s3, us = FakeS3(), collector.UnderlyingSession("QQQ")
+        collector.take_snapshot(s3, feed, QQQ_STRIKES, EXP, "0DTE_Regular", TODAY,
+                                collector.Counters(), collector.SnapshotTracker(), us,
+                                capture=(NOW + timedelta(seconds=1), state))
+        payload = s3.json(us.latest_key)
+        call, put = payload["rows"]
+        self.assertEqual((call["BidObservedAt"], call["AskObservedAt"]), (OLD, FRESH))
+        self.assertEqual(call["BidReceivedAt"], NOW.isoformat())
+        self.assertEqual(call["AskReceivedAt"], NOW.isoformat())
+        self.assertIsNone(put["BidObservedAt"])
+        self.assertIsNone(put["AskReceivedAt"])
+        self.assertEqual(payload["quote_time_source"]["BidObservedAt"], "DXLink.Quote.bidTime")
+        self.assertNotIn(b"BidObservedAt", s3.store[payload["snapshot_key"]])
+
+    def test_side_clock_does_not_substitute_receipt_or_capture(self):
+        for invalid in (None, "invalid", "2026-11-09T15:30", (NOW+timedelta(seconds=1)).isoformat()):
+            fields = market._option_side_times(dict(bid=2, bid_ts=FRESH, bid_observed_at=invalid,
+                                                    ask=None, ask_ts=FRESH, ask_observed_at=OLD), NOW)
+            self.assertIsNone(fields["BidObservedAt"])
+            self.assertEqual(fields["BidReceivedAt"], FRESH)
+            self.assertIsNone(fields["AskObservedAt"])
+            self.assertIsNone(fields["AskReceivedAt"])
+
     def test_subscription_and_restore_match_same_contract(self):
         for price, label in [(26.5, "26.5"), (182.5, "182.5"), (265, "265"), (713.5, "713.5"),
                              (26.05, "26.05"), (26.125, "26.125"), (12345.125, "12345.125")]:
