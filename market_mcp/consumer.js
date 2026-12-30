@@ -7,6 +7,7 @@ const overview = require('./overview');
 const overviewHistory = require('./overview_history');
 const feedHealth = require('./feed_health');
 const orderFlow = require('./order_flow');
+const volumePace = require('./volume_pace');
 const termStructure = require('./term_structure');
 const treasury = require('./treasury_curve');
 
@@ -281,10 +282,12 @@ const units = {
 units.spy_snapshot = units.qqq_snapshot;
 units.options_active = units.options_returns;
 units.nasdaq_snapshot = { price: 'USD/share', change: 'USD/share', percent_change: 'percentage points', market_cap: 'USD', volume: 'shares', change_1h_pct: 'percentage points', change_7d_pct: 'percentage points', 'index.level': 'index points', 'index.percent_change': 'percentage points' };
+Object.assign(units.nasdaq_snapshot, { 'daily_reference.*_pct': 'percentage points', 'daily_reference.average_volume_20d': 'shares per session, 20 sessions before the named one', 'volume_pace.volume': 'shares', 'volume_pace.ratio': 'multiple of typical_volume over the same minutes (1 = usual)' });
 units.options_windows = { '*_pct': 'fractional return (1 = 100%)', '*_entry, *_exit': 'USD/share', '*_ms': 'UTC epoch milliseconds', '*_entry_delay_from_boundary_s, *_exit_lead_before_close_s': 'seconds from the session boundary', '*_quote_age_s': 'seconds between quote observation and sample', '*_relative_spread': 'spread / midpoint', '*_size': 'contracts at quoted side', rank: 'producer ordinal rank within the selected basis', contracts_evaluated: 'contracts evaluated in this window, eligible plus excluded' };
 units.cross_market_overview = overview.units;
 units.overview_history = overviewHistory.units;
 units.qqq_order_flow = orderFlow.units;
+units.volume_pace = volumePace.units;
 units.qqq_term_structure = termStructure.units;
 units.treasury_curve = treasury.units;
 units.feed_health = { age_seconds: 'seconds between the last evidence and this query', cadence_seconds: 'seconds between expected publications', late_after_seconds: 'age at which an expected feed is called late' };
@@ -303,12 +306,14 @@ warnings.spy_snapshot = [...warnings.qqq_snapshot,
 warnings.crypto_snapshot = ['A Coinbase price is never substituted for a CoinGecko price or vice versa; a missing source publishes a null price with status source_unavailable.', 'Rank, market cap and 1h/7d change are CoinGecko metadata, not the price basis.', 'Fear & Greed is best-effort; an unavailable feed publishes value null, never a fabricated value.', 'Crypto trades 24/7; freshness is judged against each provider observation time, not an equity session clock.'];
 warnings.feed_health = feedHealth.warnings;
 warnings.qqq_order_flow = orderFlow.warnings;
+warnings.volume_pace = volumePace.warnings;
 warnings.qqq_term_structure = termStructure.warnings;
 warnings.treasury_curve = treasury.warnings;
 warnings.nasdaq_snapshot = ['Per-stock percent_change is Nasdaq\'s latest reported move (after-hours move after the close); the index percent_change is the regular-session move vs previous close. The two bases differ and are labelled on every row.',
   'Freshness is measured from Nasdaq\'s last-trade timestamp when published, else collector receipt; date-only stamps (as for NDX) carry no usable time.',
   'News headlines are evidence only; they do not establish a cause for any price move.',
-  'A source-unavailable stock carries null price fields; no price is substituted or carried forward.'];
+  'A source-unavailable stock carries null price fields; no price is substituted or carried forward.',
+  'daily_reference and volume_pace come from Yahoo bars, which are split-adjusted and separate from the quoted price. Snapshots from before #504 do not carry them; null means there was not enough complete history.'];
 
 // The dataset each tool answers with. market_context depends on its underlying; see call().
 const TOOL_DATASETS = Object.freeze({
@@ -322,6 +327,7 @@ const TOOL_DATASETS = Object.freeze({
   nasdaq_snapshot: 'nasdaq_snapshot',
   feed_health: 'feed_health',
   order_flow: 'qqq_order_flow',
+  volume_pace: 'volume_pace',
   qqq_term_structure: 'qqq_term_structure',
   treasury_curve: 'treasury_curve',
 });
@@ -362,6 +368,7 @@ class Consumer {
       else if (name === 'nasdaq_snapshot') out = await this.nasdaq(a, q, out);
       else if (name === 'feed_health') out = await this.health(a, q, out);
       else if (name === 'order_flow') out = await this.flow(a, q, out);
+      else if (name === 'volume_pace') out = await this.volume(a, q, out);
       else if (name === 'qqq_term_structure') out = await this.termStructure(a, q, out);
       else if (name === 'treasury_curve') out = await this.treasuryCurve(a, q, out);
       else if (name === 'result_detail') out = await this.detail(a, q, out);
@@ -415,6 +422,11 @@ class Consumer {
     Object.assign(out, result); const paged = slice(rows, limit, offset);
     out.rows = paged.rows; out.pagination = {...paged.pagination, sort: a.sort ?? 'volume'};
     return out;
+  }
+  async volume(a, q, out) {
+    args(a, ['symbol']); const symbol = a.symbol ?? 'QQQ';
+    check(volumePace.SYMBOLS.includes(symbol), `symbol must be one of ${volumePace.SYMBOLS.join(', ')}.`, 'invalid_filter');
+    return Object.assign(out, await volumePace.read(q, this.now(), symbol));
   }
   async termStructure(a, q, out) {
     args(a, ['expiration','history_days']);
@@ -513,6 +525,7 @@ class Consumer {
       measures:['price','skew','regime-flow','shortlist'],availability:'query required',max_window_ms:600000};
     out.treasury_curve = {tool:'treasury_curve',dataset:'treasury_curve',source_locator:treasury.KEY,measures:['yields','change_bp','spreads_bp'],availability:'query required'};
     out.term_structure = {tool:'qqq_term_structure',dataset:'qqq_term_structure',underlying:'QQQ',measures:['atm_iv','put_25_delta','call_25_delta','skew_25_delta'],availability:'query required'};
+    out.volume_pace = {tool:'volume_pace',dataset:'volume_pace',symbols:volumePace.SYMBOLS,windows_minutes:volumePace.WINDOWS,availability:'query required'};
     out.order_flow = {tool:'order_flow',dataset:'qqq_order_flow',underlying:'QQQ',windows_minutes:orderFlow.WINDOWS,availability:'query required'};
     out.overview_history = {tool:'overview_history',dataset:'overview_history',source_locator:overviewHistory.KEY,measures:['points','window_change','session_high','session_low'],availability:'query required'};
     out.feed_health = {tool:'feed_health',scope:'every published feed judged against its own cadence and market hours'};
@@ -587,7 +600,7 @@ class Consumer {
     args(a, ['symbols', 'sort', 'limit', 'offset']); const {limit, offset} = page(a);
     if (a.symbols !== undefined) check(Array.isArray(a.symbols) && a.symbols.length >= 1 && a.symbols.length <= LIMITS.rows && a.symbols.every(s => typeof s === 'string' && SYMBOL.test(s)), `symbols must be 1..${LIMITS.rows} NASDAQ-100 tickers.`, 'invalid_filter');
     const sort = a.sort ?? 'strip'; check(['strip', 'percent_desc', 'percent_asc'].includes(sort), 'sort must be strip, percent_desc or percent_asc.', 'invalid_filter');
-    const p = await q.json(NASDAQ_KEY); nasdaqSnapshot(p);
+    const p = await q.json(NASDAQ_KEY); nasdaqSnapshot(p); const volumeFields = volumePace.stockVolume(p.stocks);
     const now = this.now();
     out.actual = { universe_version: `${p.universe.listings} listings as of ${p.universe.as_of}`, as_of: p.as_of, generated_at: p.generated_at ?? null, payload_sha256: q.evidence.at(-1).retrieved_sha256 };
     out.producer_times = { observation: null, acquisition_start: p.as_of, acquisition_end: null, publication: null };
@@ -606,6 +619,8 @@ class Consumer {
       with_news: p.stocks.filter(r => r.news.length).length, matched_rows: filtered.length,
       advancers: p.index.breadth?.advancers ?? null, decliners: p.index.breadth?.decliners ?? null,
       unchanged: p.index.breadth?.unchanged ?? null, index_status: p.index.status };
+    out.coverage.volume_fields = volumeFields;
+    if (volumeFields.withheld.length) out.warnings.push(`${volumeFields.withheld.length} multi-day or volume-pace field${volumeFields.withheld.length === 1 ? '' : 's'} did not add up and ${volumeFields.withheld.length === 1 ? 'was' : 'were'} withheld.`);
     out.unmatched_symbols = wanted ? [...wanted].filter(s => !p.stocks.some(r => r.symbol === s)).map(s => ({ symbol: s, status: 'not_in_nasdaq_100' })) : [];
     if (out.unmatched_symbols.length) out.warnings.push(`Symbols outside the NASDAQ-100 universe: ${out.unmatched_symbols.map(s => s.symbol).join(', ')}.`);
     if (p.index.status !== 'available') out.warnings.push('NDX index block is source-unavailable; stock rows still stand on their own.');

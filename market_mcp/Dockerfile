@@ -10,6 +10,7 @@ COPY --chown=node:node \
   market_mcp/overview_history.js \
   market_mcp/feed_health.js \
   market_mcp/order_flow.js \
+  market_mcp/volume_pace.js \
   market_mcp/term_structure.js \
   market_mcp/treasury_curve.js \
   market_mcp/server.js \
