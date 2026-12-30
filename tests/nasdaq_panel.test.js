@@ -508,3 +508,11 @@ for (const [nasdaq, yahoo_regular, missing, index, label] of [
   assert.ok(status.includes('Hourly listings · Nasdaq ' + nasdaq + ' · Yahoo regular session ' +
     yahoo_regular + ' · Missing ' + missing + ' · NDX: ' + label));
 }
+
+
+const onlyPrices = panel.renderHero({...snapshot, stocks: [
+  {symbol:'AAPL', minuteOnly:true, price:12}, {symbol:'MSFT', minuteOnly:true, price:null}
+]}, true);
+assert.match(onlyPrices, /1\/2/);
+assert.match(onlyPrices, /NDX, breadth and changes unavailable/);
+assert.doesNotMatch(onlyPrices, /0 advancers/);

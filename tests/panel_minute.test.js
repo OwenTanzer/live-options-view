@@ -48,3 +48,18 @@ test('Stocks keeps Yahoo hourly until a newer valid primary minute arrives', () 
   assert.equal(read(good).price_provider,'nasdaq');
   assert.equal(read(good).price,12);
 });
+
+
+test('stale roster contributes identity only and expires by trade time', () => {
+  const base = {as_of:overlay.baseline_at,stocks:[{symbol:'AAPL',price:999,percent_change:2,rank:1}]};
+  const mark = {source:'nasdaq_primary',freshness:'fresh',price_usd:12,
+    provider_observed_at:new Date(now-5000).toISOString(),received_at:new Date(now).toISOString()};
+  const minute = {...overlay,feed:'nasdaq',enrichment_status:'stale',prices:{AAPL:mark}};
+  const [stock] = rows('nasdaq',base,minute,now);
+  assert.equal(stock.price,12);
+  assert.equal(stock.provider_observed_at,mark.provider_observed_at);
+  assert.equal(stock.percent_change,undefined);
+  assert.equal(stock.rank,undefined);
+  assert.equal(rows('nasdaq',base,minute,now+56000)[0].price,null);
+  assert.equal(base.stocks[0].price,999);
+});

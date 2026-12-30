@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import time
 
+from .nasdaq_collector.symbols import EXPECTED_LISTINGS
 from .panel_prices import Capture, collect, crypto_time, utcnow, ET
 from .crypto_collector.publish import _error_code
 from .crypto_collector import spot_receipts
@@ -61,13 +62,44 @@ def capture(feed, baseline_path, state):
     baseline_at = baseline.get("constructed_at") or baseline.get("as_of")
     now = utcnow()
     stamp = crypto_time(baseline_at)
-    if not stamp or not 0 <= (now - stamp).total_seconds() <= 10800:
+    if not stamp or stamp > now or (feed == "crypto" and now - stamp > timedelta(hours=3)):
         raise ValueError("Hourly enrichment missing, future-dated or older than three hours")
+    if feed == "nasdaq":
+        # Keep the original join key. An old file supplies identities only.
+        symbols = [row["symbol"] for row in baseline["stocks"]]
+        if (len(symbols) != EXPECTED_LISTINGS or len(set(symbols)) != len(symbols)
+                or not all(isinstance(s, str) and s.isascii() and s.isalpha()
+                           and s.isupper() and len(s) <= 6 and s != "NDX" for s in symbols)):
+            raise ValueError("Unverified Nasdaq roster")
+        calendar = json.loads((state.parent / "sessions.json").read_bytes())
+        if not regular_session(calendar, now):
+            raise ValueError("Outside regular session")
+        stale = now - stamp > timedelta(hours=3)
+        if stale:
+            baseline = {"stocks": [{"symbol": s} for s in symbols]}
     network = StatefulCapture(state)
     network.verify_session_quotes = feed == "nasdaq"
     prices = collect(feed, baseline, network)
     del prices["enrichment"]
     prices.update(schema_version="panel_minute.v1", baseline_at=baseline_at, started_at=now.isoformat())
+    if feed == "nasdaq":
+        completed = crypto_time(prices["completed_at"])
+        if not regular_session(calendar, completed):
+            raise ValueError("Outside regular session")
+        prices.update(enrichment_status="stale" if stale else "omitted",
+                      expected_listings=len(symbols), ndx_status="not_collected")
+        for row in prices["prices"].values():
+            observed = crypto_time(row["provider_observed_at"])
+            receipt = crypto_time(row["received_at"])
+            if not (observed and receipt and observed <= receipt <= completed
+                    and completed - observed <= timedelta(seconds=60)
+                    and regular_session(calendar, observed)
+                    and row["freshness"] == "fresh"
+                    and row.get("market_status") in (None, "Open", "Market Open")
+                    and not (row.get("provider_time_label") or "").startswith("Closed at ")):
+                row.update(price_usd=None, freshness="missing", provider_observed_at=None,
+                           provider_time_label=None)
+        prices["coverage"] = dict(Counter(v["freshness"] for v in prices["prices"].values()))
     return prices
 
 
@@ -225,6 +257,13 @@ def publish(client, bucket, feed, candidate, now, *, crypto_receipts=None, recei
             return "older_baseline"
         condition = {"IfMatch": etag}
         protect_observations(candidate, prior, feed, observed_by)
+    if feed == "nasdaq" and candidate.get("expected_listings"):
+        for row in candidate["prices"].values():
+            observed = crypto_time(row["provider_observed_at"])
+            if not observed or not timedelta(0) <= now - observed <= timedelta(seconds=60):
+                row.update(price_usd=None, freshness="missing")
+        if not any(row["price_usd"] is not None for row in candidate["prices"].values()):
+            raise ValueError("No fresh Nasdaq observations")
     if feed == "crypto":
         candidate["freshness_summary"] = crypto_freshness(candidate["prices"], publication_time("assessment"))
     candidate["coverage"] = dict(Counter(v["freshness"] for v in candidate["prices"].values()))
@@ -296,6 +335,9 @@ def main():
     report = dict(feed=feed, outcome=outcome, completed_at=candidate["completed_at"],
                   coverage=candidate["coverage"], calls=candidate["calls"],
                   failures=candidate["failures"], retry_after=candidate["retry_after"])
+    if feed == "nasdaq":
+        report.update({field: candidate[field] for field in
+                       ("enrichment_status", "baseline_at", "expected_listings", "ndx_status")})
     if outcome == "published" and feed == "crypto":
         report["linux_received_at"] = received_at.isoformat()
         report["linux_checked_at"] = checked_at.isoformat()
