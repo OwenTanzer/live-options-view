@@ -65,25 +65,34 @@ class S3:
 
 
 class Manager:
-    active, masked, busy = True, False, False
+    active, busy, proof, shadow = True, False, False, False
 
-    def __init__(self):
+    def __init__(self, root):
         self.actions = []
+        self.drop = root / "systemd/user/mediaflow-news.service.d/90-meter-hold.conf"
+
+    def bus(self, command, **kwargs):
+        assert command[0] == "busctl" and command[-1] == "Conditions"
+        conditions = []
+        if self.drop.exists() and not self.shadow:
+            assert self.drop.read_bytes() == b"[Unit]\nConditionPathExists=!/\n"
+            conditions.append(["ConditionPathExists", False, True, "/", 0])
+        return SimpleNamespace(stdout=json.dumps({"data": conditions}))
 
     def __call__(self, op, *args):
         if op == "show":
-            timer = args[1].endswith(".timer")
-            return "\n".join(["LoadState=" + ("masked" if self.masked and not timer else "loaded"),
-                              "ActiveState=" + ("active" if timer and self.active else "inactive"),
-                              "UnitFileState=" + ("masked-runtime" if self.masked else "enabled"),
-                              "SubState=waiting", "Job=", "ControlGroup=", "Triggers=news.service",
+            name = args[1]
+            active = self.proof if "build-proof" in name else name == "mediaflow-news.timer" and self.active
+            drop = self.drop if name == "mediaflow-news.service" and self.drop.exists() else ""
+            return "\n".join(["LoadState=loaded", "Id=" + name, "NeedDaemonReload=no",
+                              f"FragmentPath={Path.home()}/.config/systemd/user/{name}", f"DropInPaths={drop}",
+                              "ActiveState=" + ("active" if active else "inactive"), "UnitFileState=static",
+                              "SubState=waiting", "Job=", "ControlGroup=", "Triggers=mediaflow-news.service",
                               "MainPID=" + ("99" if self.busy else "0"), "ControlPID=0"])
         self.actions.append((op, args))
         if op in ("stop", "start"):
             self.active = op == "start"
-        elif op in ("mask", "unmask"):
-            self.masked = op == "mask"
-        else:
+        elif op != "daemon-reload":
             raise AssertionError(op)
 
 
@@ -104,7 +113,11 @@ class Host(unittest.TestCase):
 
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.ledger, self.out, self.path = root / "ledger", root / "out", root / "plan"
+        home = root
+        self.enterContext(patch.dict(os.environ, HOME=str(home)))
+        root = home / ".local/state/mediaflow-news"
+        root.mkdir(parents=True)
+        self.ledger, self.out, self.path = root / "budget.sqlite", root / "out", root / "plan"
         (root / "spool").mkdir()
         with closing(sqlite3.connect(self.ledger)) as db:
             db.execute("CREATE TABLE usage(period TEXT PRIMARY KEY, amount INTEGER NOT NULL)")
@@ -119,14 +132,23 @@ class Host(unittest.TestCase):
         for inc, (pages, attempts) in quarantines.items():
             head["incarnations"][inc] = dict(pages=pages, uploads={attempts[0]: {}})
         private[publish.HEAD_KEY] = encode(head).encode()
-        self.plan = dict(ledger=str(self.ledger), spool=str(root / "spool"), unit="news",
+        app = home / ".local/share/mediaflow-news"
+        worker = dict(ledger_inode=self.ledger.stat().st_ino, spool_inode=(root / "spool").stat().st_ino)
+        for path in (app / "venv/bin/python", root / "pilot.json",
+                     *(app / "repo/market_data/news" / f"{m}.py"
+                       for m in ("launch", "__main__", "budget", "publish", "archive")),
+                     *(home / ".config/systemd/user" / f"mediaflow-news.{ext}" for ext in ("service", "timer"))):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture")
+            worker[path.name] = sha256(path.read_bytes()).hexdigest()
+        self.plan = dict(ledger=str(self.ledger), spool=str(root / "spool"), unit="mediaflow-news", worker=worker,
                          device=root.stat().st_dev, account="1"*32, buckets=["private", "public"],
                          at=NOW, expires=NOW + 450, charged=14000000000,
                          usage={"bytes": 14000000000, MONTH: 150},
                          prior=dict(at=NOW - DAY, after=12000000000, requests={MONTH: 100}),
                          policy=dict(quarantines=quarantines, pending={"ambiguous": 7000}, recovery_bytes=1000000),
                          anchor={k: [len(v), sha256(v).hexdigest()] for k, v in profile.files.items()})
-        self.p, self.q, self.manager = S3(private), S3(public), Manager()
+        self.p, self.q, self.manager = S3(private), S3(public), Manager(root)
         for name, value in (("systemctl", self.manager), ("no_workers", lambda group: None),
                             ("PREFIX", profile.prefix), ("approve", self.approval)):
             self.enterContext(patch.object(host, name, value))
@@ -136,7 +158,13 @@ class Host(unittest.TestCase):
                 "botocore.config": SimpleNamespace(Config=lambda **kwargs: None)}
         self.clients = iter([self.p, self.q])
         self.enterContext(patch.dict(sys.modules, fake))
-        self.enterContext(patch.dict(os.environ, {"NEWS_BUDGET_DB": str(self.ledger), "XDG_RUNTIME_DIR": str(root)}))
+        # Only the adapter sees the expected runtime name. Redirect every filesystem
+        # reference to that name into the disposable fixture before running main().
+        runtime = f"/run/user/{os.getuid()}"
+        paths = self.enterContext(patch.object(host, "Path", side_effect=lambda p: root if p == runtime else Path(p)))
+        paths.home.return_value = home
+        self.enterContext(patch.object(host, "subprocess", SimpleNamespace(run=self.manager.bus)))
+        self.enterContext(patch.dict(os.environ, {"NEWS_BUDGET_DB": str(self.ledger), "XDG_RUNTIME_DIR": runtime}))
         self.enterContext(patch.object(sys.stdin, "isatty", return_value=True))
         for scope in ("private", "public"):
             env = "NEWS_" + scope.upper() + "_R2_"
@@ -164,7 +192,7 @@ class Host(unittest.TestCase):
             self.assertEqual(usage(db)["bytes"], 14000000000)
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='news_meter_history'").fetchone())
         self.assertTrue(self.manager.active)
-        self.assertFalse(self.manager.masked)
+        self.assertFalse(self.manager.drop.parent.exists())
 
     def test_command(self):
         row = self.run_cli()
@@ -175,8 +203,8 @@ class Host(unittest.TestCase):
             self.assertEqual(host.meter.latest(db), row)
         with closing(host.connect(self.out / "before.sqlite")) as db:
             self.assertEqual(usage(db), self.plan["usage"])
-        self.assertEqual(self.manager.actions, [("stop", ("news.timer",)), ("mask", ("--runtime", "news.service")),
-                                               ("unmask", ("--runtime", "news.service")), ("start", ("news.timer",))])
+        self.assertEqual(self.manager.actions, [("stop", ("mediaflow-news.timer",)), ("daemon-reload", ()),
+                                               ("daemon-reload", ()), ("start", ("mediaflow-news.timer",))])
         self.assertEqual(json.loads((self.out / "released.json").read_text())["SubState"], "waiting")
         self.assertEqual(json.loads((self.out / "proof.json").read_text())["replay"]["items"], 1)
         with self.assertRaises(FileExistsError):
@@ -339,9 +367,9 @@ class Host(unittest.TestCase):
     def check_failed_release(self, fault):
         def systemctl(op, *args):
             if op == "start" and fault == "start":
-                raise host.subprocess.CalledProcessError(1, "start")
+                raise OSError("failed start")
             response = self.manager(op, *args)
-            if op == "show" and args[1] == "news.timer" and self.manager.active and self.manager.actions:
+            if op == "show" and args[1] == "mediaflow-news.timer" and self.manager.active and self.manager.actions:
                 return response.replace(*fault)
             return response
 
@@ -361,7 +389,7 @@ class Host(unittest.TestCase):
         self.check_failed_release("start")
 
     def test_wrong_timer_target(self):
-        self.check_failed_release(("Triggers=news.service", "Triggers=other.service"))
+        self.check_failed_release(("Triggers=mediaflow-news.service", "Triggers=other.service"))
 
     def test_pending_timer_job(self):
         self.check_failed_release(("Job=", "Job=123"))
@@ -428,3 +456,43 @@ class Host(unittest.TestCase):
 
     def test_opaque_upload_ids_are_not_sorted(self):
         self.assertEqual(self.multipart("opaque")["components"]["multipart"], 1000444)
+
+    def test_worker_drift_before_admission(self):
+        self.plan["worker"]["launch.py"] = "changed"
+        with self.assertRaisesRegex(Hold, "worker changed"):
+            self.run_cli()
+        self.assertFalse(self.manager.actions)
+        self.unchanged()
+
+    def test_second_writer_before_admission(self):
+        self.manager.proof = True
+        with self.assertRaisesRegex(Hold, "build proof"):
+            self.run_cli()
+        self.assertFalse(self.manager.actions)
+        self.unchanged()
+
+    def test_second_writer_during_review(self):
+        def wake(path, deadline):
+            self.manager.proof = True
+            return self.approval(path, deadline)
+        with patch.object(host, "approve", wake), self.assertRaisesRegex(Hold, "build proof"):
+            self.run_cli()
+        self.unchanged()
+
+    def test_shadowed_condition(self):
+        self.manager.shadow = True
+        with self.assertRaisesRegex(Hold, "effective conditions"):
+            self.run_cli()
+        self.assertFalse(self.p.calls + self.q.calls)
+        self.unchanged()
+
+    def test_replaced_guard_is_never_removed(self):
+        def replace(path, deadline):
+            self.manager.drop.write_bytes(b"foreign")
+            raise RuntimeError("operator abort")
+        with patch.object(host, "approve", replace), self.assertRaisesRegex(Hold, "timer recovery required"):
+            self.run_cli()
+        self.assertEqual(self.manager.drop.read_bytes(), b"foreign")
+        self.assertFalse(self.manager.active)
+        with closing(host.connect(self.ledger)) as db:
+            self.assertEqual(usage(db)["bytes"], 14000000000)
