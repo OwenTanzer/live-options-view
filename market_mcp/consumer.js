@@ -11,6 +11,7 @@ const volumePace = require('./volume_pace');
 const termStructure = require('./term_structure');
 const hedgeCost = require('./hedge_cost');
 const treasury = require('./treasury_curve');
+const themeWatchlist = require('./theme_watchlist');
 
 const DATASETS = ['qqq_snapshot', 'spy_snapshot', 'scheduled_squeeze', 'options_returns', 'cross_market_overview', 'options_active', 'options_windows', 'crypto_snapshot', 'nasdaq_snapshot'];
 // Chain underlyings (#121). QQQ keeps its original artifact and dataset id, so
@@ -292,6 +293,7 @@ units.volume_pace = volumePace.units;
 units.qqq_term_structure = termStructure.units;
 units.qqq_hedge_cost = hedgeCost.units;
 units.treasury_curve = treasury.units;
+units.theme_watchlist = themeWatchlist.units;
 units.feed_health = { age_seconds: 'seconds between the last evidence and this query', cadence_seconds: 'seconds between expected publications', late_after_seconds: 'age at which an expected feed is called late' };
 units.crypto_snapshot = { price: 'USD', high_24h: 'USD', low_24h: 'USD', change_24h_pct: 'percentage points', change_1h_pct: 'percentage points', change_7d_pct: 'percentage points', volume_24h: 'USD', market_cap: 'USD', rank: 'producer market-cap rank' };
 const warnings = {
@@ -306,6 +308,7 @@ warnings.spy_snapshot = [...warnings.qqq_snapshot,
   'SPY RVOL reports insufficient_history/no_data until its own baseline has five completed collection sessions; QQQ baselines are never used for SPY.',
   'SPY is collected 0DTE only (no nearest-weekly archive). Live SPY collection must be observed before it is treated as supported in production.'];
 warnings.crypto_snapshot = ['A Coinbase price is never substituted for a CoinGecko price or vice versa; a missing source publishes a null price with status source_unavailable.', 'Rank, market cap and 1h/7d change are CoinGecko metadata, not the price basis.', 'Fear & Greed is best-effort; an unavailable feed publishes value null, never a fabricated value.', 'Crypto trades 24/7; freshness is judged against each provider observation time, not an equity session clock.'];
+warnings.theme_watchlist = themeWatchlist.warnings;
 warnings.feed_health = feedHealth.warnings;
 warnings.qqq_order_flow = orderFlow.warnings;
 warnings.volume_pace = volumePace.warnings;
@@ -323,6 +326,7 @@ const TOOL_DATASETS = Object.freeze({
   squeeze_results: 'scheduled_squeeze',
   return_rankings: 'options_returns',
   active_rankings: 'options_returns',
+  theme_watchlist: 'theme_watchlist',
   window_rankings: 'options_windows',
   market_overview: 'cross_market_overview',
   overview_history: 'overview_history',
@@ -365,6 +369,7 @@ class Consumer {
       else if (name === 'crypto_snapshot') out = await this.crypto(a, q, out);
       else if (name === 'squeeze_results') out = await this.squeeze(a, q, out);
       else if (name === 'return_rankings') out = await this.returns(a, q, out);
+      else if (name === 'theme_watchlist') out = await this.themes(a, q, out);
       else if (name === 'active_rankings') out = await this.active(a, q, out);
       else if (name === 'window_rankings') out = await this.window(a, q, out);
       else if (name === 'market_overview') out = await this.overview(a, q, out);
@@ -449,6 +454,13 @@ class Consumer {
     check(a.days === undefined || Number.isInteger(a.days) && a.days >= 1 && a.days <= treasury.MAX_DAYS, `days must be 1..${treasury.MAX_DAYS}.`, 'invalid_filter');
     return Object.assign(out, await treasury.read(q, this.now(), exchangeDate, a.days));
   }
+  async themes(a, q, out) {
+    args(a, ['symbols','theme']);
+    check(a.symbols === undefined || Array.isArray(a.symbols) && a.symbols.length >= 1 && a.symbols.length <= themeWatchlist.MAX_SYMBOLS && a.symbols.every(s => typeof s === 'string' && /^[A-Z][A-Z.]{0,5}$/.test(s)),
+      `symbols must be 1..${themeWatchlist.MAX_SYMBOLS} tickers.`, 'invalid_filter');
+    check(a.theme === undefined || typeof a.theme === 'string' && /^[a-z_]{1,40}$/.test(a.theme), 'theme must be a watchlist theme id.', 'invalid_filter');
+    return Object.assign(out, await themeWatchlist.read(q, this.now(), a));
+  }
   async discover(a, q, out) {
     args(a, ['session']); if (a.session !== undefined) check(dates(a.session), 'Select a real YYYY-MM-DD session (2020..2100).', 'invalid_filter');
     // spy_snapshot is appended so existing clients' capability positions stay put.
@@ -532,6 +544,7 @@ class Consumer {
       availability: c.availability, default: c.underlying === 'QQQ', selector: 'market_context.underlying' }));
     out.observation_window = {tool:'one_clock_observations',schema:'one-clock.observations.v1',
       measures:['price','skew','regime-flow','shortlist'],availability:'query required',max_window_ms:600000};
+    out.theme_watchlist = {tool:'theme_watchlist',dataset:'theme_watchlist',schema:themeWatchlist.SCHEMA,max_symbols:themeWatchlist.MAX_SYMBOLS,availability:'query required'};
     out.treasury_curve = {tool:'treasury_curve',dataset:'treasury_curve',source_locator:treasury.KEY,measures:['yields','change_bp','spreads_bp'],availability:'query required'};
     out.hedge_cost = {tool:'qqq_hedge_cost',dataset:'qqq_hedge_cost',underlying:'QQQ',expirations:['same_day','next_session','nearest_weekly'],contracts:['atm','25_delta','10_delta'],availability:'query required'};
     out.term_structure = {tool:'qqq_term_structure',dataset:'qqq_term_structure',underlying:'QQQ',measures:['atm_iv','put_25_delta','call_25_delta','skew_25_delta'],availability:'query required'};
