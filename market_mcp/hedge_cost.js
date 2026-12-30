@@ -27,7 +27,7 @@ const blank = (bucket, type, reasons, over = {}) => ({ bucket, type, status: 'un
 const unavailable = (reason, over = {}) => ({ captured_at: null, spot: null, forward: null, oldest_input_at: null, source_locator: null, status: 'unavailable', reasons: [reason], contracts: ['atm', ...BUCKETS.map(b => b[0])].flatMap(b => ['put', 'call'].map(t => blank(b, t, [reason]))), ...over });
 
 // Why a listed contract cannot be quoted, or null when it can.
-function problem(row, quote, captured) {
+function problem(row, quote) {
   if (!row) return 'not_listed_in_capture';
   const bid = side(row.Bid), ask = side(row.Ask);
   if (bid === null && ask === null) return 'no_quote';
@@ -35,8 +35,8 @@ function problem(row, quote, captured) {
   if (!(bid > 0)) return 'bid_is_zero';
   if (ask === null) return 'ask_missing';
   if (ask < bid) return 'crossed_quote';
-  if (!Number.isFinite(Date.parse(row.BidReceivedAt)) || !Number.isFinite(Date.parse(row.AskReceivedAt))) return 'quote_time_missing';
-  return quote?.fresh ? null : 'quote_stale_at_capture';
+  if (!quote) return 'quote_time_missing';
+  return quote.fresh ? null : 'quote_stale_at_capture';
 }
 
 function contract(bucket, type, strike, quote, { spot, captured, forward, years }) {
@@ -44,14 +44,14 @@ function contract(bucket, type, strike, quote, { spot, captured, forward, years 
   const call = iv === null ? null : term.normal(term.d1(forward, strike, iv, years)), delta = call === null ? null : type === 'call' ? call : call - 1;
   const spread = quote.ask - quote.bid;
   return blank(bucket, type, iv === null ? ['iv_unavailable'] : [], { status: iv === null ? 'partial' : 'ok', strike, option_symbol: quote.symbol, bid: quote.bid, ask: quote.ask, mid: round(quote.mid, 4), spread: round(spread, 4),
-    spread_pct_of_mid: round(100 * spread / quote.mid, 2), mid_pct_of_spot: round(100 * quote.mid / spot, 4), bid_received_at: iso(quote.times[0]), ask_received_at: iso(quote.times[1]),
+    spread_pct_of_mid: round(100 * spread / quote.mid, 2), mid_pct_of_spot: round(100 * quote.mid / spot, 4),
     quote_age_at_capture_seconds: round(Math.max(0, captured - quote.at) / 1000, 1), iv: round(iv, 6), delta: round(delta, 4) });
 }
 
-function measure(rows, expiration, key, captured) {
-  const chain = term.quotes(rows, expiration, key, captured), { strikes, spot } = chain, base = { captured_at: Number.isFinite(captured) ? iso(captured) : null, spot, forward: null, oldest_input_at: null, source_locator: key };
+function measure(rows, expiration, key, captured, provider = false) {
+  const chain = term.quotes(rows, expiration, key, captured, provider ? ['BidObservedAt','AskObservedAt'] : undefined), { strikes, spot } = chain, base = { captured_at: Number.isFinite(captured) ? iso(captured) : null, spot, forward: null, oldest_input_at: null, source_locator: key };
   const all = reason => unavailable(reason, base);
-  if (rows.length && !Object.hasOwn(rows[0], 'BidReceivedAt')) return all('quote_times_not_recorded');
+  if (!provider && rows.length && !Object.hasOwn(rows[0], 'BidReceivedAt')) return all('quote_times_not_recorded');
   check(Number.isFinite(captured), 'Unsupported chain capture time.', key);
   if (!rows.length || spot === null) return all('no_two_sided_quotes');
   const { reason, forward = null, years, parity = [] } = term.parityOf(chain, expiration, captured);
@@ -60,13 +60,23 @@ function measure(rows, expiration, key, captured) {
   const usable = new Map(strikes.map(s => [s.strike, s])), listed = new Map();
   for (const r of rows) { const k = Number(r.Strike); if (!listed.has(k)) listed.set(k, {}); listed.get(k)[r.Type] = r; }
   const context = { spot, captured, forward, years }, contracts = [], used = [];
-  const add = (bucket, type, strike, extra = {}) => { const quote = usable.get(strike)[type]; used.push(quote.at); contracts.push({ ...contract(bucket, type, strike, quote, context), ...extra }); };
+  const clocks = row => provider ? {
+    bid_observed_at: row?.BidObservedAt ?? null, ask_observed_at: row?.AskObservedAt ?? null,
+    bid_received_at: row?.BidReceivedAt ?? null, ask_received_at: row?.AskReceivedAt ?? null
+  } : {};
+  const add = (bucket, type, strike, extra = {}) => {
+    const quote = usable.get(strike)[type];
+    const dates = provider ? clocks(listed.get(strike)[type])
+      : {bid_received_at:iso(quote.times[0]),ask_received_at:iso(quote.times[1])};
+    used.push(quote.at);
+    contracts.push({...contract(bucket,type,strike,quote,context), ...dates, ...extra});
+  };
   // At the money is the listed strike nearest spot. If it has no usable quote the answer
   // is unavailable: a neighbour would be a different contract under the same name.
   const atm = [...listed.keys()].sort((a, b) => Math.abs(a - spot) - Math.abs(b - spot) || a - b)[0];
   for (const type of ['put', 'call']) {
-    const row = listed.get(atm)[type], why = problem(row, usable.get(atm)?.[type], captured);
-    if (why) contracts.push(blank('atm', type, [why], { strike: atm, option_symbol: row?.OptionSymbol ?? null })); else add('atm', type, atm);
+    const row = listed.get(atm)[type], why = problem(row, usable.get(atm)?.[type]);
+    if (why) contracts.push(blank('atm', type, [why], { strike: atm, option_symbol: row?.OptionSymbol ?? null, ...clocks(row) })); else add('atm', type, atm);
   }
   for (const [bucket, target, tolerance] of BUCKETS) for (const type of ['put', 'call']) {
     if (forward === null) { contracts.push(blank(bucket, type, [reason])); continue; }
@@ -75,7 +85,7 @@ function measure(rows, expiration, key, captured) {
     for (const k of listed.keys()) {
       if (!outside(k)) continue;
       const quote = usable.get(k)?.[type];
-      if (problem(listed.get(k)[type], quote, captured)) { gaps.push(k); continue; }
+      if (problem(listed.get(k)[type], quote)) { gaps.push(k); continue; }
       const iv = term.impliedVol(quote.mid, forward, k, years, type); if (iv === null) continue;
       const call = term.normal(term.d1(forward, k, iv, years)); points.push({ strike: k, delta: type === 'call' ? call : 1 - call });
     }
@@ -92,9 +102,32 @@ function measure(rows, expiration, key, captured) {
   return { ...base, forward: round(forward, 4), oldest_input_at: inputs.length ? iso(Math.min(...inputs)) : null, status: ok === contracts.length ? 'ok' : contracts.some(c => c.mid !== null) ? 'partial' : 'unavailable', reasons: reason ? [reason] : [], contracts };
 }
 
-// The minute snapshot has same-day quotes but no time for any of them. They are shown
-// as published beside the snapshot time, and nothing is computed from them.
-function untimed(p, today) {
+// #542 JSON contract. Match the producer mapping before using either side.
+// Neither a receipt nor snapshot publication can substitute for a provider time.
+const SOURCE = Object.freeze({
+  BidObservedAt:'DXLink.Quote.bidTime', AskObservedAt:'DXLink.Quote.askTime',
+  BidReceivedAt:'collector.Quote.bid_ts', AskReceivedAt:'collector.Quote.ask_ts'
+});
+function micros(s) {
+  if (typeof s !== 'string' || !/^20\d\d-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(s)) return NaN;
+  const ms = Date.parse(s);
+  // Date.parse truncates Python's microseconds. Keep them for clock order.
+  if (!Number.isFinite(ms) || iso(ms).slice(0,10) !== s.slice(0,10)) return NaN;
+  return ms * 1000 + Number((s.match(/\.(\d+)/)?.[1] ?? '').padEnd(6,'0').slice(3));
+}
+function validated(row, captured, spot) {
+  const result = {...row, UnderlyingPrice:spot};
+  for (const field of ['Bid','Ask']) {
+    const receipt = field+'ReceivedAt', observation = field+'ObservedAt';
+    const received = micros(row[receipt]), observed = micros(row[observation]);
+    const valid = Number.isFinite(row[field]) && row[field] >= 0 && received <= captured;
+    result[receipt] = valid ? row[receipt] : null;
+    result[observation] = valid && observed <= received ? row[observation] : null;
+  }
+  return result;
+}
+
+function minuteSnapshot(p, today, now) {
   const at = Date.parse(p?.timestamp);
   check(object(p) && (p.symbol ?? 'QQQ') === 'QQQ' && Array.isArray(p.rows) && Number.isFinite(at), 'Unsupported snapshot contract.', SNAPSHOT);
   const none = reason => unavailable(reason, { captured_at: iso(at), source_locator: SNAPSHOT });
@@ -102,6 +135,16 @@ function untimed(p, today) {
   const spot = Number.isFinite(p.underlying_price) && p.underlying_price > 0 ? p.underlying_price : null, out = none('quote_times_not_published');
   if (spot === null || !p.rows.length) return out;
   check(p.rows.every(r => object(r) && r.Expiration === today && Number(r.Strike) > 0 && ['call', 'put'].includes(r.Type)), 'Unsupported snapshot rows.', SNAPSHOT);
+  if (Object.entries(SOURCE).every(([k,v]) => p.quote_time_source?.[k] === v)) {
+    const captured = micros(p.timestamp);
+    if (!Number.isFinite(captured) || at > now) return none('invalid_capture_time');
+    const rows = p.rows.map(r=>validated(r, captured, spot));
+    const measured = measure(rows, today, SNAPSHOT, at, true);
+    const pairs = rows.filter(r=>r.BidObservedAt && r.AskObservedAt).length;
+    return {...measured, quote_times:pairs ? 'per_quote' : 'not_published',
+      quote_time_source:SOURCE, observed_pairs:pairs,
+      reasons:pairs ? measured.reasons : ['quote_times_not_published',...measured.reasons]};
+  }
   const atm = p.rows.map(r => Number(r.Strike)).sort((a, b) => Math.abs(a - spot) - Math.abs(b - spot) || a - b)[0], shown = [];
   for (const type of ['put', 'call']) { const r = p.rows.find(x => Number(x.Strike) === atm && x.Type === type); if (r) shown.push({ type, strike: atm, option_symbol: r.OptionSymbol, bid: side(r.Bid), ask: side(r.Ask) }); }
   return { ...out, spot, at_the_money_as_published: { snapshot_at: iso(at), quote_times: 'not_published', contracts: shown } };
@@ -124,9 +167,9 @@ async function read(q, now, today, csv, { expiration = null } = {}) {
   }
   const verdictFor = (at, limit) => { const v = judge({ at, lateAfter: limit, window: 'regular' }, now); return { ...v, status: { ok: 'fresh', late: 'stale' }[v.status] ?? v.status }; };
   for (const [e, roles] of picks) {
-    // On its expiry day the weekly chain is still captured with quote times; other same-day chains are not.
+    // On its expiry day the weekly chain is still captured with quote times; otherwise check the minute JSON contract.
     const file = byExpiration[e]?.filter(f => e !== today || f.day === today).at(-1), timed = Boolean(file);
-    const cutoff = term.closeOf(e), result = !Number.isFinite(cutoff) ? unavailable('expiration_cutoff_unverified') : now >= cutoff ? unavailable('expired') : timed ? measure(csv(await q.get(file.key)), e, file.key, file.captured) : untimed(await q.json(SNAPSHOT), today);
+    const cutoff = term.closeOf(e), result = !Number.isFinite(cutoff) ? unavailable('expiration_cutoff_unverified') : now >= cutoff ? unavailable('expired') : timed ? measure(csv(await q.get(file.key)), e, file.key, file.captured) : minuteSnapshot(await q.json(SNAPSHOT), today, now);
     const limit = timed ? term.lateAfter(today, e) : SNAPSHOT_LATE_AFTER;
     rows.push({ expiration: e, roles, days_to_expiry: term.daysBetween(today, e), sessions_to_expiry: term.sessionsBetween(today, e), quote_times: timed ? 'per_quote' : 'not_published', freshness: verdictFor(result.oldest_input_at, limit).status, stale_after_seconds: limit, ...result });
   }
@@ -139,8 +182,8 @@ async function read(q, now, today, csv, { expiration = null } = {}) {
 
 const units = { bid: 'USD/share', ask: 'USD/share', mid: 'USD/share; one contract covers 100 shares', spread_pct_of_mid: 'percent of the midpoint', mid_pct_of_spot: 'percent of the QQQ price', iv: 'annualized volatility as a fraction (0.16 = 16%)', delta: 'share-equivalent per share; puts are negative', quote_age_at_capture_seconds: 'age of the older side when the chain was captured' };
 const warnings = ['Representative contracts for quote context. This is not a recommendation to trade or a choice of strike.',
-  'Same-day quotes come from the minute snapshot, which does not say when each quote arrived, so their contracts are unavailable. The at-the-money bid and ask are shown as published, separately. On the weekly expiration day the timed archive is used instead.',
+  'Same-day minute JSON requires both DXLink observations with valid receipts. Legacy snapshots show only raw ATM quotes separately. Weekly archive quotes use collector receipts, including on weekly expiration day.',
   'IV and delta are solved from the quote midpoint with the forward price implied by put-call parity. The IV and Delta columns of the feed are not used.',
   'The 25 and 10 delta rows are the listed contract closest to that delta, within 0.07 and 0.04. Outside that range the row is unavailable.',
-  'A midpoint is not a fill price. Captures are every 15 minutes in the regular session.'];
-module.exports = { BUCKETS, SNAPSHOT, read, measure, untimed, isWeekly, units, warnings };
+  'A midpoint is not a fill price. Weekly captures are every 15 minutes in the regular session.'];
+module.exports = { BUCKETS, SNAPSHOT, read, measure, minuteSnapshot, isWeekly, units, warnings };

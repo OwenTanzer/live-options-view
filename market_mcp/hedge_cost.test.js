@@ -129,3 +129,89 @@ test('the weekly expiration is the last session of its week', () => {
 test('the tool is read-only and says it is not advice', () => {
   const tool = tools.find(t => t.name === 'qqq_hedge_cost'); assert.equal(tool.annotations.readOnlyHint, true); assert.match(tool.description, /not advice/);
 });
+
+// Selected timing and schema evidence from intraday/latest.json, Dec 30,
+// 2d586a12083403af82e1513ed0343fc370f9251c8cf791af586d8b9aa6b26132.
+// Keep the real cutoff and missing fields, substitute all prices and strikes.
+test('134 legacy rows have no clocks and a post-expiry file cannot reopen the chain', async () => {
+  const day = '2026-12-30', timestamp = '2026-12-30T21:14:00.008360+00:00';
+  const rows = Array.from({length:134},(_,i)=>{
+    const Type = i%2 ? 'put':'call', Strike = 567+Math.floor(i/2);
+    return {Type,Strike,Expiration:day,OptionSymbol:symbol(day,Type,Strike),UnderlyingPrice:SPOT,Bid:1,Ask:1.1};
+  });
+  const files = store([]);
+  files['intraday/latest.json'] = minute({date:day,expiration:day,timestamp,rows});
+  const expired = await call(files,{expiration:day},Date.parse(timestamp));
+  assert.deepEqual(expired.rows[0].reasons,['expired']);
+  assert.ok(!expired.reads.includes('intraday/latest.json'));
+  // Exercise the same schema with an explicitly synthetic in-session capture.
+  files['intraday/latest.json'] = minute({date:day,expiration:day,timestamp:day+'T16:49:00Z',rows});
+  const legacy = (await call(files,{expiration:day},Date.parse(day+'T16:50:00Z'))).rows[0];
+  assert.equal(legacy.quote_times,'not_published');
+  assert.ok(legacy.contracts.every(c=>c.mid===null));
+});
+
+const CLOCKS = {BidObservedAt:'DXLink.Quote.bidTime',AskObservedAt:'DXLink.Quote.askTime',
+  BidReceivedAt:'collector.Quote.bid_ts',AskReceivedAt:'collector.Quote.ask_ts'};
+const EXP = '2026-12-29', stamp = seconds => new Date(CAPTURE-seconds*1000).toISOString();
+async function observed(edit=()=>{}, source=CLOCKS, now=NOW) {
+  const rows = chain(EXP).trim().split('\n').slice(1).map(line=>{
+    const r = Object.fromEntries(HEAD.split(',').map((key,i)=>[key,line.split(',')[i]]));
+    for(const k of ['Strike','Bid','Ask','UnderlyingPrice']) r[k] = Number(r[k]);
+    r.BidObservedAt = stamp(9);
+    r.AskObservedAt = stamp(4);
+    edit(r);
+    return r;
+  });
+  const files = store([]);
+  files['intraday/latest.json'] = minute({timestamp:stamp(0),rows,quote_time_source:source});
+  return call(files,{expiration:EXP},now);
+}
+
+test('DXLink observations date the ATM, forward, delta buckets and minute freshness', async () => {
+  const out = await observed(), row = out.rows[0];
+  assert.deepEqual(out.errors,[]);
+  assert.equal(row.quote_times,'per_quote');
+  assert.deepEqual(row.quote_time_source,CLOCKS);
+  assert.equal(row.observed_pairs,162);
+  assert.equal(row.oldest_input_at,stamp(9));
+  assert.equal(row.stale_after_seconds,300);
+  assert.equal(out.freshness.status,'stale'); // capture 298 s ago, older side 307 s
+  assert.equal((await observed(undefined,CLOCKS,CAPTURE+20000)).freshness.status,'fresh');
+  for(const c of row.contracts.filter(c=>c.mid!==null)){
+    assert.equal(c.bid_received_at,stamp(2));
+    assert.equal(c.ask_received_at,stamp(2));
+    assert.equal(c.bid_observed_at,stamp(9));
+    assert.equal(c.ask_observed_at,stamp(4));
+    assert.equal(c.quote_age_at_capture_seconds,9);
+  }
+  assert.ok(find(row,'atm','put').mid>0);
+  assert.ok(row.contracts.some(c=>c.bucket!=='atm' && c.mid>0));
+});
+
+test('each ATM side fails independently and cannot use receipt or capture as its observation', async () => {
+  for(const side of ['Bid','Ask']) for(const bad of [null,stamp(121),stamp(-1),stamp(1),'2026-12-29','2026-02-30T16:45:00Z',stamp(2).replace('.000Z','.000001+00:00')]){
+    const out = await observed(r=>{if(r.Strike===600 && r.Type==='put') r[side+'ObservedAt']=bad});
+    const row = out.rows[0], put = find(row,'atm','put');
+    const stale = bad===stamp(121);
+    assert.equal(put.mid,null);
+    assert.equal(put.iv,null);
+    assert.equal(put[side.toLowerCase()+'_observed_at'],stale?bad:null);
+    assert.equal(put[side.toLowerCase()+'_received_at'],stamp(2));
+    assert.deepEqual(put.reasons,[stale?'quote_stale_at_capture':'quote_time_missing']);
+    assert.ok(find(row,'atm','call').mid>0);
+  }
+});
+
+test('no provider pair means no derived prices, even with recent receipts', async () => {
+  for(const edit of [r=>{r.BidObservedAt=null},r=>{r.AskReceivedAt=null},r=>{r.BidReceivedAt=stamp(-1)}]){
+    const row = (await observed(edit)).rows[0];
+    assert.equal(row.quote_times,'not_published');
+    assert.equal(row.oldest_input_at,null);
+    assert.equal(row.forward,null);
+    assert.ok(row.contracts.every(c=>c.mid===null && c.delta===null));
+  }
+  const wrong = await observed(undefined,{...CLOCKS,BidObservedAt:'collector.Quote.bid_ts'});
+  assert.equal(wrong.rows[0].quote_times,'not_published');
+  assert.deepEqual((await observed(undefined,CLOCKS,CAPTURE-1000)).rows[0].reasons,['invalid_capture_time']);
+});
