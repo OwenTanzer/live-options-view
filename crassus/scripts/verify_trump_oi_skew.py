@@ -82,6 +82,12 @@ def main() -> int:
         anchor = t.decide_core(ctx(root, FLAT_ROWS, stamp(0), phase="pre_open"), sid, None, None)
         check("pre-open reading sets the anchor, no trade", anchor.action == "no_trade"
               and anchor.metadata["skew"]["session_start_imbalance"] == 0)
+        partial = list(SKEWED_BULLISH_ROWS)
+        partial[5] = dict(partial[5], OpenInterest=None)
+        for held in (None, put):
+            gap = t.decide_core(ctx(root, partial, stamp(60), held=held), sid, mood(0.5), None)
+            check("missing skew blocks entry and retains holding without consuming timestamp",
+                  gap.action == "no_trade" and "Incomplete open interest" in gap.reason)
         d = t.decide_core(ctx(root, SKEWED_BULLISH_ROWS, stamp(60)), sid, mood(0.5), None)
         check("both bullish -> buy one ATM call", d.action == "buy" and d.symbol == call and d.quantity == 1, d.reason)
         check("decision is labelled with its own strategy id and root",

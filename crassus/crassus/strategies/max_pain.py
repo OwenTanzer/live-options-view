@@ -55,6 +55,7 @@ from typing import Any
 from ..client import Position
 from ..market import EXECUTION_QUOTE_MAX_AGE_S
 from ..strategy import Decision, StrategyContext, register
+from .oi_coverage import INCOMPLETE_OI, incomplete_oi
 
 STRATEGY_ID = "max_pain_qqq"
 STRATEGY_VERSION = "1.0.0"
@@ -83,11 +84,17 @@ def _open_positions(ctx: StrategyContext) -> dict[str, Position]:
 def _compute_max_pain(rows: list[dict[str, Any]]) -> tuple[float | None, int]:
     """Compute the max-pain strike from a chain's rows.
 
-    Returns `(max_pain_strike, strikes_with_oi_both_sides)`. The strike is
-    `None` when the chain carries no strike data at all; the count is
-    computed independently and used by the caller as the data-sufficiency
-    guard regardless of whether a strike could be computed.
+    Preserve the historical all-zero tie break for pure payout callers.
+    Decisions independently require paired observations. Otherwise return
+    the minimizing strike and count of strikes with positive OI on both sides.
     """
+    if incomplete_oi(rows):
+        # An all-zero payout table has a mathematical tie even for sparse
+        # inputs. It has no qualifying two-sided strikes for a decision.
+        if rows and all(isinstance(r, dict) and type(r.get("OpenInterest")) in (float, int)
+                        and r["OpenInterest"] == 0 for r in rows):
+            return min((r["Strike"] for r in rows if r.get("Strike") is not None), default=None), 0
+        return None, 0
     calls = [r for r in rows if r.get("Type") == "call" and r.get("OpenInterest")]
     puts = [r for r in rows if r.get("Type") == "put" and r.get("OpenInterest")]
 
@@ -163,6 +170,10 @@ def _decide_core(ctx: StrategyContext, *, pin_reading: tuple[float | None, int] 
 
     underlying_price = ctx.snapshot.underlying_price
     max_pain_strike, strikes_with_oi_both_sides = pin_reading if pin_reading is not None else _compute_max_pain(ctx.snapshot.rows)
+
+    # A missing observation cannot establish a change in directional support.
+    if pin_reading is None and incomplete_oi(ctx.snapshot.rows):
+        return no(INCOMPLETE_OI)
 
     deviation_pct: float | None = None
     if max_pain_strike is not None and underlying_price:

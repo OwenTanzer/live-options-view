@@ -151,10 +151,10 @@ def scenario_compute_pcr_empty_rows() -> None:
 
 
 def scenario_compute_pcr_missing_oi_field() -> None:
-    print("\n5. compute_pcr(): missing OpenInterest treated as zero, not a crash")
+    print("\n5. compute_pcr(): missing OpenInterest is unavailable")
     rows = [{"Type": "put"}, {"Type": "call", "OpenInterest": 100}]
     ratio = pcr_strategy.compute_pcr(rows)
-    check("missing put OI counted as 0", ratio == 0.0, ratio)
+    check("missing put OI blocks PCR", ratio is None, ratio)
 
 
 # ---------------------------------------------------------------------------

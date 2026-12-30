@@ -356,6 +356,15 @@ def scenario_newton_entries_and_exits() -> None:
         board = replace(ctx.snapshot, timestamp=(now - timedelta(minutes=age)).isoformat())
         return REGISTRY[sid](replace(ctx, snapshot=board, now_et=now))
 
+    from crassus.strategies import momentum_qqq
+    reset_strategy_state(sid)
+    rows = [*WIDE_CHAIN[:-1], dict(WIDE_CHAIN[-1], OpenInterest=None)]
+    partial = replace(make_ctx(rows=rows, underlying_price=395.5), now_et=start)
+    for strategy in (mp._decide_core, REGISTRY[sid]):
+        d = strategy(partial)
+        check("incomplete pin cannot authorize entry", d.action == "no_trade" and
+              "Incomplete open interest" in d.reason)
+    check("Newton history untouched", momentum_qqq._last_recorded_snapshot is None)
     for anchor, spot, side in [(390, 395.5, "call"), (410, 404, "put")]:
         reset_strategy_state(sid)
         check("warming gate", step(0, anchor).action == "no_trade")
