@@ -1,0 +1,11 @@
+[Unit]
+Description=OptionsView %i publication
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/optionsview-preopen
+EnvironmentFile=%h/.local/share/optionsview-panel-publishers/r2.env
+EnvironmentFile=%h/.local/share/optionsview-preopen/%i.env
+ExecStart=%h/.local/share/optionsview-panel-publishers/venv/bin/python -m ops.preopen.publish %i --publish
+TimeoutStartSec=110s
+UMask=0077
+NoNewPrivileges=yes
