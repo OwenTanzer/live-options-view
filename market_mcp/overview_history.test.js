@@ -61,6 +61,25 @@ test('a partial session and missing stretches are reported', async () => {
   assert.deepEqual(out.coverage.gaps, [{ from: iso(OPEN + 39 * MINUTE), to: iso(OPEN + 51 * MINUTE), minutes: 12 }]);
 });
 
+test('a session that stopped being sampled is not complete', async () => {
+  const session = async (cycles, now = cycles.at(-1) + MINUTE) => (await call({ symbols: ['QQQ'] }, history(cycles, { QQQ: series([[0, 600]]) }), now)).coverage.session;
+  // 09:30 to 10:00 every minute, then one sample at 17:00.
+  const stopped = await session([...every(31), OPEN + 450 * MINUTE]); assert.equal(stopped.samples, 31); assert.equal(stopped.complete_so_far, false);
+  assert.deepEqual(stopped.gaps, [{ from: iso(OPEN + 30 * MINUTE), to: iso(OPEN + 390 * MINUTE), minutes: 360 }], 'the gap ends at the close, not at the later sample');
+  const full = await session([...every(390), OPEN + 450 * MINUTE]); assert.deepEqual(full.gaps, []); assert.equal(full.complete_so_far, true);
+  // Up to two and a half samples may be missing at the end, as inside the session.
+  assert.equal((await session([...every(389), OPEN + 450 * MINUTE])).complete_so_far, true); assert.equal((await session([...every(388), OPEN + 450 * MINUTE])).complete_so_far, false);
+  // During the session the newest sample is the end, so there is nothing after it to miss.
+  assert.equal((await session(every(31))).complete_so_far, true);
+});
+
+test('an early close ends the session at 13:00', async () => {
+  const open = Date.parse('2026-12-24T14:30:00Z'), at = n => open + n * MINUTE, cycles = Array.from({ length: 210 }, (_, i) => at(i)).concat(at(240));
+  const out = await call({ symbols: ['QQQ'] }, history(cycles, { QQQ: series([[0, 600], [209, 610], [210, 900]]) }), at(241));
+  assert.deepEqual(out.coverage.session.gaps, []); assert.equal(out.coverage.session.samples, 210); assert.equal(out.coverage.session.complete_so_far, true); assert.equal(out.rows[0].session_high.price, 610, 'a 13:30 price is not in the session');
+  const stopped = await call({ symbols: ['QQQ'] }, history([...cycles.slice(0, 31), at(450)], { QQQ: series([[0, 600]]) }), at(451)); assert.deepEqual(stopped.coverage.session.gaps, [{ from: iso(at(30)), to: iso(at(210)), minutes: 180 }]);
+});
+
 test('only the requested symbols are returned, by label or id, and unknown ones are named', async () => {
   const cycles = every(61), one = series(cycles.map((_, i) => [i, 100])), out = await call({ symbols: ['HYG', 'etf.qqq', 'QQQ', 'NOPE', 'constructor'] }, history(cycles, { QQQ: one, HYG: one, TLT: one }));
   assert.deepEqual(out.rows.map(r => r.label), ['HYG', 'QQQ']); assert.deepEqual(out.unmatched_symbols.map(s => s.symbol), ['NOPE', 'constructor']); assert.equal(out.status, 'partial');

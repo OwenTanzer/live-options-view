@@ -6,14 +6,14 @@
 // strip. Until that file is published the tool answers "missing"; it never
 // rebuilds a history from anything else.
 const { DataError } = require('./source');
-const { INSTRUMENTS, universe, eastern } = require('./overview');
+const { INSTRUMENTS, universe, eastern, closeMinute } = require('./overview');
 const { judge, lastOpenedSession } = require('./feed_health');
 
 const KEY = 'intraday/overview_history_v1.json';
 const MAX_SYMBOLS = 20, MAX_WINDOW = 600, DEFAULT_WINDOW = 60, DEFAULT_POINTS = 60, MAX_POINTS = 400, POINT_BUDGET = 3000;
 const LIVE = 1, PROVIDER_TIME = 2, MIDPOINT = 4, EXTENDED = 8;
 const POINT_COLUMNS = ['at', 'price', 'live', 'time_basis', 'price_basis'];
-const MINUTE = 60000, OPEN = 570, CLOSE = 960;
+const MINUTE = 60000, OPEN = 570;
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const own = (o, k) => Object.hasOwn(o, k) ? o[k] : undefined;
 const iso = ms => new Date(ms).toISOString();
@@ -64,7 +64,9 @@ function extreme(list, sign) {
 }
 const dayOf = ms => { const t = eastern(ms); return `${t.year}-${String(t.month).padStart(2, '0')}-${String(t.day).padStart(2, '0')}`; };
 const minuteOf = ms => { const t = eastern(ms); return t.hour * 60 + t.minute; };
-const inSession = (o, session) => dayOf(o.at) === session && minuteOf(o.at) >= OPEN && minuteOf(o.at) < CLOSE && !(o.flags & EXTENDED);
+// An early close ends the session at 13:00; after that nothing counts towards its high and low.
+const during = (ms, session) => dayOf(ms) === session && minuteOf(ms) >= OPEN && minuteOf(ms) < closeMinute(session);
+const inSession = (o, session) => during(o.at, session) && !(o.flags & EXTENDED);
 
 // Stretches with no sample at all: nothing is known about any instrument there.
 function holes(cycles, from, cadence) {
@@ -73,6 +75,14 @@ function holes(cycles, from, cadence) {
   const chain = before === undefined ? inside : [before, ...inside];
   for (let i = 1; i < chain.length; i++) if (chain[i] - chain[i - 1] > 2.5 * cadence) out.push({ from: iso(chain[i - 1]), to: iso(chain[i]), minutes: round((chain[i] - chain[i - 1]) / MINUTE) });
   return out;
+}
+
+// The same for a session, including the stretch from its last sample to the newest sample or
+// the close, whichever is first: a session that stopped being sampled is not complete.
+function sessionHoles(day, newest, session, cadence) {
+  if (!day.length) return [];
+  const last = day.at(-1), close = last - last % MINUTE + (closeMinute(session) - minuteOf(last)) * MINUTE;
+  return holes([...day, Math.min(newest, close)], day[0], cadence);
 }
 
 function select(symbols) {
@@ -123,9 +133,9 @@ async function read(q, now, { symbols, window_minutes, since_ts, points = DEFAUL
   if (window.from >= newest) throw new DataError('invalid_filter', 'since_ts must be earlier than the newest sample.');
   const session = lastOpenedSession(newest), limit = Math.min(points, Math.floor(POINT_BUDGET / Math.max(1, chosen.length)));
   const rows = chosen.map(inst => rowFor(inst, p, window, session, limit));
-  const day = session === null ? [] : p.cycles.filter(c => dayOf(c) === session && minuteOf(c) >= OPEN && minuteOf(c) < CLOSE);
+  const day = session === null ? [] : p.cycles.filter(c => during(c, session));
   const gaps = holes(p.cycles, window.from, cadence), covered = oldest <= window.from + cadence;
-  const sessionGaps = day.length ? holes(day, day[0], cadence) : [];
+  const sessionGaps = sessionHoles(day, newest, session, cadence);
   const fromOpen = day.length > 0 && minuteOf(day[0]) - OPEN <= Math.ceil(2 * p.cadence_seconds / 60);
   const verdict = judge({ at: iso(newest), lateAfter: Math.max(300, 3 * p.cadence_seconds), window: 'collector' }, now);
   const status = { ok: 'fresh', late: 'stale' }[verdict.status] ?? verdict.status;
@@ -140,7 +150,7 @@ async function read(q, now, { symbols, window_minutes, since_ts, points = DEFAUL
 
 const units = { price: 'row.unit', 'window_change.percent': 'percentage points', 'window_change.bps': 'basis points (yields only)', points: 'arrays in the order given by point_columns', at: 'UTC time of the observation: the provider event when time_basis is provider_event, otherwise collector receipt', live: 'the provider event was at most 120 seconds old, in an open session, when it was sampled' };
 const warnings = ['Points are samples of the price strip, not every trade. A high or low between two samples is not seen, so session_high and session_low are the extremes of the samples.',
-  'The session is 09:30 to 16:00 ET for every row, including instruments that trade around the clock. Trades the provider marks extended-hours are left out of the high and low.',
+  'The session is 09:30 to 16:00 ET, or to 13:00 on an early close, for every row, including instruments that trade around the clock. Trades the provider marks extended-hours are left out of the high and low.',
   'An unchanged observation is stored once. A row without points in the window had no new observation there; its price is not known to have stayed flat.',
   'Daily bars and official series carry a date and no time of day, so they appear as dated_value and never as points.',
   'Instruments are observed at different moments, and moves do not establish a cause.'];
