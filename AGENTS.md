@@ -149,6 +149,20 @@ serving and follow its current procedure. This exception is not permission to
 reintroduce runtime KV. Preserve offline legacy migration tests and mocks; they
 do not authorize contacting a real namespace.
 
+## Archive before reclaiming historical evidence
+
+Draining means copying evidence to durable storage. Age, a successful upload,
+a matching length or an aggregate summary cannot establish recoverability.
+Preserve exact payloads and their IDs, digests, receipt times, provenance,
+dependencies and protected references. Keep private data encrypted and store
+recovery keys separately under owner control.
+
+Before proposing reclamation, pin a manifest independently, read back and
+verify every object, and replay the complete evidence in isolation without
+using the source. Keep the source on any gap, mismatch or uncertain result.
+A verified copy does not authorize deletion. Require separate approval for
+the exact scope, retain protected records and recheck identity at cleanup.
+
 ## What counts as shipped
 
 When the user asks to ship, make the work usable at the intended destination
