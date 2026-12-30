@@ -238,3 +238,31 @@ Reopen with an independently retrieved key and replay_day or replay_kalshi.
 Never advance a checkpoint on errors. Rerun the same pinned input after a
 partial write. A 412 is accepted only after authenticated plaintext equality.
 This verifies a bounded copy, never authorizes source reclamation.
+
+### Management gate and compatibility
+
+Writes ship disabled. MANAGEMENT_PIN is deliberately unset. No production
+signer or provider adapter is installed. Do not replace it with a caller flag.
+An independently reviewed deployment must pin the approved account and a
+separate management verifier's Ed25519 public key. The verifier must identify
+the actual destination client and its one-use Vault challenge over a trusted
+channel, then check authenticated Cloudflare management state independently
+of S3. It must withhold signatures on incomplete inventories, access errors,
+unexpected readers, broad tokens, other administrators, Worker bindings,
+public routes or expiry rules. The current shared bucket fails this policy.
+
+Vault.authorize accepts only the signed exact JSON schema in check_target.
+Use UTC Unix seconds. A fresh instance has a new random challenge. Every
+conditional PUT rechecks the signature, client identity, exact production
+endpoint, account, bucket and an age strictly below five minutes. Renew only
+after a fresh independent inventory. A client readback cannot mint approval.
+This assumes trusted application code and SDK transport, not a sandbox for
+untrusted Python. Existing read-only restoration does not require write approval.
+
+For MOO-169 the accepted input is the ordered preflight, event parts and
+summary from a complete v2 session. Hold other layouts for separate review.
+The summary is read before any write. Identity, event census and counts must
+agree. Each compressed part must decode as JSON object records within a
+64 MiB expanded limit and 1 MiB per line. Any conflict aborts the run.
+A late failure can leave previously verified parts without a confirmed root.
+Keep them and the original. Do not retire or advance the checkpoint.
