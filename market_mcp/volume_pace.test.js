@@ -20,17 +20,18 @@ function baseline(symbol, days, over = {}) {
   for (let m = FIRST; m < 975; m += 5) buckets[clock(m)] = { samples: Object.entries(days).map(([date, perMinute]) => ({ date, cum_volume: perMinute * (m + 5 - FIRST) })) };
   return { symbol, bucket_minutes: 5, lookback_days: 20, min_days_required: 5, updated_through: '2026-12-28', buckets, ...over };
 }
-function store({ symbol = 'QQQ', now = 11 * 60 + 2, perMinute = () => 200, days = Object.fromEntries(PRIOR.map(d => [d, 100])), skip = [], session = SESSION, base = {}, volumeAt } = {}) {
+function store({ symbol = 'QQQ', now = 11 * 60 + 2, perMinute = () => 200, days = Object.fromEntries(PRIOR.map(d => [d, 100])), skip = [], session = SESSION, base = {}, volumeAt, seconds = () => 0 } = {}) {
+  const taken = minute => new Date(Date.parse(at(session, minute)) + seconds(minute) * 1000).toISOString();
   const files = {}, prefix = `publications/v1/collector-chain/${symbol}/`;
   const total = volumeAt ?? (minute => { let sum = 0; for (let m = FIRST; m < minute; m++) sum += perMinute(m); return sum; });
   let sequence = 5000, latest;
   for (let minute = FIRST; minute <= now; minute++) {
     if (skip.includes(minute)) continue;
     sequence++;
-    const payload = { symbol, date: session, timestamp: at(session, minute), underlying_market: { symbol, session_volume: total(minute + 1) }, rows: [] };
+    const payload = { symbol, date: session, timestamp: taken(minute), underlying_market: { symbol, session_volume: total(minute + 1) }, rows: [] };
     const body = JSON.stringify(payload), sha256 = hash(Buffer.from(body));
     files[`${prefix}blobs/${sha256}`] = body;
-    files[`${prefix}entries/${String(sequence).padStart(12, '0')}.json`] = JSON.stringify({ schema: 'one-clock.publication.v1', stream: `collector-chain/${symbol}`, sequence, records: [{ eventAt: at(session, minute), session }],
+    files[`${prefix}entries/${String(sequence).padStart(12, '0')}.json`] = JSON.stringify({ schema: 'one-clock.publication.v1', stream: `collector-chain/${symbol}`, sequence, records: [{ eventAt: taken(minute), session }],
       evidence: [{ schema: 'collector.snapshot.csv.v1', key: `${prefix}blobs/${'0'.repeat(64)}`, sha256: '0'.repeat(64) }, { schema: 'collector.snapshot.payload.v1', key: `${prefix}blobs/${sha256}`, sha256 }] });
     latest = { ...payload, one_clock_publication: { stream: `collector-chain/${symbol}`, sequence } };
   }
@@ -77,6 +78,24 @@ test('a missing reading today is null, never zero or a shorter window', async ()
   const w = byName(await call({}, store({ skip: [10 * 60 + 44] }))); // the reading that starts the 15-minute window
   assert.equal(w['15m'].volume, null); assert.equal(w['15m'].ratio, null); assert.deepEqual(w['15m'].reasons, ['reading_missing']); assert.equal(w['30m'].ratio, 2, 'the gap is stepped over'); assert.equal(w['60m'].ratio, 2);
   const none = await call({}, store({ volumeAt: () => null })); assert.equal(none.status, 'partial'); assert.ok(none.rows.every(r => r.volume === null && r.ratio === null && r.reasons.includes('volume_not_published')));
+});
+
+test('the observation time is the reading that was retrieved, to the second', async () => {
+  // Each capture lands on a different second; the 10:59 reading was taken at :31 and the newest at :47.
+  const seconds = m => m === 659 ? 31 : m === 662 ? 47 : m % 7, out = await call({}, store({ seconds }), '2026-12-29T16:02:50Z');
+  assert.equal(out.actual.snapshot_at, '2026-12-29T16:02:47.000Z'); assert.equal(out.freshness.observed_at, '2026-12-29T15:59:31.000Z'); assert.equal(out.freshness.age_seconds, 199); assert.equal(out.freshness.status, 'fresh');
+  // When the newest snapshot is itself the reading, its own time is used.
+  const own = await call({}, store({ now: 664, seconds: () => 12 }), '2026-12-29T16:04:30Z'); assert.equal(own.freshness.observed_at, '2026-12-29T16:04:12.000Z');
+});
+
+test('without a retrieved reading there is no time and no freshness', async () => {
+  // The newest snapshot is current, but no per-minute record was published.
+  const files = store({ seconds: () => 47 }); for (const k of Object.keys(files)) if (k.includes('/entries/')) delete files[k];
+  const skipped = store({ seconds: () => 47, skip: [659] }), empty = store({ volumeAt: m => m === 660 ? null : m * 100 }), bare = store(), latest = JSON.parse(bare['intraday/latest.json']); delete latest.one_clock_publication; bare['intraday/latest.json'] = JSON.stringify(latest);
+  for (const [name, f] of Object.entries({ files, skipped, empty, bare })) {
+    const out = await call({}, f, '2026-12-29T16:02:50Z'); assert.deepEqual(out.errors, [], name); assert.ok(out.rows.every(r => r.volume === null && r.ratio === null), name);
+    assert.equal(out.freshness.observed_at, null, name); assert.equal(out.freshness.status, 'unknown', name); assert.equal(out.freshness.age_seconds, null, name); assert.equal(out.status, 'partial', name);
+  }
 });
 
 test('an outage earlier in the day does not shift later windows', async () => {

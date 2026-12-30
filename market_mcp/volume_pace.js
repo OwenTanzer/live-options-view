@@ -7,7 +7,7 @@
 // market_data/nasdaq_collector/etf_volume.py; until that is published they are
 // reported missing. Nothing is estimated: a window with a missing reading is null.
 const { DataError, LIMITS } = require('./source');
-const { eastern, tradingDayList } = require('./overview');
+const { eastern, tradingDayList, EARLY_CLOSES } = require('./overview');
 const { judge } = require('./feed_health');
 
 const CHAINS = Object.freeze({
@@ -18,9 +18,7 @@ const ETF_KEY = 'etf-volume/v1/latest.json';
 const ETFS = Object.freeze(['SMH', 'HYG', 'LQD', 'IEF', 'TLT', 'IWM', 'RSP', 'KRE', 'XLV']);
 const SYMBOLS = Object.freeze([...Object.keys(CHAINS), ...ETFS]);
 const WINDOWS = Object.freeze([15, 30, 60]);
-// Same dates as EQUITY_EARLY_CLOSES in market_data/live_market/price_sessions.py; a test compares them.
-const EARLY_CLOSES = Object.freeze(['2026-11-27', '2026-12-24', '2027-11-26']);
-const OPEN = 570, CLOSE = 960, EARLY_CLOSE = 780, BUCKET = 5, MINUTE = 60000, LATE_AFTER = 720, ETF_LATE_AFTER = 7200;
+const OPEN = 570, CLOSE = 960, EARLY_CLOSE = 780, BUCKET = 5, LATE_AFTER = 720, ETF_LATE_AFTER = 7200;
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const count = v => Number.isSafeInteger(v) && v >= 0;
 const real = d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d;
@@ -106,8 +104,9 @@ async function payload(q, symbol, entry, at, session, budget, locator) {
   check(read.retrieved_sha256 === proof.sha256, 'A collector record does not match its published checksum.', proof.key);
   read.checksum_verification = 'matches_publication_record';
   check(object(p) && p.symbol === symbol && p.date === session && Math.abs(Date.parse(p.timestamp) - at) < 1000 && object(p.underlying_market), 'Unsupported collector snapshot.', proof.key);
+  // The record's own time, seconds included: capture times drift within the minute.
   const volume = p.underlying_market.session_volume;
-  return count(volume) ? { volume, reason: null } : { volume: null, reason: 'volume_not_published' };
+  return count(volume) ? { volume, reason: null, at: Date.parse(p.timestamp) } : { volume: null, reason: 'volume_not_published' };
 }
 
 async function chain(q, now, symbol) {
@@ -118,7 +117,7 @@ async function chain(q, now, symbol) {
   const last = (shortened ? EARLY_CLOSE : CLOSE) - 1, newest = Math.min(minuteOf(at), last), anchor = newest - (newest + 1) % BUCKET;
   const link = p.one_clock_publication, notes = shortened ? ['current_session_shortened'] : [], budget = { left: LIMITS.requests - 2 };
   const readings = new Map();
-  if (count(p.underlying_market.session_volume)) readings.set(minuteOf(at), { volume: p.underlying_market.session_volume, reason: null });
+  if (count(p.underlying_market.session_volume)) readings.set(minuteOf(at), { volume: p.underlying_market.session_volume, reason: null, at });
   if (object(link) && link.stream === `collector-chain/${symbol}` && count(link.sequence)) {
     const find = finder(q, symbol, { sequence: link.sequence, minute: minuteOf(at) }, session, budget);
     for (const minute of [anchor, ...WINDOWS.map(w => anchor - w).filter(m => m >= OPEN - 1)]) if (!readings.has(minute)) readings.set(minute, await find(minute));
@@ -132,11 +131,12 @@ async function chain(q, now, symbol) {
     rows.push(measure(`${w}m`, w, volume < 0 ? null : volume, from, anchor, baseline, session, [...notes, ...(missing ? [missing] : volume < 0 ? ['cumulative_volume_decreased'] : [])]));
   }
   rows.push(measure('session_to_date', null, end.volume, null, anchor, baseline, session, [...notes, ...(end.reason ? [end.reason] : [])]));
-  const observed = at - (minuteOf(at) - anchor) * MINUTE, verdict = judge({ at: new Date(observed).toISOString(), lateAfter: LATE_AFTER, window: 'regular' }, now);
+  // Only a reading that was retrieved has a time. Without one the age is unknown, however new the snapshot is.
+  const observed = end.reason ? null : new Date(end.at).toISOString(), verdict = judge({ at: observed, lateAfter: LATE_AFTER, window: 'regular' }, now);
   const status = { ok: 'fresh', late: 'stale' }[verdict.status] ?? verdict.status;
   return { rows, status: rows.every(r => r.ratio === null) ? 'partial' : rows.some(r => r.ratio === null) || shortened || ['stale', 'unknown'].includes(status) ? 'partial' : 'available',
     actual: { symbol, session, session_shortened: shortened, measured_through: clock(anchor + 1), snapshot_at: p.timestamp, baseline_updated_through: baseline.updated_through, sessions_required: baseline.required },
-    freshness: { status, reasons: verdict.reasons, observed_at: new Date(observed).toISOString(), age_seconds: verdict.age, stale_after_seconds: LATE_AFTER, basis: 'newest reading that lines up with the 5-minute baseline' },
+    freshness: { status, reasons: verdict.reasons, observed_at: observed, age_seconds: verdict.age, stale_after_seconds: LATE_AFTER, basis: 'newest reading that lines up with the 5-minute baseline' },
     coverage: { windows: rows.length, windows_with_ratio: rows.filter(r => r.ratio !== null).length } };
 }
 
