@@ -1,0 +1,173 @@
+name: Publish reviewed guide-525 market MCP image
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/publish-market-mcp-guide-525.yml
+      - .github/scripts/market_mcp_525_smoke.cjs
+      - .github/scripts/market_mcp_source_guard.py
+      - .github/scripts/market_mcp_tag_guard.py
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  SOURCE_SHA: c2ed0a36d6a74e89efad3828daffd690321576c5
+  SOURCE_TREE: b208ef8fb7b8e71bb7c79927b27625bae648bb59
+  ROLLBACK: sha256:a246c8edcc7d0ea34f310c1bbe5d86062b753a077247feae22cdfa40e39251f7
+  IMAGE: ghcr.io/owentanzer/market-mcp-read-only
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      image_id: ${{ steps.build.outputs.image_id }}
+      artifact_id: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - name: Check out publisher guards
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: publisher
+          persist-credentials: false
+      - name: Check out the reviewed guide merge
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check exact guide merge, tree, clean source and master ancestry
+        run: |
+          set -euo pipefail
+          test "$(git -C source rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git -C source rev-parse HEAD^1)" = b769904555092f9598a77c9d617c5255d65493a8
+          python3 publisher/.github/scripts/market_mcp_source_guard.py --repo source \
+            --sha "$SOURCE_SHA" --master-ref refs/remotes/origin/master \
+            --allow market_mcp/Dockerfile --allow market_mcp/Dockerfile.dockerignore \
+            --allow market_mcp/GUIDE.md --allow market_mcp/README.md \
+            --allow market_mcp/guide.js --allow market_mcp/guide.test.js \
+            --allow market_mcp/render-guide.js --allow market_mcp/server.js
+          python3 -m unittest discover -s publisher/.github/scripts -p 'test_market_mcp_source_guard.py'
+          python3 -m unittest discover -s publisher/.github/scripts -p 'test_market_mcp_tag_guard.py'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Export only the runtime closure from the verified index
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="$GITHUB_WORKSPACE/build-inputs"
+          mkdir "$dest"
+          files=(
+            market_mcp/{auth,production,monitor_bundle,source,consumer,overview,overview_history}.js
+            market_mcp/{feed_health,order_flow,volume_pace,term_structure,hedge_cost,treasury_curve}.js
+            market_mcp/{theme_watchlist,guide,server,http}.js
+            site/shared.js site/squeeze-calendar.json
+            site/shared/{heatmap,csv-ranges,quotes,format,chain,one-clock-observation-query,one-clock-session}.js
+            market_data/overview/universe.json
+          )
+          git checkout-index --prefix="$dest/" -- "${files[@]}"
+          (cd "$dest" && node - < "$GITHUB_WORKSPACE/publisher/.github/scripts/market_mcp_525_smoke.cjs")
+          git checkout-index --prefix="$dest/" -- market_mcp/Dockerfile market_mcp/Dockerfile.dockerignore
+      - name: Run the reviewed offline suite outside the Docker context
+        working-directory: source
+        run: |
+          node --test market_mcp/*.test.js
+          node market_mcp/smoke.js --out "$RUNNER_TEMP/fixture-smoke.json" > /dev/null
+          node market_mcp/production-smoke.js --out "$RUNNER_TEMP/auth-smoke.json"
+      - name: Resolve the reviewed Node base, build once and test without network
+        id: build
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          context="$GITHUB_WORKSPACE/build-inputs"
+          recipe="$context/market_mcp/Dockerfile"
+          test "$(head -1 "$recipe")" = 'FROM node:22-bookworm-slim'
+          docker pull node:22-bookworm-slim
+          base="$(docker image inspect --format '{{index .RepoDigests 0}}' node:22-bookworm-slim)"
+          [[ "$base" =~ ^(docker.io/library/)?node@sha256:[0-9a-f]{64}$ ]]
+          sed -i "1cFROM node@${base#*@}" "$recipe"
+          local_image="guide-525:$SOURCE_SHA"
+          docker build --network none -f "$recipe" \
+            --label "org.opencontainers.image.revision=$SOURCE_SHA" \
+            --label "org.opencontainers.image.base.digest=${base#*@}" \
+            --label "net.moopertonic.tree=$SOURCE_TREE" \
+            --label "org.opencontainers.image.source=https://github.com/OwenTanzer/live-options-view" \
+            -t "$local_image" "$context"
+          docker image inspect --format '{{json .Config.Env}}' "$local_image" | \
+            jq -e 'all(.[]; test("^(PATH|NODE_VERSION|YARN_VERSION|NODE_ENV)="))' >/dev/null
+          docker run --rm -i --network none --entrypoint node "$local_image" - \
+            < "$GITHUB_WORKSPACE/publisher/.github/scripts/market_mcp_525_smoke.cjs"
+          bash market_mcp/verify-image.sh "$local_image"
+          docker run --rm --network none --entrypoint node \
+            -v "$PWD/market_mcp/test-auth.js:/app/market_mcp/test-auth.js:ro" \
+            -v "$PWD/market_mcp/guide.test.js:/app/market_mcp/guide.test.js:ro" \
+            -v "$PWD/market_mcp/render-guide.js:/app/market_mcp/render-guide.js:ro" \
+            -v "$PWD/market_mcp/GUIDE.md:/app/market_mcp/GUIDE.md:ro" \
+            "$local_image" --test market_mcp/guide.test.js
+          echo "image_id=$(docker image inspect --format '{{.Id}}' "$local_image")" >> "$GITHUB_OUTPUT"
+          printf 'Node base: `%s`\nRollback snapshot: `%s@%s`\n' "$base" "$IMAGE" "$ROLLBACK" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the verified image for this master dispatch
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'OwenTanzer/live-options-view' && github.ref == 'refs/heads/master'
+        run: docker save "guide-525:$SOURCE_SHA" -o "$RUNNER_TEMP/verified-image.tar"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: archive
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'OwenTanzer/live-options-view' && github.ref == 'refs/heads/master'
+        with:
+          name: consumer-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified-image.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'OwenTanzer/live-options-view' && github.ref == 'refs/heads/master'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_TAG: c2ed0a36d6a74e89efad3828daffd690321576c5-run-${{ github.run_id }}-${{ github.run_attempt }}
+      VERIFIED_ID: ${{ needs.verify.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/consumer-image
+      - name: Match the verified image and check the run tag
+        run: |
+          docker load -i "$RUNNER_TEMP/consumer-image/verified-image.tar"
+          local_image="guide-525:$SOURCE_SHA"
+          test "$(docker image inspect --format '{{.Id}}' "$local_image")" = "$VERIFIED_ID"
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$local_image")" = "$SOURCE_SHA"
+          test "$(docker image inspect --format '{{ index .Config.Labels "net.moopertonic.tree" }}' "$local_image")" = "$SOURCE_TREE"
+          docker tag "$local_image" "$IMAGE:$RELEASE_TAG"
+          python3 .github/scripts/market_mcp_tag_guard.py
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the run tag and verify its immutable manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$IMAGE:$RELEASE_TAG"
+          output="$(docker push "$image")"
+          digest="$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' <<< "$output" | tail -n 1)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          for ref in "$image" "$IMAGE@$digest"; do
+            test "$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest)" = "$digest"
+          done
+          docker pull "$IMAGE@$digest"
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE@$digest")" = "$VERIFIED_ID"
+          printf 'Image: `%s@%s`\nSource: `%s`\nTree: `%s`\nRollback snapshot: `%s@%s`\n' \
+            "$IMAGE" "$digest" "$SOURCE_SHA" "$SOURCE_TREE" "$IMAGE" "$ROLLBACK" >> "$GITHUB_STEP_SUMMARY"
