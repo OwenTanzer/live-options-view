@@ -153,6 +153,18 @@ function squeeze(p, isSuccess = false) {
 }
 const NASDAQ_KEY = 'nasdaq/latest.json';
 const NASDAQ_STALE_SECONDS = 3600; // hourly collector cadence
+// A retained file describes the producer's clock. Only a timed provider
+// observation can establish price freshness at this query.
+function nasdaqReading(row, now) {
+  const at = row.provider_observed_at;
+  const observed = row.status === 'available' && typeof at === 'string' &&
+    /T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(at) && Date.parse(at) <= now ? at : null;
+  return {...row, freshness_at_capture: row.freshness ?? null,
+    freshness: {...age(observed, now, NASDAQ_STALE_SECONDS),
+      assessed_at: new Date(now).toISOString(),
+      basis: observed ? 'provider_observed_at' : 'provider observation time unavailable'}};
+}
+
 function nasdaqSnapshot(p) {
   check(object(p) && p.schema_version === 1 && p.dataset === 'nasdaq_snapshot' &&
     typeof p.as_of === 'string' && Number.isFinite(Date.parse(p.as_of)) &&
@@ -319,7 +331,7 @@ warnings.qqq_term_structure = termStructure.warnings;
 warnings.qqq_hedge_cost = hedgeCost.warnings;
 warnings.treasury_curve = treasury.warnings;
 warnings.nasdaq_snapshot = ['Per-stock percent_change is Nasdaq\'s latest reported move (after-hours move after the close); the index percent_change is the regular-session move vs previous close. The two bases differ and are labelled on every row.',
-  'Freshness is measured from Nasdaq\'s last-trade timestamp when published, else collector receipt; date-only stamps (as for NDX) carry no usable time.',
+  'Row and index freshness use provider observation times at query. The envelope uses collector receipt. Capture-time assessments are historical.',
   'News headlines are evidence only; they do not establish a cause for any price move.',
   'A source-unavailable stock carries null price fields; no price is substituted or carried forward.',
   'daily_reference and volume_pace come from Yahoo bars, which are split-adjusted and separate from the quoted price. Snapshots from before #504 do not carry them; null means there was not enough complete history.'];
@@ -642,7 +654,13 @@ class Consumer {
     out.actual = { universe_version: `${p.universe.listings} listings as of ${p.universe.as_of}`, as_of: p.as_of, generated_at: p.generated_at ?? null, payload_sha256: q.evidence.at(-1).retrieved_sha256 };
     out.producer_times = { observation: null, acquisition_start: p.as_of, acquisition_end: null, publication: null };
     out.freshness = {...age(p.as_of, now, NASDAQ_STALE_SECONDS), basis: 'collector receipt; hourly cadence'};
-    out.index = p.index;
+    const session = overview.equitySession(now);
+    const measured = p.stocks.filter(r => r.status === 'available' && Number.isFinite(r.percent_change)).length;
+    const breadth = measured ? p.index.breadth ?? null : null;
+    out.index = {...nasdaqReading(p.index, now), breadth,
+      market_status_at_capture: p.index.market_status ?? null,
+      market_status: {status: session === 'unknown' ? 'unknown' : session === 'regular' ? 'open' : 'closed',
+        reason: 'regular_session_calendar', assessed_at: new Date(now).toISOString()}};
     const wanted = a.symbols ? new Set(a.symbols) : null;
     const filtered = p.stocks.filter(r => !wanted || wanted.has(r.symbol));
     if (sort !== 'strip') {
@@ -650,12 +668,13 @@ class Consumer {
       filtered.sort((x, y) => (x.percent_change === null) - (y.percent_change === null) || sign * ((x.percent_change ?? 0) - (y.percent_change ?? 0)) || x.symbol.localeCompare(y.symbol));
     }
     const paged = slice(filtered, limit, offset); out.pagination = { ...paged.pagination, sort, ranked_over: sort === 'strip' ? null : 'all matching rows; rows without a percent change sort last' };
-    out.rows = paged.rows.map(row => ({ ...row, detail_reference: this.reference({ dataset: 'nasdaq_snapshot', row, actual: out.actual, evidence: [...q.evidence] }) }));
+    out.rows = paged.rows.map(r => nasdaqReading(r, now)).map(row => ({ ...row, detail_reference: this.reference({ dataset: 'nasdaq_snapshot', row, actual: out.actual, evidence: [...q.evidence] }) }));
     const available = p.stocks.filter(r => r.status === 'available').length;
     out.coverage = { listings: p.universe.listings, available, source_unavailable: p.stocks.length - available,
       with_news: p.stocks.filter(r => r.news.length).length, matched_rows: filtered.length,
-      advancers: p.index.breadth?.advancers ?? null, decliners: p.index.breadth?.decliners ?? null,
-      unchanged: p.index.breadth?.unchanged ?? null, index_status: p.index.status };
+      with_percent_change: measured, advancers: breadth?.advancers ?? null, decliners: breadth?.decliners ?? null,
+      unchanged: breadth?.unchanged ?? null, index_status: p.index.status };
+    if (!measured) out.warnings.push('No stock percentage changes were reported. Breadth is unavailable.');
     out.coverage.volume_fields = volumeFields;
     if (volumeFields.withheld.length) out.warnings.push(`${volumeFields.withheld.length} multi-day or volume-pace field${volumeFields.withheld.length === 1 ? '' : 's'} did not add up and ${volumeFields.withheld.length === 1 ? 'was' : 'were'} withheld.`);
     out.unmatched_symbols = wanted ? [...wanted].filter(s => !p.stocks.some(r => r.symbol === s)).map(s => ({ symbol: s, status: 'not_in_nasdaq_100' })) : [];
@@ -1288,7 +1307,7 @@ class Consumer {
     }
     if(v.dataset==='nasdaq_snapshot') {
       out.producer_times={observation:null,acquisition_start:v.actual.as_of??null,acquisition_end:null,publication:null};
-      out.freshness={...age(v.actual.as_of,this.now(),NASDAQ_STALE_SECONDS),basis:'collector receipt; hourly cadence',note:'freshness as of the originating query; repeat nasdaq_snapshot for current age'};
+      out.freshness={...age(v.actual.as_of,this.now(),NASDAQ_STALE_SECONDS),basis:'collector receipt; hourly cadence',note:'Envelope age at detail retrieval. Row freshness is pinned to the originating query.'};
       out.coverage={scope:'one retained row from the exact queried snapshot'};
       out.warnings.push('Detail uses the retained queried row; a newer snapshot publication does not change it.');return out;
     }
