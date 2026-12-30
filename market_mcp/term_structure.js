@@ -10,10 +10,15 @@
 // removes the gap, and quotes carry receipt times.
 const { DataError } = require('./source');
 const { judge } = require('./feed_health');
+const { tradingDayList, closeMinute } = require('./overview');
 
 const KEY = 'manifest.json';
 const FILE = /^raw\/weekly\/(\d{8})\/qqq_chain_(\d{8})_(\d{12})\.csv$/;
 const MAX_EXPIRATIONS = 8, MAX_HISTORY = 8, LATE_AFTER = 2400;
+// The one- and three-month expirations are captured hourly, everything closer every 15 minutes.
+const HOURLY_BEYOND_DAYS = 14, HOURLY_LATE_AFTER = 5400;
+const daysBetween = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / 86400000);
+const lateAfter = (today, expiration) => daysBetween(today, expiration) > HOURLY_BEYOND_DAYS ? HOURLY_LATE_AFTER : LATE_AFTER;
 // Every quote used is judged against its own file's capture time. In 127 files from
 // Sep 9 to Dec 29 2026 the oldest of 16,225 two-sided quotes was 68 seconds old at
 // capture, and none within 5% of spot was older than 11, so two minutes is a fault.
@@ -57,8 +62,12 @@ function fromNewYork(date, time) {
   }
   return NaN;
 }
-// QQQ options expire at the 16:00 ET close.
-const closeOf = expiration => fromNewYork(expiration, '16:00:00');
+// QQQ options expire at the close of their expiration day: 16:00 ET, or 13:00 on a verified
+// early close. NaN when the calendar does not know that day's close.
+function closeOf(expiration) {
+  const minute = closeMinute(expiration);
+  return minute === null ? NaN : fromNewYork(expiration, `${Math.floor(minute / 60)}:00:00`);
+}
 // Chain files are named with the New York time of their capture.
 const captureOf = (day, t) => fromNewYork(day, `${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}.${t.slice(6, 9)}`);
 
@@ -74,7 +83,7 @@ function quotes(rows, expiration, key, captured) {
     // The older side dates the quote, so one fresh side cannot vouch for the other.
     const at = Math.min(...times), strike = Number(r.Strike), fresh = captured - at <= MAX_QUOTE_AGE_MS && Math.max(...times) <= captured + CLOCK_TOLERANCE_MS;
     if (!strikes.has(strike)) strikes.set(strike, { strike });
-    strikes.get(strike)[r.Type] = { mid: (bid + ask) / 2, at, fresh };
+    strikes.get(strike)[r.Type] = { bid, ask, mid: (bid + ask) / 2, at, times, fresh, symbol: r.OptionSymbol };
     count++; if (!fresh) stale++;
   }
   return { strikes: [...strikes.values()].sort((a, b) => a.strike - b.strike), count, stale, spot };
@@ -99,21 +108,28 @@ function level(points, stale, target, field, name) {
   return { value: null, reasons: [value || bracket(points, target, field) ? `${name}_quotes_stale` : `${name}_not_bracketed`] };
 }
 
+// Years left and the forward price implied by put-call parity near spot, or the reason there is none.
+function parityOf({ strikes, count, spot }, expiration, captured) {
+  if (!count || spot === null) return { reason: 'no_two_sided_quotes' };
+  const years = (closeOf(expiration) - captured) / YEAR_MS;
+  if (!Number.isFinite(years)) return { reason: 'expiration_cutoff_unverified' };
+  if (!(years > 0)) return { reason: 'expired_at_capture' };
+  const paired = strikes.filter(s => s.call && s.put).sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot)).slice(0, PARITY_STRIKES);
+  if (paired.length < MIN_PARITY) return { reason: 'too_few_paired_quotes_near_spot' };
+  const parity = paired.filter(s => s.call.fresh && s.put.fresh);
+  if (parity.length < MIN_PARITY) return { reason: 'quotes_near_spot_stale' };
+  return { reason: null, years, parity, forward: median(parity.map(s => s.strike + s.call.mid - s.put.mid)) };
+}
+
 function measure(rows, expiration, key, captured) {
-  const { strikes, count, stale, spot } = quotes(rows, expiration, key, captured);
+  const chain = quotes(rows, expiration, key, captured), { strikes, count, stale, spot } = chain;
   const base = { status: 'unavailable', reasons: [], captured_at: Number.isFinite(captured) ? new Date(captured).toISOString() : null, oldest_input_at: null, two_sided_quotes: count, stale_quotes: stale,
     spot, forward: null, days_to_expiry: null, atm_iv: null, put_25_delta: null, call_25_delta: null, skew_25_delta: null, source_locator: key };
   // Captures from before receipt times were added cannot be dated, so they are not used.
   if (rows.length && !Object.hasOwn(rows[0], 'BidReceivedAt')) return { ...base, reasons: ['quote_times_not_recorded'] };
   check(Number.isFinite(captured), 'Unsupported chain capture time.', key);
-  if (!count || spot === null) return { ...base, reasons: ['no_two_sided_quotes'] };
-  const years = (closeOf(expiration) - captured) / YEAR_MS;
-  if (!(years > 0)) return { ...base, reasons: ['expired_at_capture'] };
-  const paired = strikes.filter(s => s.call && s.put).sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot)).slice(0, PARITY_STRIKES);
-  if (paired.length < MIN_PARITY) return { ...base, reasons: ['too_few_paired_quotes_near_spot'] };
-  const parity = paired.filter(s => s.call.fresh && s.put.fresh);
-  if (parity.length < MIN_PARITY) return { ...base, reasons: ['quotes_near_spot_stale'] };
-  const forward = median(parity.map(s => s.strike + s.call.mid - s.put.mid));
+  const { reason, years, parity, forward } = parityOf(chain, expiration, captured);
+  if (reason) return { ...base, reasons: [reason] };
   // Out-of-the-money side only: tighter quotes and negligible early exercise.
   const points = [], staleStrikes = [];
   for (const s of strikes) {
@@ -142,11 +158,31 @@ function files(manifest) {
   return out;
 }
 
+// Expirations after today, split into those still being captured and those that left the
+// collection. A one-month contract is replaced as it ages, but its old files stay in the
+// manifest until it expires: they are history, not a feed that has fallen behind.
+// Anything within five sessions is always collected, so there a gap is a real delay.
+const COLLECTED_SESSIONS = 5, REPLACEMENT_DAYS = 21;
+const sessionsBetween = (from, to) => tradingDayList.filter(d => d > from && d <= to).length;
+function collected(byExpiration, today) {
+  const ahead = Object.keys(byExpiration).filter(e => e > today && byExpiration[e].length).sort(), last = e => byExpiration[e].at(-1).day;
+  const newest = ahead.map(last).sort().at(-1), far = e => daysBetween(newest, e) > HOURLY_BEYOND_DAYS;
+  const left = e => {
+    const behind = sessionsBetween(last(e), newest);
+    if (!behind || sessionsBetween(newest, e) <= COLLECTED_SESSIONS) return false;
+    return behind > 1 || far(e) && ahead.some(o => o !== e && far(o) && last(o) === newest && Math.abs(daysBetween(e, o)) <= REPLACEMENT_DAYS);
+  };
+  return { live: ahead.filter(e => !left(e)), dormant: ahead.filter(left) };
+}
+const tenorOf = (live, today, [, min, max]) => live.find(e => daysBetween(today, e) >= min && daysBetween(today, e) <= max) ?? null;
+
 async function read(q, now, today, csv, { expiration = null, history_days = null } = {}) {
   const byExpiration = files(await q.json(KEY));
   // The same-day expiration has its own minute file (market_context).
-  const live = Object.keys(byExpiration).filter(e => e > today && byExpiration[e].length).sort();
-  const wanted = expiration ? live.filter(e => e === expiration) : live.slice(0, MAX_EXPIRATIONS);
+  const { live, dormant } = collected(byExpiration, today);
+  // The furthest tenors are kept even when many nearer expirations are published.
+  const tenors = new Set(TENORS.map(t => tenorOf(live, today, t)).filter(Boolean)), nearest = live.filter(e => !tenors.has(e)).slice(0, MAX_EXPIRATIONS - tenors.size);
+  const wanted = expiration ? [...live, ...dormant].filter(e => e === expiration) : live.filter(e => tenors.has(e) || nearest.includes(e));
   const jobs = [];
   if (history_days) {
     const days = new Map(); for (const f of byExpiration[expiration] ?? []) days.set(f.day, f); // last capture of each day
@@ -154,28 +190,31 @@ async function read(q, now, today, csv, { expiration = null, history_days = null
   } else for (const e of wanted) jobs.push([e, byExpiration[e].at(-1)]);
   // Judged on the oldest quote behind the row's own numbers, never on the newest
   // receipt in the file. A row without numbers has nothing to call fresh.
-  const verdictFor = at => { const v = judge({ at, lateAfter: LATE_AFTER, window: 'regular' }, now); return { ...v, status: { ok: 'fresh', late: 'stale' }[v.status] ?? v.status }; };
+  const verdictFor = (at, limit = LATE_AFTER) => { const v = judge({ at, lateAfter: limit, window: 'regular' }, now); return { ...v, status: { ok: 'fresh', late: 'stale' }[v.status] ?? v.status }; };
   const rows = [];
   for (const [e, f] of jobs) {
     const result = measure(csv(await q.get(f.key)), e, f.key, f.captured);
-    rows.push({ expiration: e, trade_date: f.day, view: history_days ? 'historical' : 'latest', freshness: history_days ? 'historical' : verdictFor(result.oldest_input_at).status, ...result });
+    rows.push({ expiration: e, trade_date: f.day, view: history_days ? 'historical' : 'latest', freshness: history_days ? 'historical' : verdictFor(result.oldest_input_at, lateAfter(today, e)).status, ...result });
   }
   // Latest view: the expiration that is furthest behind decides. History: only the
   // newest day can be current; earlier days are records, whatever today's feed does.
-  const inputs = rows.map(r => r.oldest_input_at).filter(Boolean).sort(), observed = (history_days ? rows.at(-1)?.oldest_input_at : inputs[0]) ?? null;
-  const verdict = verdictFor(observed);
-  const daysOut = e => Math.round((Date.parse(e) - Date.parse(today)) / 86400000);
-  const missing = TENORS.filter(([, min, max]) => !live.some(e => daysOut(e) >= min && daysOut(e) <= max)).map(([tenor]) => ({ tenor, reason: 'not_collected' }));
+  // How far behind is relative to each expiration's own cadence.
+  const dated = rows.filter(r => r.oldest_input_at), behind = r => (now - Date.parse(r.oldest_input_at)) / lateAfter(today, r.expiration);
+  const decisive = history_days ? rows.at(-1) : dated.sort((a, b) => behind(b) - behind(a))[0];
+  const observed = decisive?.oldest_input_at ?? null, limit = decisive ? lateAfter(today, decisive.expiration) : LATE_AFTER;
+  const verdict = verdictFor(observed, limit);
+  const daysOut = e => daysBetween(today, e);
+  const missing = TENORS.filter(t => tenorOf(live, today, t) === null).map(([tenor]) => ({ tenor, reason: 'not_collected' }));
   return { rows, status: !rows.length ? 'empty' : missing.length || rows.some(r => r.status !== 'ok') || ['stale', 'unknown'].includes(verdict.status) ? 'partial' : 'available',
     actual: { underlying: 'QQQ', newest_capture_at: rows.map(r => r.captured_at).filter(Boolean).sort().at(-1) ?? null, view: history_days ? 'daily_history' : 'latest' },
-    freshness: { status: verdict.status, reasons: verdict.reasons, observed_at: observed, age_seconds: verdict.age, stale_after_seconds: LATE_AFTER,
+    freshness: { status: verdict.status, reasons: verdict.reasons, observed_at: observed, age_seconds: verdict.age, stale_after_seconds: limit,
       basis: history_days ? 'oldest quote used in the newest returned day; earlier rows are historical' : 'oldest quote used in any returned expiration' },
-    coverage: { requested_expiration: expiration && !rows.length ? 'not_published' : expiration, expirations_available: live, furthest_days: live.length ? daysOut(live.at(-1)) : null, missing_tenors: missing } };
+    coverage: { requested_expiration: expiration && !rows.length ? 'not_published' : expiration, expirations_available: live, no_longer_collected: dormant, furthest_days: live.length ? daysOut(live.at(-1)) : null, missing_tenors: missing } };
 }
 const units = { '*.iv': 'annualized volatility as a fraction (0.16 = 16%)', skew_25_delta: 'put 25-delta IV minus call 25-delta IV, as a fraction', forward: 'USD/share', spot: 'USD/share', oldest_input_at: 'receipt time of the oldest quote behind this row', stale_quotes: 'two-sided quotes more than 120 seconds old at capture; never used', days_to_expiry: 'calendar days from the capture to the 16:00 ET close' };
 const warnings = ['Volatility is computed from quote midpoints with the forward price implied by put-call parity, not copied from the feed. The feed assumes a zero interest rate, which lifts its call IV and lowers its put IV.',
   'Values between listed strikes are linear interpolations; between names the strikes used. A level that is not bracketed is null, never extrapolated.',
   'Quotes are checked one by one against the capture time of their file. A level that needs a stale quote is null with a *_stale reason instead of falling back to wider strikes.',
-  'Black-76 with calendar time and no discounting or early exercise. That is close for the expirations collected now; longer ones would need a rate.',
-  'Captures run every 15 minutes in the regular session and expirations are captured a few seconds apart.'];
-module.exports = { KEY, FILE, MAX_HISTORY, read, measure, impliedVol, price, normal, closeOf, captureOf, units, warnings };
+  'Black-76 with calendar time and no discounting or early exercise. At one month that lowers IV by about 0.4% of its value at a 5% rate, at three months by about 1.2% (0.2 points on 20%).',
+  'Captures run every 15 minutes in the regular session, hourly for expirations more than two weeks out, and expirations are captured a few seconds apart.'];
+module.exports = { KEY, FILE, MAX_HISTORY, TENORS, YEAR_MS, files, collected, tenorOf, daysBetween, sessionsBetween, lateAfter, quotes, parityOf, d1, read, measure, impliedVol, price, normal, closeOf, captureOf, units, warnings };

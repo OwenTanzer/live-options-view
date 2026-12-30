@@ -9,6 +9,7 @@ const feedHealth = require('./feed_health');
 const orderFlow = require('./order_flow');
 const volumePace = require('./volume_pace');
 const termStructure = require('./term_structure');
+const hedgeCost = require('./hedge_cost');
 const treasury = require('./treasury_curve');
 
 const DATASETS = ['qqq_snapshot', 'spy_snapshot', 'scheduled_squeeze', 'options_returns', 'cross_market_overview', 'options_active', 'options_windows', 'crypto_snapshot', 'nasdaq_snapshot'];
@@ -289,6 +290,7 @@ units.overview_history = overviewHistory.units;
 units.qqq_order_flow = orderFlow.units;
 units.volume_pace = volumePace.units;
 units.qqq_term_structure = termStructure.units;
+units.qqq_hedge_cost = hedgeCost.units;
 units.treasury_curve = treasury.units;
 units.feed_health = { age_seconds: 'seconds between the last evidence and this query', cadence_seconds: 'seconds between expected publications', late_after_seconds: 'age at which an expected feed is called late' };
 units.crypto_snapshot = { price: 'USD', high_24h: 'USD', low_24h: 'USD', change_24h_pct: 'percentage points', change_1h_pct: 'percentage points', change_7d_pct: 'percentage points', volume_24h: 'USD', market_cap: 'USD', rank: 'producer market-cap rank' };
@@ -308,6 +310,7 @@ warnings.feed_health = feedHealth.warnings;
 warnings.qqq_order_flow = orderFlow.warnings;
 warnings.volume_pace = volumePace.warnings;
 warnings.qqq_term_structure = termStructure.warnings;
+warnings.qqq_hedge_cost = hedgeCost.warnings;
 warnings.treasury_curve = treasury.warnings;
 warnings.nasdaq_snapshot = ['Per-stock percent_change is Nasdaq\'s latest reported move (after-hours move after the close); the index percent_change is the regular-session move vs previous close. The two bases differ and are labelled on every row.',
   'Freshness is measured from Nasdaq\'s last-trade timestamp when published, else collector receipt; date-only stamps (as for NDX) carry no usable time.',
@@ -329,6 +332,7 @@ const TOOL_DATASETS = Object.freeze({
   order_flow: 'qqq_order_flow',
   volume_pace: 'volume_pace',
   qqq_term_structure: 'qqq_term_structure',
+  qqq_hedge_cost: 'qqq_hedge_cost',
   treasury_curve: 'treasury_curve',
 });
 
@@ -370,6 +374,7 @@ class Consumer {
       else if (name === 'order_flow') out = await this.flow(a, q, out);
       else if (name === 'volume_pace') out = await this.volume(a, q, out);
       else if (name === 'qqq_term_structure') out = await this.termStructure(a, q, out);
+      else if (name === 'qqq_hedge_cost') out = await this.hedgeCost(a, q, out);
       else if (name === 'treasury_curve') out = await this.treasuryCurve(a, q, out);
       else if (name === 'result_detail') out = await this.detail(a, q, out);
       else throw new DataError('invalid_filter', 'Unknown tool.');
@@ -434,6 +439,10 @@ class Consumer {
     check(a.history_days === undefined || a.expiration !== undefined && Number.isInteger(a.history_days) && a.history_days >= 1 && a.history_days <= termStructure.MAX_HISTORY,
       `history_days needs an expiration and must be 1..${termStructure.MAX_HISTORY}.`, 'invalid_filter');
     return Object.assign(out, await termStructure.read(q, this.now(), exchangeDate(this.now()), csv, a));
+  }
+  async hedgeCost(a, q, out) {
+    args(a, ['expiration']); check(a.expiration === undefined || dates(a.expiration), 'Select a real YYYY-MM-DD expiration.', 'invalid_filter');
+    return Object.assign(out, await hedgeCost.read(q, this.now(), exchangeDate(this.now()), csv, a));
   }
   async treasuryCurve(a, q, out) {
     args(a, ['days']);
@@ -524,6 +533,7 @@ class Consumer {
     out.observation_window = {tool:'one_clock_observations',schema:'one-clock.observations.v1',
       measures:['price','skew','regime-flow','shortlist'],availability:'query required',max_window_ms:600000};
     out.treasury_curve = {tool:'treasury_curve',dataset:'treasury_curve',source_locator:treasury.KEY,measures:['yields','change_bp','spreads_bp'],availability:'query required'};
+    out.hedge_cost = {tool:'qqq_hedge_cost',dataset:'qqq_hedge_cost',underlying:'QQQ',expirations:['same_day','next_session','nearest_weekly'],contracts:['atm','25_delta','10_delta'],availability:'query required'};
     out.term_structure = {tool:'qqq_term_structure',dataset:'qqq_term_structure',underlying:'QQQ',measures:['atm_iv','put_25_delta','call_25_delta','skew_25_delta'],availability:'query required'};
     out.volume_pace = {tool:'volume_pace',dataset:'volume_pace',symbols:volumePace.SYMBOLS,windows_minutes:volumePace.WINDOWS,availability:'query required'};
     out.order_flow = {tool:'order_flow',dataset:'qqq_order_flow',underlying:'QQQ',windows_minutes:orderFlow.WINDOWS,availability:'query required'};
