@@ -1,4 +1,5 @@
 """Single closed IBIT canary. No scheduler, provisioning, deletion, or general vault exception."""
+import hmac
 import os
 import re
 import time
@@ -51,16 +52,52 @@ def aad(client):
     return encode([target(client), BUCKET, OBJECT, PACK])
 
 
+def _root():
+    check(os.name == "nt")
+    directory = Path(r"C:\Users\Owen\AppData\Local\OptionsView\PrivateEvidence")
+    check(directory.resolve(strict=True) == directory)
+    return directory
+
+
+def _reserve(slot, body):
+    # The exclusive file is the transaction. Even a torn record consumes the slot.
+    with (_root() / ("sealed-canary-20261229." + slot)).open("xb") as f:
+        check(f.write(body) == len(body))
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _binding(key, pin, context):
+    check(type(key) is bytes and len(key) == 32)
+    check(type(pin) is str and re.fullmatch("[0-9a-f]{64}", pin))
+    return hmac.digest(key, b"verified-v1" + context + pin.encode(), "sha256")
+
+
 def restore(client, key, pinned_ciphertext):
-    """New process, independently loaded owner key and local ciphertext pin."""
+    """Separate operator, same protected MSI ledger. No access to original payload."""
+    return _read(client, key, pinned_ciphertext, independent=True)
+
+
+def _read(client, key, pinned_ciphertext, *, independent):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     context = aad(client)
+    binding = _binding(key, pinned_ciphertext, context)
+    with (_root() / "sealed-canary-20261229.attempt").open("rb") as f:
+        receipt = strict_load(f.read(4096))
+    check(receipt["ciphertext"] == pinned_ciphertext and receipt["binding"] == binding.hex())
+    if independent:
+        with (_root() / "sealed-canary-20261229.verified").open("rb") as f:
+            check(hmac.compare_digest(f.read(33), binding))
+    _reserve("restore" if independent else "verify", binding)
     stream = client.get_object(Bucket=BUCKET, Key=OBJECT, Range=f"bytes=0-{WIRE}")["Body"]
     try:
         blob = verify(stream.read(WIRE + 1), WIRE, pinned_ciphertext)
     finally:
         stream.close()
-    return validate(AESGCM(key).decrypt(blob[:12], blob[12:], context))
+    result = validate(AESGCM(key).decrypt(blob[:12], blob[12:], context))
+    if not independent:
+        _reserve("verified", binding)
+    return result
 
 
 class Canary:
@@ -100,18 +137,10 @@ class Canary:
     def run(self, statement, signature):
         """Reserve once on the designated MSI. A failed or ambiguous PUT consumes the attempt."""
         self._gate(statement, signature)
-        check(os.name == "nt")
-        directory = Path(os.environ["LOCALAPPDATA"]) / "OptionsView" / "PrivateEvidence"
-        return self._attempt(directory, statement, signature)
-
-    def _attempt(self, directory, statement, signature):
-        self._gate(statement, signature)
-        receipt = dict(object=OBJECT, bucket=BUCKET, ciphertext=self.digest, bytes=WIRE,
+        binding = _binding(self._key, self.digest, aad(self._client))
+        receipt = dict(binding=binding.hex(), object=OBJECT, bucket=BUCKET, ciphertext=self.digest, bytes=WIRE,
                        manifest=MANIFEST, statement=sha(statement), reclaim=False)
-        with (directory / "sealed-canary-20261229.attempt").open("xb") as f:
-            f.write(encode(receipt))
-            f.flush()
-            os.fsync(f.fileno())
+        _reserve("attempt", encode(receipt))
         self._gate(statement, signature)
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         blob = verify(self._sealed, WIRE, self.digest)
@@ -119,4 +148,4 @@ class Canary:
         self._gate(statement, signature)
         self._client.put_object(Bucket=BUCKET, Key=OBJECT, Body=blob,
                                 ContentType="application/octet-stream", IfNoneMatch="*")
-        return restore(self._client, self._key, self.digest)
+        return _read(self._client, self._key, self.digest, independent=False)

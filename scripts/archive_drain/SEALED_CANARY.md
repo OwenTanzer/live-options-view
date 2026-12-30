@@ -47,7 +47,10 @@ Run tests with cryptography installed in an isolated Python 3.11+ environment:
 Run Canary.run only on the designated MSI using its existing protected
 PrivateEvidence directory. Preserve the exclusive attempt file even if
 the request fails. Require a successful create-only PUT and verified read.
-An independent operator then invokes restore once with an independently
+Each GET requires its own exclusive, flushed reservation in the same protected
+MSI directory. Failed or ambiguous reads spend that slot. Keep all four files
+(attempt, verify, verified, restore). No remote read on a bad key or digest.
+An independent operator then invokes restore on that MSI with an independently
 retrieved key, authenticated read-only client, and locally pinned ciphertext
 digest. Retain the receipt and verify manifest, pack, count and replay.
 No other copies or recurring work. On a conflict, timeout or integrity

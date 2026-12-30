@@ -38,6 +38,7 @@ class Tests(unittest.TestCase):
         self.raw = b"fixture-only"
         self.key = os.urandom(32)
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(c, "_root", return_value=self.directory))
         self.enterContext(patch.multiple(c, ACCOUNT_HASH=c.sha(b"a"*32),
                                          VERIFIER=self.signer.public_key().public_bytes_raw(),
                                          WIRE=len(self.raw)+28, validate=self.validate))
@@ -59,7 +60,7 @@ class Tests(unittest.TestCase):
 
     def attempt(self, **kwargs):
         body = c.encode(dict(self.doc, **kwargs))
-        return self.job._attempt(self.directory, body, self.signer.sign(body))
+        return self.job.run(body, self.signer.sign(body))
 
     def test_once_and_independent_read(self):
         self.assertFalse(self.attempt()["reclaim"])
@@ -109,3 +110,61 @@ class Tests(unittest.TestCase):
         self.client.writes[0]["Body"] += b"x"
         with self.assertRaises(ValueError):
             c.restore(self.client, self.key, self.job.digest)
+
+
+    def test_invalid_inputs_do_not_spend_get(self):
+        self.attempt()
+        for key, pin in [(self.key, "bad"), (self.key, None), (self.key, "0"*64),
+                         (b"short", self.job.digest), (os.urandom(32), self.job.digest)]:
+            with self.assertRaises(ValueError):
+                c.restore(self.client, key, pin)
+        self.assertEqual(self.client.reads, 1)
+        c.restore(self.client, self.key, self.job.digest)
+        for _ in range(3):
+            with self.assertRaises(FileExistsError):
+                c.restore(self.client, self.key, self.job.digest)
+        self.assertEqual(self.client.reads, 2)
+
+    def test_concurrent_independent_read(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        self.attempt()
+        barrier = Barrier(8)
+
+        def read(_):
+            barrier.wait(timeout=10)
+            try:
+                c.restore(self.client, self.key, self.job.digest)
+                return 1
+            except FileExistsError:
+                return 0
+
+        with ThreadPoolExecutor(8) as pool:
+            self.assertEqual(sum(pool.map(read, range(8))), 1)
+        self.assertEqual(self.client.reads, 2)
+
+    def test_lost_restore_response_consumes_slot(self):
+        self.attempt()
+        with patch.object(self.client, "get_object", side_effect=TimeoutError) as get:
+            with self.assertRaises(TimeoutError):
+                c.restore(self.client, self.key, self.job.digest)
+            with self.assertRaises(FileExistsError):
+                c.restore(self.client, self.key, self.job.digest)
+            self.assertEqual(get.call_count, 1)
+
+    def test_no_verified_receipt_no_restore(self):
+        with patch.object(self.client, "get_object", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                self.attempt()
+        with self.assertRaises(FileNotFoundError):
+            c.restore(self.client, self.key, self.job.digest)
+        self.assertEqual(self.client.reads, 0)
+
+    def test_fsync_failure_consumes_slot(self):
+        self.attempt()
+        with patch.object(c.os, "fsync", side_effect=OSError):
+            with self.assertRaises(OSError):
+                c.restore(self.client, self.key, self.job.digest)
+        with self.assertRaises(FileExistsError):
+            c.restore(self.client, self.key, self.job.digest)
+        self.assertEqual(self.client.reads, 1)
