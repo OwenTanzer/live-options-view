@@ -491,9 +491,15 @@ def take_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
             b    = data.get("bid")
             a    = data.get("ask")
             mid  = round((b + a) / 2, 4) if b is not None and a is not None else None
-            vol  = data.get("volume", 0) or 0
-            vol_delta = max(0, vol - us.prev_vol.get(sym, vol))
-            us.prev_vol[sym] = vol
+            vol = data.get("volume")
+            previous = us.prev_vol.get(sym)
+            vol_delta = None
+            if vol is None:
+                us.prev_vol.pop(sym, None)
+            else:
+                if previous is not None and vol >= previous:
+                    vol_delta = vol - previous
+                us.prev_vol[sym] = vol
             price_cols = {
                 lbl.replace("/", "_"): remembered.get("price")
                 for lbl, remembered in _last_prices.items()
@@ -505,7 +511,7 @@ def take_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
                 "Type":            option_type,
                 "OptionSymbol":    s[occ_key],
                 "DTE":             (date.fromisoformat(exp_date) - today).days,
-                "OpenInterest":    data.get("oi", 0) or 0,
+                "OpenInterest":    data.get("oi"),
                 "Volume":          vol,
                 "VolDelta":        vol_delta,
                 "Bid":             b,
@@ -527,7 +533,10 @@ def take_snapshot(s3, feed: DXLinkFeed, strikes: list[dict],
 
     bid_count = sum(1 for r in rows if r.get("Bid") is not None)
 
-    df      = pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    # Avoid pandas converting observed counts to e.g. "0.0" beside blanks.
+    for column in ("OpenInterest", "Volume", "VolDelta"):
+        df[column] = pd.array([row[column] for row in rows], dtype="Int64")
     csv_buf = io.StringIO()
     df.to_csv(csv_buf, index=False)
 

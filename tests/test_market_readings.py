@@ -109,17 +109,14 @@ class FormulaParity(unittest.TestCase):
             self.assertEqual(result["values"]["strikes_with_oi_both_sides"], expected_both)
 
     def test_max_pain_with_no_open_interest_surface_is_no_data(self):
-        # All-zero and all-missing are indistinguishable on this feed; both
-        # have no loss surface, so the reading must not publish the lowest
-        # candidate strike as a max-pain level.
         zero = [row(600, "call", 0), row(600, "put", 0), row(605, "call", 0)]
         missing = [row(600, "call", None), row(600, "put", None), row(605, "call", None)]
         zero_result = compute_reference_max_pain(zero)
         missing_result = compute_reference_max_pain(missing)
-        self.assertEqual(zero_result, missing_result)
+        self.assertEqual(zero_result["status"]["reason"], "no_open_interest_surface")
+        self.assertEqual(missing_result["status"]["reason"], "incomplete_open_interest")
         for result in (zero_result, missing_result):
-            self.assertEqual(result["status"],
-                             {"code": "no_data", "reason": "no_open_interest_surface"})
+            self.assertEqual(result["status"]["code"], "no_data")
             self.assertIsNone(result["values"]["max_pain_strike"])
             self.assertEqual(result["values"]["rows_with_open_interest"], 0)
             self.assertEqual(result["values"]["strikes_with_oi_both_sides"], 0)
@@ -136,6 +133,18 @@ class FormulaParity(unittest.TestCase):
         self.assertEqual(result["status"]["code"], "ok")
         self.assertEqual(result["values"]["max_pain_strike"], expected_strike)
         self.assertEqual(result["values"]["strikes_with_oi_both_sides"], expected_both)
+
+    def test_partial_counts_suppress_only_readings_that_need_them(self):
+        rows = [row(26.5, "call", 10), row(26.5, "put", 0)]
+        self.assertEqual(compute_reference_pcr(rows)["values"]["put_call_oi_ratio"], 0)
+        self.assertEqual(compute_reference_oi_skew(rows, 26.5)["values"]["imbalance_ratio"], 1)
+        rows.append(row(27, "put", None))
+        for result, key in [(compute_reference_pcr(rows), "put_call_oi_ratio"),
+                            (compute_reference_max_pain(rows), "max_pain_strike"),
+                            (compute_reference_oi_skew(rows, 26.5), "imbalance_ratio")]:
+            self.assertEqual(result["status"], {"code": "no_data", "reason": "incomplete_open_interest"})
+            self.assertIsNone(result["values"][key])
+        self.assertEqual(compute_reference_oi_skew(rows, 26.4)["values"]["imbalance_ratio"], 1)
 
     def test_reference_skew_matches_the_strategy_band(self):
         rows = chain()
@@ -204,13 +213,16 @@ class CoverageAndParameters(unittest.TestCase):
         self.assertTrue(reading["coverage"]["partial"])
         self.assertEqual(reading["coverage"]["reason"], "partial_session")
 
-    def test_zero_and_missing_open_interest_are_reported_alike(self):
+    def test_zero_and_missing_open_interest_are_distinct(self):
         zero = [row(600, "call", 0), row(600, "put", 0)]
         missing = [row(600, "call", None), row(600, "put", None)]
-        self.assertEqual(build(rows=zero), build(rows=missing))
+        for reading in build(rows=missing):
+            if reading["reading_id"] in ("reference_pcr", "reference_max_pain", "reference_oi_skew"):
+                self.assertEqual(reading["status"]["reason"], "incomplete_open_interest")
+                self.assertTrue(reading["coverage"]["partial"])
         pcr = compute_reference_pcr(zero)
         self.assertEqual(pcr["status"]["code"], "undefined")
-        self.assertIn("oi_zero_or_missing_indistinguishable",
+        self.assertNotIn("oi_zero_or_missing_indistinguishable",
                       next(r for r in build(rows=zero) if r["reading_id"] == "reference_pcr")["caveats"])
 
 

@@ -24,10 +24,8 @@ from .tiers import _CalendarLookupError, _TD_WALK_LIMIT
 # -- option chain structure ---------------------------------------------------
 
 def _strike_str(strike: float) -> str:
-    """dxFeed strike format: 713.0 -> '713', 713.5 -> '71350'."""
-    if strike == int(strike):
-        return str(int(strike))
-    return f"{strike * 100:.0f}".rstrip("0")
+    """OCC strikes have up to three decimals. Never drop the decimal point."""
+    return f"{strike:.3f}".rstrip("0").rstrip(".")
 
 
 def _dxlink_symbol(occ_symbol: str) -> str:
@@ -80,7 +78,7 @@ def _contract_symbols(contract, strike: float, exp_date: str, side: str,
     streamer = contract.get("streamer-symbol") if isinstance(contract, dict) else None
     if streamer and streamer != expected_streamer:
         return None
-    return occ, expected_streamer
+    return occ, streamer or expected_streamer
 
 
 def nearest_weekly_expiration(as_of: date, valid_days: Optional[set[date]] = None) -> date:
@@ -116,7 +114,7 @@ def _parse_expiration_strikes(expiration: dict, ticker: str = TICKER) -> list[di
         except (KeyError, TypeError, ValueError, OverflowError):
             invalid += 1
             continue
-        if not math.isfinite(strike) or strike <= 0:
+        if not math.isfinite(strike) or not 0 < strike < 100000 or round(strike, 3) != strike:
             invalid += 1
             continue
         call = _contract_symbols(s.get("call", {}), strike, exp_date, "call", ticker)
