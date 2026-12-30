@@ -192,3 +192,49 @@ private IAM, lifecycle and independent retention before any live run.
 access to the source. The receipt always says `reclaim=False`. Never use
 this result to clear D1. Restoring missing production rows and changes
 to the preservation hold require separate review.
+
+## Private copy cycles (review only)
+
+No timer, credentials, source writes or cloud provisioning. Use an isolated
+environment with Python 3.11+ and cryptography (tested on 51.0.1).
+Run from the repository root:
+
+    python -B -m unittest discover -s tests -p test_private_cycle.py
+
+The caller must independently verify private access, including Worker bindings,
+account principals, lifecycle, cost and recovery of a dedicated random 32-byte
+key from an owner-controlled vault before supplying a client to private_cycle.Vault.
+The fixed bucket is inherited from kalshi.BUCKET. No fallback destination.
+A prefix alone cannot isolate readers. Never reuse the existing Kalshi rescue
+key. Use a single dedicated key per archive namespace. Key rotation and
+migration need a new namespace and independent review. Ciphertext sizes and
+content digests are visible to storage readers. No raw names go into object paths.
+
+Proposed recurring invocations after approval:
+
+* Tradier once per closed session per underlying. Supply copy_day with the
+  independently pinned complete manifest (not a guessed latest object) and
+  a version-pinned, bounded source GET callback. This verifies the listed
+  artifacts only. A missing session or absent manifest must alert upstream.
+* Scanner only after a separately authorized inactive mount. Provide a pinned
+  scanner-local-census-v1 document with day and complete artifacts (key,
+  bytes, sha256), including journal, local receipt, live windows and in-progress
+  files. Independently compare the journal and remote listing first. The
+  compare callback must raise on access or transport errors and return None
+  only on confirmed absence. Only missing or different bytes are copied.
+  Matching files remain dependencies on the original archive. Never schedule
+  an automatic mount, scanner launch or pruning.
+* For each closed Kalshi window call copy_kalshi with a consistent, read-only
+  query snapshot including the fill census. Split overflowing windows. Revisit
+  later fills. Empty windows need independent confirmation. No live D1 adapter
+  or production restore is included.
+
+One call admits up to 512 files of 8 MiB each, 192 MiB total plus metadata,
+or the tighter Kalshi partition limit. With N copied payloads including the
+encrypted manifest, allow N conditional PUTs and 2N GETs plus source requests.
+Disable SDK retries, use a hard outer time limit and reserve budget before
+each run. Pin the returned lane, size and root in a separate private ledger.
+Reopen with an independently retrieved key and replay_day or replay_kalshi.
+Never advance a checkpoint on errors. Rerun the same pinned input after a
+partial write. A 412 is accepted only after authenticated plaintext equality.
+This verifies a bounded copy, never authorizes source reclamation.
