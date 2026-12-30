@@ -257,7 +257,7 @@ def collection_expirations(today: date, listed: list[str], valid_days: set[date]
 
 def load_collection_chains(access_token: str, today: date,
                            valid_days: Optional[set[date]] = None,
-                           ticker: str = TICKER) -> list[dict]:
+                           ticker: str = TICKER, *, listed_out=None) -> list[dict]:
     """Fetch one underlying's chain once and return each collected expiry with its strikes.
 
     Every entry carries ``underlying`` so the weekly loop can key spot,
@@ -275,6 +275,8 @@ def load_collection_chains(access_token: str, today: date,
         raise RuntimeError(f"empty {ticker} option chain response")
     by_date = {exp.get("expiration-date"): exp for exp in items[0].get("expirations", [])
                if exp.get("expiration-date")}
+    if listed_out is not None:
+        listed_out.extend(by_date.values())
     collections = []
     for entry in collection_expirations(today, list(by_date), valid):
         strikes = _parse_expiration_strikes(by_date[entry["expiration"]], ticker)

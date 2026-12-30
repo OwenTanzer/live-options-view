@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 import market_data.live_market as collector  # noqa: E402
-from market_data import far_tenors as far  # noqa: E402
+from market_data.live_market import far_tenors as far  # noqa: E402
 from market_data.live_market import weekly  # noqa: E402
 from verify_weekly_collection import FakeS3  # noqa: E402
 
@@ -141,14 +141,49 @@ def test_a_restart_in_the_same_hour_reuses_the_file_and_repairs_the_index():
     assert sum(map(len, json.loads(s3.store["manifest.json"])["weekly_expirations"].values())) == 2
 
 
-def test_it_is_off_by_default_and_nothing_in_the_collector_starts_it():
+def test_it_is_off_by_default():
     def fail():
         raise AssertionError("fetched while off")
     for environ in ({}, {"FAR_TENORS": "0"}, {"FAR_TENORS": "true"}):
         s3, feed = run(environ=environ, fetch=fail)
         assert s3.put_calls == [] and feed.touched == []
-    for path in (ROOT / "market_data" / "live_market").glob("*.py"):
-        assert "far_tenors" not in path.read_text(encoding="utf-8"), path.name
+
+
+def test_budget_stops_before_first_subscription(monkeypatch):
+    monkeypatch.setattr(far, "MAX_SYMBOLS", 10)
+    s3, feed = run()
+    assert not feed.known and not s3.put_calls
+
+
+@pytest.mark.parametrize("flag", ["0", "1"])
+def test_runner_reuses_only_qqq_discovery(monkeypatch, flag):
+    from queue import Queue
+    from threading import Event
+    from market_data.live_market import runner
+
+    starts, calls = [], []
+
+    def discover(token, today, calendar, ticker, **kwargs):
+        calls.append(ticker)
+        if "listed_out" in kwargs:
+            kwargs["listed_out"].append(ticker)
+        return [ticker]
+
+    monkeypatch.setenv("FAR_TENORS", flag)
+    monkeypatch.setattr(runner, "WEEKLY_UNDERLYINGS", ("QQQ", "SPY"))
+    monkeypatch.setattr(runner, "past_stop", lambda: False)
+    monkeypatch.setattr(collector, "_load_calendar", lambda: set())
+    monkeypatch.setattr(runner, "load_collection_chains", discover)
+    monkeypatch.setattr(runner.threading, "Thread", lambda **kw: type("Worker", (), {"start": lambda self: starts.append(kw)})())
+    queue, stop = Queue(), Event()
+    runner._discover_weekly_collections("fixture", TODAY, queue, stop, ("store", "feed"))
+    assert calls == ["QQQ", "SPY"] and queue.get_nowait() == ["QQQ"] and queue.get_nowait() == ["SPY"]
+    assert len(starts) == int(flag)
+    if starts:
+        worker = starts[0]
+        assert worker["target"] is far.run and worker["daemon"]
+        store, feed, fetch, day, event = worker["args"]
+        assert (store, feed, fetch(), day, event) == ("store", "feed", ["QQQ"], TODAY, stop)
 
 
 def test_failures_are_retried_and_one_expiration_does_not_block_the_other():
