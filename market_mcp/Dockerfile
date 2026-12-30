@@ -16,6 +16,7 @@ COPY --chown=node:node \
   market_mcp/hedge_cost.js \
   market_mcp/treasury_curve.js \
   market_mcp/theme_watchlist.js \
+  market_mcp/guide.js \
   market_mcp/server.js \
   market_mcp/http.js \
   ./market_mcp/
