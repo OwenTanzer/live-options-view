@@ -55,7 +55,8 @@ function measure(rows, expiration, key, captured) {
   check(Number.isFinite(captured), 'Unsupported chain capture time.', key);
   if (!rows.length || spot === null) return all('no_two_sided_quotes');
   const { reason, forward = null, years, parity = [] } = term.parityOf(chain, expiration, captured);
-  if (reason === 'expired_at_capture') return all(reason);
+  // Without a known cutoff a quote may already belong to an expired contract.
+  if (['expired_at_capture', 'expiration_cutoff_unverified'].includes(reason)) return all(reason);
   const usable = new Map(strikes.map(s => [s.strike, s])), listed = new Map();
   for (const r of rows) { const k = Number(r.Strike); if (!listed.has(k)) listed.set(k, {}); listed.get(k)[r.Type] = r; }
   const context = { spot, captured, forward, years }, contracts = [], used = [];
@@ -125,7 +126,7 @@ async function read(q, now, today, csv, { expiration = null } = {}) {
   for (const [e, roles] of picks) {
     // On its expiry day the weekly chain is still captured with quote times; other same-day chains are not.
     const file = byExpiration[e]?.filter(f => e !== today || f.day === today).at(-1), timed = Boolean(file);
-    const result = e === today && now >= term.closeOf(e) ? unavailable('expired') : timed ? measure(csv(await q.get(file.key)), e, file.key, file.captured) : untimed(await q.json(SNAPSHOT), today);
+    const cutoff = term.closeOf(e), result = !Number.isFinite(cutoff) ? unavailable('expiration_cutoff_unverified') : now >= cutoff ? unavailable('expired') : timed ? measure(csv(await q.get(file.key)), e, file.key, file.captured) : untimed(await q.json(SNAPSHOT), today);
     const limit = timed ? term.lateAfter(today, e) : SNAPSHOT_LATE_AFTER;
     rows.push({ expiration: e, roles, days_to_expiry: term.daysBetween(today, e), sessions_to_expiry: term.sessionsBetween(today, e), quote_times: timed ? 'per_quote' : 'not_published', freshness: verdictFor(result.oldest_input_at, limit).status, stale_after_seconds: limit, ...result });
   }

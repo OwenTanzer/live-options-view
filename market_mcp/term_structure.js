@@ -10,7 +10,7 @@
 // removes the gap, and quotes carry receipt times.
 const { DataError } = require('./source');
 const { judge } = require('./feed_health');
-const { tradingDayList } = require('./overview');
+const { tradingDayList, closeMinute } = require('./overview');
 
 const KEY = 'manifest.json';
 const FILE = /^raw\/weekly\/(\d{8})\/qqq_chain_(\d{8})_(\d{12})\.csv$/;
@@ -62,8 +62,12 @@ function fromNewYork(date, time) {
   }
   return NaN;
 }
-// QQQ options expire at the 16:00 ET close.
-const closeOf = expiration => fromNewYork(expiration, '16:00:00');
+// QQQ options expire at the close of their expiration day: 16:00 ET, or 13:00 on a verified
+// early close. NaN when the calendar does not know that day's close.
+function closeOf(expiration) {
+  const minute = closeMinute(expiration);
+  return minute === null ? NaN : fromNewYork(expiration, `${Math.floor(minute / 60)}:00:00`);
+}
 // Chain files are named with the New York time of their capture.
 const captureOf = (day, t) => fromNewYork(day, `${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}.${t.slice(6, 9)}`);
 
@@ -108,6 +112,7 @@ function level(points, stale, target, field, name) {
 function parityOf({ strikes, count, spot }, expiration, captured) {
   if (!count || spot === null) return { reason: 'no_two_sided_quotes' };
   const years = (closeOf(expiration) - captured) / YEAR_MS;
+  if (!Number.isFinite(years)) return { reason: 'expiration_cutoff_unverified' };
   if (!(years > 0)) return { reason: 'expired_at_capture' };
   const paired = strikes.filter(s => s.call && s.put).sort((a, b) => Math.abs(a.strike - spot) - Math.abs(b.strike - spot)).slice(0, PARITY_STRIKES);
   if (paired.length < MIN_PARITY) return { reason: 'too_few_paired_quotes_near_spot' };

@@ -40,8 +40,16 @@ test('the normal distribution and volatility solver are accurate and refuse impo
   assert.equal(ts.impliedVol(0, 600, 590, 0.02, 'put'), null); assert.equal(ts.impliedVol(600, 600, 590, 0.02, 'call'), null);
 });
 
-test('expiry is 16:00 New York in winter and summer', () => {
-  assert.equal(new Date(ts.closeOf('2026-12-31')).toISOString(), '2026-12-31T21:00:00.000Z'); assert.equal(new Date(ts.closeOf('2026-07-15')).toISOString(), '2026-07-15T20:00:00.000Z');
+test('expiry is the close of that day: 16:00 New York, 13:00 on an early close, unknown off the calendar', () => {
+  for (const [day, at] of [['2026-12-31', '2026-12-31T21:00:00.000Z'], ['2027-07-15', '2027-07-15T20:00:00.000Z'], ['2026-12-24', '2026-12-24T18:00:00.000Z'], ['2027-11-26', '2027-11-26T18:00:00.000Z']]) assert.equal(new Date(ts.closeOf(day)).toISOString(), at);
+  for (const day of ['2026-12-25', '2027-01-02', '2028-01-21']) assert.ok(Number.isNaN(ts.closeOf(day)), day);
+});
+
+test('IV on an early-close expiration uses the 13:00 close', () => {
+  const capture = Date.parse('2026-12-24T17:00:00Z'), years = 3600000 / ts.YEAR_MS, at = new Date(capture - 1000).toISOString(), rows = []; // noon, one hour left
+  for (let k = 490; k <= 510; k++) for (const type of ['call', 'put']) { const mid = ts.price(500, k, 0.2, years, type); if (mid > 0.002) rows.push({ Expiration: '2026-12-24', Strike: k, Type: type, OptionSymbol: `QQQ261224${type === 'call' ? 'C' : 'P'}00${k}000`, Bid: mid - 0.001, Ask: mid + 0.001, UnderlyingPrice: 500, BidReceivedAt: at, AskReceivedAt: at }); }
+  assert.ok(Math.abs(ts.measure(rows, '2026-12-24', 'k', capture).atm_iv.iv - 0.2) < 1e-3); assert.deepEqual(ts.measure(rows, '2026-12-24', 'k', capture + 3600000).reasons, ['expired_at_capture']);
+  const unknown = rows.map(r => ({ ...r, Expiration: '2028-01-21' })); assert.deepEqual(ts.measure(unknown, '2028-01-21', 'k', capture).reasons, ['expiration_cutoff_unverified']);
 });
 
 test('forward, at-the-money IV and 25-delta skew are recovered from quotes, ignoring the feed IV column', async () => {

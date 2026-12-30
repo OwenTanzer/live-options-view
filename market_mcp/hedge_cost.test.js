@@ -7,7 +7,7 @@ const { Consumer } = require('./consumer');
 const { Source, DataError } = require('./source');
 const { tools } = require('./server');
 const ts = require('./term_structure');
-const { isWeekly } = require('./hedge_cost');
+const { isWeekly, measure } = require('./hedge_cost');
 
 const NOW = Date.parse('2026-12-29T16:50:00Z'), CAPTURE = Date.parse('2026-12-29T16:45:02Z'), SPOT = 600.2, FORWARD = 600.8, VOL = 0.2; // Tuesday 11:50 ET
 const HEAD = 'TradeDate,Expiration,Strike,Type,OptionSymbol,Bid,Ask,IV,Delta,UnderlyingPrice,BidReceivedAt,AskReceivedAt';
@@ -90,6 +90,28 @@ test('on the weekly expiration day the timed archive covers the same-day chain',
   assert.deepEqual(out.coverage.missing_expirations, [{ role: 'nearest_weekly', reason: 'not_published' }]); assert.equal(out.status, 'partial');
   files['manifest.json'] = JSON.stringify({ weekly_expirations: { [day]: [name(day)], '2027-01-04': [next] } }); files['intraday/latest.json'] = minute({ date: day, expiration: day, rows: [], timestamp: '2026-12-31T16:46:00Z' });
   assert.equal((await call(files, {}, capture + 120000)).rows[0].quote_times, 'not_published', "an earlier day's capture is not today's");
+});
+
+test('time to expiry ends at the 13:00 close on a shortened day', () => {
+  // Priced with 20% volatility and the hours really left, spot and forward 500, 0.001 either side of the midpoint.
+  const quoted = (e, capture, hours) => { const at = new Date(capture - 1000).toISOString(), rows = [];
+    for (let k = 497; k <= 503; k++) for (const type of ['call', 'put']) { const mid = ts.price(500, k, 0.2, hours * 3600000 / ts.YEAR_MS, type); rows.push({ Expiration: e, Strike: k, Type: type, OptionSymbol: symbol(e, type, k), Bid: mid - 0.001, Ask: mid + 0.001, UnderlyingPrice: 500, BidReceivedAt: at, AskReceivedAt: at }); } return measure(rows, e, 'k', capture); };
+  const short = quoted('2026-12-24', Date.parse('2026-12-24T17:00:00Z'), 1), normal = quoted('2026-12-31', Date.parse('2026-12-31T17:00:00Z'), 4);
+  for (const m of [short, normal]) for (const type of ['put', 'call']) { const c = find(m, 'atm', type); assert.equal(c.status, 'ok'); assert.equal(c.strike, 500); assert.ok(Math.abs(c.iv - 0.2) < 1e-3, `${c.iv}`); }
+  const after = quoted('2026-12-24', Date.parse('2026-12-24T18:00:00Z'), 1); assert.equal(after.status, 'unavailable'); assert.deepEqual(after.reasons, ['expired_at_capture']); assert.ok(after.contracts.every(c => c.mid === null && c.iv === null));
+});
+
+test('a contract that expired at an early close is not offered for the rest of the afternoon', async () => {
+  const day = '2026-12-24', capture = Date.parse('2026-12-24T16:45:02Z'), key = name(day, '20261224'), next = name('2026-12-28', '20261224');
+  const files = { [key]: chain(day, { capture }), [next]: chain('2026-12-28', { capture }), 'manifest.json': JSON.stringify({ weekly_expirations: { [day]: [key], '2026-12-28': [next] } }) };
+  const before = await call(files, {}, Date.parse('2026-12-24T17:59:00Z')); assert.deepEqual(before.errors, []); assert.equal(before.rows[0].expiration, day); assert.equal(before.rows[0].status, 'ok');
+  for (const when of ['2026-12-24T18:00:00Z', '2026-12-24T20:30:00Z']) { const out = await call(files, {}, Date.parse(when)); assert.deepEqual(out.rows[0].reasons, ['expired'], when); assert.ok(out.rows[0].contracts.every(c => c.bid === null)); assert.ok(!out.reads.includes(key)); }
+  assert.equal((await call(store(), {}, Date.parse('2026-12-29T20:59:00Z'))).rows[0].reasons[0], 'quote_times_not_published', 'a normal session runs to 16:00');
+});
+
+test('an expiration whose close is not known is withheld', async () => {
+  const far = '2028-01-21', files = store(['2026-12-30', '2026-12-31']), key = name(far); files['manifest.json'] = JSON.stringify({ weekly_expirations: { [far]: [key] } });
+  const out = await call(files, { expiration: far }); assert.deepEqual(out.errors, []); assert.deepEqual(out.rows[0].reasons, ['expiration_cutoff_unverified']); assert.ok(out.rows[0].contracts.every(c => c.mid === null && c.iv === null)); assert.equal(out.status, 'partial'); assert.ok(!out.reads.includes(key));
 });
 
 test('one expiration can be asked for, and staleness follows its quotes', async () => {
