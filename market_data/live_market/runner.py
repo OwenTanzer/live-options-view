@@ -19,6 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from queue import Queue
 
 import market_data.live_market as _entry  # entry indirection for main()'s test patch points
+from market_data.live_market import far_tenors
 
 from .config import (
     COLLECT_SPY,
@@ -109,19 +110,30 @@ def next_capture_delay(start, now, interval=SNAPSHOT_SECS):
     return max(0.0, (int(start) // interval + 1) * interval - now)
 
 
-def _discover_weekly_collections(access_token, today, discovered, session_ended):
+def _discover_weekly_collections(access_token, today, discovered, session_ended, archive=None):
     """Send completed chain lookups to the archive loop as each becomes usable."""
     calendar = _entry._load_calendar()
     for ticker in WEEKLY_UNDERLYINGS:
         if session_ended.is_set() or past_stop():
             return
         try:
-            collections = load_collection_chains(access_token, today, calendar, ticker=ticker)
+            listed = []
+            extra = {"listed_out": listed} if ticker == "QQQ" and archive and far_tenors.enabled() else {}
+            collections = load_collection_chains(access_token, today, calendar, ticker=ticker, **extra)
         except Exception as exc:
             log.error(f"{ticker} weekly expansion failed ({exc}) -- keeping any startup chain")
             continue
         if not session_ended.is_set():
             discovered.put(collections)
+            if listed:
+                # Bind this iteration's list. Never pass credentials to the worker.
+                try:
+                    threading.Thread(
+                        target=far_tenors.run, name="qqq-far-tenors", daemon=True,
+                        args=(*archive, lambda data=listed: data, today, session_ended),
+                    ).start()
+                except RuntimeError:
+                    log.exception("optional QQQ archive worker unavailable")
 
 
 def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegistry):
@@ -344,7 +356,7 @@ def _run_session(token_manager: OAuthTokenManager, quote_registry: LiveQuoteRegi
         ).start()
         threading.Thread(
             target=_discover_weekly_collections,
-            args=(auth["access_token"], today, discovered, session_ended),
+            args=(auth["access_token"], today, discovered, session_ended, (s3, feed)),
             daemon=True,
         ).start()
         log.info(f"weekly collection started (every {WEEKLY_SNAPSHOT_SECS // 60}m during the regular session)")

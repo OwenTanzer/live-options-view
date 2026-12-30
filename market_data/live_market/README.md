@@ -208,3 +208,15 @@ Each result includes its status, percent return, direction and anchor time.
 Short-window anchor overshoot is capped at half the window or the legacy
 ten-minute maximum, whichever is smaller. Missing, stale or warming observations
 have no return. The preexisting one-hour signal and its log remain compatible.
+
+### Optional QQQ monthly archive
+
+Only `FAR_TENORS=1` starts this worker, from successful weekly QQQ discovery.
+It reuses that response and the session feed. No added broker HTTP lookup.
+The first regular slot starts at 09:37:30 Eastern, then hourly. Allow up to
+200 additional option symbols per feed (800 event pairs), retained on reconnect.
+A larger cumulative window stops this worker for the session. Four attempts per
+expiration per slot include warmup. Expect at most 14 CSVs in a normal session
+plus index updates and retries. Missing captures remain gaps. Check both expiry
+prefixes and the weekly manifest after warmup. Deployment and enabling require
+collector coordination. Removing the flag at replacement disables future runs.
