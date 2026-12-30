@@ -267,6 +267,19 @@ class Episodes(unittest.TestCase):
             self.act(2, 398).action, "buy"
         )  # different call strike is already rearmed
 
+    def test_missing_oi_cannot_advance_episode_or_disable_premium_exit(self):
+        snapshot = board(START, 399)
+        snapshot.rows[-1]["OpenInterest"] = None
+        with patch(__name__ + ".board", return_value=snapshot):
+            for name in (MOUSE, RAT, "max_pain_mouse_cheaper_qqq", "max_pain_rat_cheaper_qqq"):
+                d = self.act(0, strategy=name)
+                self.assertEqual(d.action, "no_trade")
+                self.assertIn("Incomplete open interest", d.reason)
+            self.assertFalse(list(self.folder.rglob("*.json")))
+        self.assertEqual(self.act(0).action, "buy")
+        with patch(__name__ + ".board", return_value=snapshot):
+            self.assertEqual(self.act(1, bid=0.80).action, "sell")
+
     def test_signal_exit_has_no_episode_or_contract_cooldown(self):
         self.assertEqual(self.act(0).action, "buy")
         self.assertEqual(self.act(1, 400).action, "sell")

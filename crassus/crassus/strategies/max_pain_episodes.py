@@ -77,7 +77,7 @@ def _side_quote(q, *, held):
 def _reading(ctx, last):
     snap = ctx.snapshot
     if snap is None:
-        return None, None, None
+        return None, None, None, "No fresh current-session Max Pain board."
     observed = _timestamp(snap.timestamp)
     now = ctx.now_et
     expiry = now.date().isoformat()
@@ -92,21 +92,23 @@ def _reading(ctx, last):
         or not isinstance(snap.rows, list)
         or not all(_usable_row(row, expiry, occ_prefix) for row in snap.rows)
     ):
-        return None, None, None
+        return None, None, None, "No fresh current-session Max Pain board."
+    if max_pain.incomplete_oi(snap.rows):
+        return None, None, None, max_pain.INCOMPLETE_OI
     pin, both = max_pain._compute_max_pain(snap.rows)
     if pin is None or not math.isfinite(pin):
-        return None, None, None
+        return None, None, None, "No fresh current-session Max Pain board."
     reading = (pin, both)
     if both < ctx.params.get(
         "min_strikes_with_oi", max_pain.DEFAULT_MIN_STRIKES_WITH_OI
     ):
-        return observed, reading, None
+        return observed, reading, None, None
     deviation = (snap.underlying_price - pin) / snap.underlying_price * 100
     if abs(deviation) <= ctx.params.get(
         "pin_threshold_pct", max_pain.DEFAULT_PIN_THRESHOLD_PCT
     ):
-        return observed, reading, "neutral"
-    return observed, reading, "put" if deviation > 0 else "call"
+        return observed, reading, "neutral", None
+    return observed, reading, "put" if deviation > 0 else "call", None
 
 
 def _valid_state(state):
@@ -244,7 +246,7 @@ def _decide(ctx, strategy_id):
     if degraded and ctx.book.is_flat:
         return no("Episode state unavailable; new entries disabled for this session.")
     now = ctx.now_et.timestamp()
-    observed, reading, bias = _reading(ctx, state.get("last_board", 0))
+    observed, reading, bias, unavailable = _reading(ctx, state.get("last_board", 0))
     if observed is not None:
         state["last_board"] = observed
     if (
@@ -310,7 +312,7 @@ def _decide(ctx, strategy_id):
                 )
             )
     if reading is None:
-        return finish(no("No fresh current-session Max Pain board."))
+        return finish(no(unavailable))
     if not positions and state.get("blocked"):
         return finish(no("Awaiting a new directional Max Pain episode."))
     snapshot = ctx.snapshot

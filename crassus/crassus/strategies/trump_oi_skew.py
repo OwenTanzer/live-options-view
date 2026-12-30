@@ -43,6 +43,7 @@ from ..replay import register_state_resetter
 from ..strategy import Decision, StrategyContext, register
 from ..trump_sentiment import TrumpSentimentSnapshot
 from . import trump_whisperer
+from .oi_coverage import INCOMPLETE_OI
 from .oi_skew import (
     DEFAULT_IMBALANCE_THRESHOLD,
     DEFAULT_MIN_BAND_STRIKES,
@@ -111,11 +112,13 @@ def skew_reading(ctx: StrategyContext, strategy_id: str, root: str) -> dict[str,
     key = (strategy_id, ctx.account_alias)
     if key in _last_observations and observed <= _last_observations[key]:
         return {"lean": "stale", "why": "Snapshot is not a new observation."}
+    band, params = reference_band(snapshot, root, dict(ctx.params or {}))
+    if band is None:
+        return {"lean": "unavailable", "why": INCOMPLETE_OI}
     _last_observations[key] = observed
     timestamp = observed.isoformat()
-    params = dict(ctx.params or {})
-    tracker = _tracker_for(ctx, params.get("near_money_pct", DEFAULT_NEAR_MONEY_PCT), strategy_id)
-    (call_oi, put_oi, strikes), params = reference_band(snapshot, root, params)
+    tracker = _tracker_for(ctx, (ctx.params or {}).get("near_money_pct", DEFAULT_NEAR_MONEY_PCT), strategy_id)
+    call_oi, put_oi, strikes = band
     threshold = params.get("imbalance_threshold", DEFAULT_IMBALANCE_THRESHOLD)
     min_change = params.get("min_change_from_session_start", DEFAULT_MIN_CHANGE_FROM_SESSION_START)
     min_strikes = params.get("min_band_strikes", DEFAULT_MIN_BAND_STRIKES)

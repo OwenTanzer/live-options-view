@@ -91,6 +91,7 @@ from ..pcr import (
 )
 from ..replay import register_state_resetter
 from ..strategy import Decision, StrategyContext, register
+from .oi_coverage import INCOMPLETE_OI, incomplete_oi
 
 STRATEGY_ID = "put_call_ratio_qqq"
 STRATEGY_VERSION = "1.0.0"
@@ -162,10 +163,11 @@ def _open_positions(ctx: StrategyContext) -> dict[str, Position]:
 def compute_pcr(rows: list[dict[str, Any]]) -> float | None:
     """Put/call ratio for one chain snapshot: sum(put OI) / sum(call OI).
 
-    Returns `None` when call open interest is zero (or the chain has no
-    rows at all) -- the ratio is undefined, not zero or infinite, and callers
+    Returns `None` for incomplete counts, zero call OI or an empty board -- the ratio is undefined, not zero or infinite, and callers
     must treat that as an unusable read rather than a data point.
     """
+    if incomplete_oi(rows):
+        return None
     put_oi = sum(r.get("OpenInterest") or 0 for r in rows if r.get("Type") == "put")
     call_oi = sum(r.get("OpenInterest") or 0 for r in rows if r.get("Type") == "call")
     if call_oi <= 0:
@@ -426,7 +428,8 @@ def _decide(ctx: StrategyContext) -> Decision:
     if pcr is None:
         return _decide_core(
             ctx, None,
-            stale_source_reason="no call open interest in snapshot; PCR is undefined",
+            stale_source_reason=(INCOMPLETE_OI if incomplete_oi(ctx.snapshot.rows)
+                                 else "no call open interest in snapshot; PCR is undefined"),
         )
 
     # A snapshot dated before the newest recorded reading cannot be part of
