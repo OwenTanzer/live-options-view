@@ -1,0 +1,8 @@
+[Unit]
+Description=OptionsView theme schedule
+[Timer]
+OnCalendar=*:02,17,32,47:05 UTC
+AccuracySec=1s
+Persistent=false
+[Install]
+WantedBy=timers.target

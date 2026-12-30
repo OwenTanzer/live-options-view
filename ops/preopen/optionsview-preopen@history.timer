@@ -1,0 +1,8 @@
+[Unit]
+Description=OptionsView history schedule
+[Timer]
+OnCalendar=*:0/2:10 UTC
+AccuracySec=1s
+Persistent=false
+[Install]
+WantedBy=timers.target

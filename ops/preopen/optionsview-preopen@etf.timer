@@ -1,0 +1,8 @@
+[Unit]
+Description=OptionsView etf schedule
+[Timer]
+OnCalendar=*:35:05 UTC
+AccuracySec=1s
+Persistent=false
+[Install]
+WantedBy=timers.target
