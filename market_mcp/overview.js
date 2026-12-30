@@ -142,6 +142,11 @@ const tradingDays = new Set(calendar.slots.map(s => { const t = eastern(Date.par
 const tradingDayList = [...tradingDays].sort();
 // Trading sessions strictly between two XNYS dates, or null when outside the
 // published calendar (unverifiable is not the same as one session).
+// Verified 13:00 ET closes. The collector's EQUITY_EARLY_CLOSES is the source; a test compares them.
+const EARLY_CLOSES = Object.freeze(['2026-11-27', '2026-12-24', '2027-11-26']);
+// The New York minute at which an exchange day's regular session ends, or null for a day
+// the calendar does not name: its close is unknown and must not be assumed.
+const closeMinute = day => !tradingDays.has(day) ? null : EARLY_CLOSES.includes(day) ? 780 : 960;
 function sessionsBetween(earlier, later) {
   const a = tradingDayList.indexOf(earlier), b = tradingDayList.indexOf(later);
   return a < 0 || b < 0 || b < a ? null : b - a;
@@ -422,4 +427,4 @@ function gaps(known) {
   return [...known.filter(r => r.price == null).map(r => ({label:r.label,id:r.id,name:r.name,asset_class:r.asset_class,reason:r.coverage.reason})),
     ...GAPS.filter(g => !ids.has(g.id) && g.id !== 'universe.curated_stocks')];
 }
-module.exports = { eastern, equitySession, tradingDayList, KEY, STALE_SECONDS, MAX_LABELS, ASSET_CLASSES, SORTS, LABEL, SELECTOR, INSTRUMENTS, GAPS, universe, gaps, validate, rows, units, warnings };
+module.exports = { eastern, equitySession, tradingDayList, EARLY_CLOSES, closeMinute, KEY, STALE_SECONDS, MAX_LABELS, ASSET_CLASSES, SORTS, LABEL, SELECTOR, INSTRUMENTS, GAPS, universe, gaps, validate, rows, units, warnings };
