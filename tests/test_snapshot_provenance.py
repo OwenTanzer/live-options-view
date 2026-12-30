@@ -188,6 +188,30 @@ class StrikeObservations(unittest.TestCase):
                     contract["symbol"] = "IBIT261229C00265000"
                     self.assertEqual(chain._parse_expiration_strikes(expiration, "IBIT"), [])
 
+    def test_nested_chain_checks_sibling_and_embedded_streamers(self):
+        for side, code in (("call", "C"), ("put", "P")):
+            for embedded in (False, True):
+                with self.subTest(side=side, embedded=embedded):
+                    row = {"strike-price": "26.5", "call": "IBIT261229C00026500",
+                           "put": "IBIT261229P00026500"}
+                    symbol = f".IBIT261229{code}26.5"
+                    wrong = f".IBIT261229{code}265"
+                    if embedded:
+                        row[side] = {"symbol": row[side], "streamer-symbol": symbol}
+                    expiration = {"expiration-date": "2026-12-29", "strikes": [row]}
+
+                    def parse():
+                        return chain._parse_expiration_strikes(expiration, "IBIT")
+
+                    self.assertEqual(parse()[0][side + "_sym"], symbol)
+                    row[side + "-streamer-symbol"] = wrong
+                    self.assertEqual(parse(), [])
+                    row[side + "-streamer-symbol"] = symbol
+                    self.assertEqual(parse()[0][side + "_sym"], symbol)
+                    if embedded:
+                        row[side]["streamer-symbol"] = wrong
+                        self.assertEqual(parse(), [])
+
     def test_counts_through_ingest_csv_latest_and_gap(self):
         feed = collector.DXLinkFeed("", "")
         us = collector.UnderlyingSession("IBIT")

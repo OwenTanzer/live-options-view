@@ -106,14 +106,17 @@ function maxPainStrike(data) {
       expiration = row.Expiration;
     }
     const strike = Number(row.Strike);
-    const oi = Number(row.OpenInterest);
-    if (!Number.isFinite(strike) || strike <= 0 || !Number.isSafeInteger(oi) || oi <= 0) continue;
     if (row.Type !== 'call' && row.Type !== 'put') continue;
-    const sides = interest.get(strike) || { call: 0, put: 0 };
-    sides[row.Type] += oi;
+    if (!Number.isFinite(strike) || strike <= 0) return null;
+    const oi = row.OpenInterest;
+    if (!Number.isSafeInteger(oi) || oi < 0) return null;
+    const sides = interest.get(strike) || {};
+    sides[row.Type] = (sides[row.Type] ?? 0) + oi;
     interest.set(strike, sides);
     if (row.Type === 'put') slope -= oi;
   }
+  // Both legs must be observed, even where one side has zero contracts.
+  if ([...interest.values()].some(sides => sides.call == null || sides.put == null)) return null;
   // Match the QQQ strategy's minimum coverage and lower-strike tie break.
   if ([...interest.values()].filter(sides => sides.call && sides.put).length < 5) return null;
   for (const [strike, sides] of [...interest].sort(([a], [b]) => a - b)) {

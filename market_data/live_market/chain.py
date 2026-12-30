@@ -60,7 +60,7 @@ def _occ_root(occ_symbol: str) -> str:
 
 
 def _contract_symbols(contract, strike: float, exp_date: str, side: str,
-                      ticker: str) -> tuple[str, str] | None:
+                      ticker: str, sibling_streamer=None) -> tuple[str, str] | None:
     """Accept provider symbols only when both identify this exact contract."""
     if not isinstance(contract, (str, dict)):
         return None
@@ -76,9 +76,10 @@ def _contract_symbols(contract, strike: float, exp_date: str, side: str,
                 or int(match.group(4)) != round(strike * 1000)):
             return None
     streamer = contract.get("streamer-symbol") if isinstance(contract, dict) else None
-    if streamer and streamer != expected_streamer:
-        return None
-    return occ, streamer or expected_streamer
+    for supplied in (streamer, sibling_streamer):
+        if supplied is not None and supplied != expected_streamer:
+            return None
+    return occ, streamer or sibling_streamer or expected_streamer
 
 
 def nearest_weekly_expiration(as_of: date, valid_days: Optional[set[date]] = None) -> date:
@@ -117,8 +118,10 @@ def _parse_expiration_strikes(expiration: dict, ticker: str = TICKER) -> list[di
         if not math.isfinite(strike) or not 0 < strike < 100000 or round(strike, 3) != strike:
             invalid += 1
             continue
-        call = _contract_symbols(s.get("call", {}), strike, exp_date, "call", ticker)
-        put = _contract_symbols(s.get("put", {}), strike, exp_date, "put", ticker)
+        call = _contract_symbols(s.get("call", {}), strike, exp_date, "call", ticker,
+                                 s.get("call-streamer-symbol"))
+        put = _contract_symbols(s.get("put", {}), strike, exp_date, "put", ticker,
+                                 s.get("put-streamer-symbol"))
         if call is None or put is None:
             invalid += 1
             continue

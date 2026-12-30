@@ -77,15 +77,22 @@ function computeAdaptiveOiSkew(rows, spot, params = ADAPTIVE_OI_SKEW_PARAMS) {
   const halfWidth = Math.min(p.cap_pct, Math.max(p.floor_pct, nth));
   let callOi = 0, putOi = 0;
   const inBand = new Set();
+  const sides = new Map();
+  const incomplete = { ...base, ok: false, reason: 'incomplete_open_interest', strikes_with_oi: sorted.length };
   for (const r of rows) {
-    const k = r ? r.Strike : null;
-    const oi = r ? r.OpenInterest : null;
-    if (typeof k !== 'number' || !Number.isFinite(k) || !(typeof oi === 'number' && Number.isFinite(oi) && oi > 0) || !['call', 'put'].includes(r.Type)) continue;
+    const k = r?.Strike;
+    if (!Number.isFinite(k) || !['call', 'put'].includes(r.Type)) continue;
     if (Math.abs(k - spot) / spot > halfWidth + ADAPTIVE_OI_SKEW_TIE_EPS) continue;
+    const oi = r.OpenInterest;
+    if (!Number.isSafeInteger(oi) || oi < 0) return incomplete;
+    if (!sides.has(k)) sides.set(k, new Set());
+    sides.get(k).add(r.Type);
+    if (oi === 0) continue;
     inBand.add(k);
     if (r.Type === 'call') callOi += oi;
     else if (r.Type === 'put') putOi += oi;
   }
+  if ([...sides.values()].some(pair => pair.size !== 2)) return incomplete;
   const total = callOi + putOi;
   if (!(total > 0)) return { ...base, ok: false, reason: 'no_typed_oi', strikes_with_oi: sorted.length };
   const strikes = [...inBand].sort((a, b) => a - b);
@@ -226,13 +233,15 @@ function createReferenceOiSkewMeter(symbol) {
         why = `Only ${res.strikes_with_oi} strike${res.strikes_with_oi === 1 ? '' : 's'} carry OI; needs ${p.min_strikes}.`;
       } else if (res && res.reason === 'beyond_cap') {
         why = `The ${p.min_strikes}th-nearest strike with OI is ${(res.nth_distance * 100).toFixed(2)}% from spot, beyond the ±${(p.cap_pct * 100).toFixed(0)}% cap.`;
+      } else if (res && res.reason === 'incomplete_open_interest') {
+        why = 'Open interest is missing inside the adaptive window.';
       } else if (res && res.reason === 'no_spot') {
         why = 'The snapshot has no usable spot price.';
       } else if (res) {
         why = 'No call/put open interest in the window.';
       }
       a('meta').textContent = usable ? `${expiry} · ${status}` : '';
-      a('detail').textContent = why ? `${why} No adaptive value is shown; the published ±2% reading above still applies.` : '';
+      a('detail').textContent = res?.reason === 'incomplete_open_interest' ? why : why ? `${why} No adaptive value is shown; the published ±2% reading above still applies.` : '';
       return;
     }
     const pct = oiSkewMeterPercent(res.imbalance);
