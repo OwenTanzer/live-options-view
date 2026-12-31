@@ -23,6 +23,10 @@ COPY --chown=node:node \
 COPY --chown=node:node market_data/overview/universe.json ./market_data/overview/
 COPY --chown=node:node site/shared.js site/squeeze-calendar.json ./site/
 COPY --chown=node:node site/shared/ ./site/shared/
+# OCI labels are unavailable inside the container. Supply the same reviewed
+# source SHA as the revision label. Local unversioned builds still work.
+ARG SOURCE_SHA
+RUN node -e "const sha=process.env.SOURCE_SHA; if(sha){require('node:assert/strict').match(sha,/^[0-9a-f]{40}$/);require('node:fs').writeFileSync('market_mcp/release-revision',sha)}"
 USER node
 STOPSIGNAL SIGTERM
 CMD ["node", "--max-old-space-size=256", "market_mcp/production.js"]

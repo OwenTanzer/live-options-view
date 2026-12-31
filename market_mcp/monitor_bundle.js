@@ -59,10 +59,14 @@ function stripExpectation(p, now) {
   return expected ? { expected: 'updating', note: 'updates while any of its markets is open' } : { expected: 'last_session', note: `no market it follows is open; next change ${brief(detail.next_transition_at, 40) ?? 'not stated'}` };
 }
 
-const priceRow = r => ({ symbol: r.label, price: r.price, unit: r.unit ?? null, previous_close: r.previous_close, change_pct: r.change.percent, change_bps: r.change.bps, change_status: r.change.status,
+function priceRow(r) {
+  const stale = r.freshness.status === 'stale';
+  const reasons = stale ? ['stale_observation', ...r.change.reasons] : r.change.reasons;
+  return { symbol: r.label, price: r.price, unit: r.unit ?? null, previous_close: r.previous_close, change_pct: stale ? null : r.change.percent, change_bps: stale ? null : r.change.bps, change_status: stale ? 'unavailable' : r.change.status,
   price_basis: brief(r.price_basis, 60), observed_at: r.observed_at ?? null, observation_date: r.observation_date ?? null, freshness: r.freshness.status, live: r.freshness.live === true,
-  ...(r.price === null || r.change.status === 'unavailable' ? { reasons: r.change.reasons.slice(0, 3) } : {}), ...(r.observed_at ?? null) === null && r.observation_time_reason ? { time_reason: brief(r.observation_time_reason, 80) } : {},
-  ...(r.dividend?.ex_dividend_today ? { ex_dividend_today: true, dividend: r.dividend.last_dividend_amount, percent_including_dividend: r.dividend.percent_including_dividend, ...(r.dividend.percent_reason ? { percent_reason: r.dividend.percent_reason } : {}) } : {}) });
+  ...(reasons.length && (stale || r.change.status !== 'partial') ? { reasons: reasons.slice(0, 3) } : {}), ...(r.observed_at ?? null) === null && r.observation_time_reason ? { time_reason: brief(r.observation_time_reason, 80) } : {},
+  ...(r.dividend?.ex_dividend_today ? { ex_dividend_today: true, dividend: r.dividend.last_dividend_amount, percent_including_dividend: stale ? null : r.dividend.percent_including_dividend, ...(r.dividend.percent_reason ? { percent_reason: r.dividend.percent_reason } : {}) } : {}) };
+}
 
 // Prices, times and statuses are never cut. If producer text makes a reply too long, these
 // details go first, in this order, and `trimmed` names them.
@@ -91,16 +95,26 @@ async function read(q, now, calendar, symbols = DEFAULT_SYMBOLS) {
   if (!error) try { overview.validate(strip.value); known = overview.rows(strip.value, now).known; } catch (e) { error = { code: e.code ?? 'incompatible_schema', message: e.message, locator: overview.KEY }; }
   const { rows, counts, attention } = await feedHealth.read(q, now, calendar, { price_lane: { key: overview.KEY, value: strip.value, error, read: priceLane } });
   const wanted = [...new Set(symbols)], at = phase(now), windows = Object.fromEntries(feedHealth.FEEDS.map(f => [f.id, f.window]));
-  const prices = [], other = [];
+  const prices = [], other = [], partial = new Map();
   for (const symbol of wanted) {
     const row = known.find(r => r.label === symbol || r.id === symbol);
-    if (row) prices.push(priceRow(row));
+    if (row) {
+      const compact = priceRow(row);
+      prices.push(compact);
+      // Group identical explanations instead of repeating long codes per row.
+      if (compact.change_status === 'partial') {
+        const reasons = row.change.reasons;
+        const key = JSON.stringify(reasons);
+        if (!partial.has(key)) partial.set(key, { symbols: [], reasons });
+        partial.get(key).symbols.push(compact.symbol);
+      }
+    }
     else if (Object.hasOwn(RENAMED, symbol)) other.push({ symbol, ...RENAMED[symbol] });
     else other.push({ symbol, status: error ? 'price_strip_unavailable' : 'not_in_price_strip' });
   }
   const feeds = rows.map(r => ({ id: r.id, name: r.name, status: r.status, reasons: r.reasons.slice(0, 5).map(x => String(x).slice(0, 160)), last_evidence_at: r.last_evidence_at, age_seconds: r.age_seconds === null ? null : Math.round(r.age_seconds), ...(r.id === 'price_lane' ? error ? { expected: 'unknown', note: 'the price strip could not be read' } : stripExpectation(strip.value, now) : expectation(windows[r.id] ?? 'slots', at)) }));
   const failures = rows.filter(r => r.error && r.error.code !== 'missing_artifact');
-  return { rows: prices, unmatched_symbols: other, feeds, feed_counts: counts, needs_attention: attention,
+  return { rows: prices, partial_change_reasons: [...partial.values()], unmatched_symbols: other, feeds, feed_counts: counts, needs_attention: attention,
     session: { phase: at.name, equity: at.session, exchange_time: `${clock(at.minutes)} ET`, trading_day: at.unverified && !at.trading ? null : at.trading },
     status: failures.length === rows.length ? 'failed' : error || attention.length || prices.some(r => r.price === null) || other.length ? 'partial' : 'available',
     errors: failures.length === rows.length ? failures.map(r => r.error) : error ? [{ ...error, locator: overview.KEY }] : [],
@@ -111,5 +125,5 @@ const units = { price: 'see unit on each row', change_pct: 'percentage points ag
 const warnings = ['needs_attention lists the feeds that are behind, degraded, missing or unreadable for this hour. A feed that is idle, or whose expected value is last_session, is behaving normally.',
   'live is true only for a recent price with its own provider time. A price without one is shown with time_reason and is never live.',
   'The price strip row is judged from the strip itself. feed_health also reads the collector\'s separate health file and can name its last error.',
-  'Rows are compact. market_overview has the full provenance of each price. The whole reply stays under 32 KB: details left out to keep it there are named in trimmed, and an answer that still cannot fit is an excessive_response error.'];
+  'Stale changes are withheld. See market_overview for provenance. The whole reply stays under 32 KB: details left out to keep it there are named in trimmed, and an answer that still cannot fit is an excessive_response error.'];
 module.exports = { MAX_SYMBOLS, MAX_RESPONSE_BYTES, fit, DEFAULT_SYMBOLS, RENAMED, read, priceLane, phase, expectation, units, warnings };

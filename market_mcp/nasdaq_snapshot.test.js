@@ -87,8 +87,8 @@ test('nasdaq_snapshot returns rows, index block and distinct percent bases', asy
   assert.equal(out.coverage.available, 2);
   assert.equal(out.coverage.source_unavailable, 1);
   assert.equal(out.coverage.advancers, 2);
-  assert.equal(out.freshness.status, 'fresh');
-  assert.match(out.freshness.basis, /collector receipt/);
+  assert.equal(out.receipt_freshness.status, 'fresh');
+  assert.equal(out.freshness.status, 'unknown');
   assert.equal(out.actual.payload_sha256.length, 64);
   assert.ok(out.rows[0].detail_reference);
 });
@@ -234,7 +234,8 @@ test('a fresh receipt never certifies untimed, future or stale prices', async ()
   p.stocks[1].provider_observed_at = '2026-11-23T13:00:00Z';
   const query = () => setup({files:{'nasdaq/latest.json':JSON.stringify(p)}}).consumer.call('nasdaq_snapshot');
   const out = await query();
-  assert.equal(out.freshness.status, 'fresh');
+  assert.equal(out.receipt_freshness.status, 'fresh');
+  assert.equal(out.freshness.status, 'stale');
   assert.equal(out.index.market_status.status, 'open');
   assert.equal(out.index.freshness.status, 'fresh');
   assert.deepEqual(out.rows.map(r => r.freshness.status), ['unknown','stale','unknown']);
@@ -273,5 +274,41 @@ test('valid local leap day and fractional timestamps survive UTC day changes', a
     assert.equal(row.freshness.status, 'fresh');
     assert.equal(row.freshness.observed_at, row.provider_observed_at);
     assert.equal(row.freshness.age_seconds, 59.877);
+  }
+});
+
+test('Dec 30 published clocks and chart templates, synthetic prices and titles', async () => {
+  const p = snapshot({as_of:'2026-12-30T20:12:34.010335+00:00'});
+  p.index.provider_observed_at = '2026-12-30T20:12:30+00:00';
+  p.stocks[0].provider_observed_at = '2026-12-30T20:12:22+00:00';
+  const story = {title:'How to read an interactive stock chart'};
+  p.stocks[1] = stock('CCEP', 10, 1, 1000, {
+    provider_observed_at:'2026-12-30T20:11:02+00:00',
+    news:[{title:'Example (CCEP) Interactive Stock Chart - Yahoo Finance UK'},
+      {title:'Example (CCEP) interactive stock chart - Yahoo Finance - Yahoo! Finance Canada'},story]
+  });
+  const {consumer} = setup({files:{'nasdaq/latest.json':JSON.stringify(p)},now:()=>Date.parse('2026-12-30T21:12:10.010Z')});
+  const out = await consumer.call('nasdaq_snapshot',{symbols:['CCEP','AAPL']});
+  assert.equal(out.receipt_freshness.age_seconds,3576);
+  assert.equal(out.freshness.status,'stale');
+  assert.equal(out.freshness.observed_at,p.stocks[1].provider_observed_at);
+  assert.equal(out.coverage.chart_pages_excluded,2);
+  const row = out.rows.find(r=>r.symbol==='CCEP');
+  assert.deepEqual(row.news,[story]);
+  const detail = await consumer.call('result_detail',{reference:row.detail_reference});
+  assert.deepEqual(detail.row.news,[story]);
+  assert.equal(detail.freshness.status,'stale');
+  assert.equal((await consumer.call('nasdaq_snapshot',{symbols:['AAPL']})).freshness.status,'fresh');
+});
+
+test('Yahoo stock pace preserves full days independently of QQQ stream gaps', async () => {
+  const good = {...PACE,session:'2026-12-30',through:'2026-12-30T09:59:00-05:00',
+    typical_sessions:['2026-12-23','2026-12-28','2026-12-29']};
+  for (const [day,reason] of [['24','shortened_session'],['28','duplicate_session'],['25','unverified_exchange_session']]) {
+    const bad = {...good,typical_sessions:['2026-12-23','2026-12-'+day,'2026-12-28']};
+    const out = await withFields([{volume_pace:good},{volume_pace:bad}]).call('nasdaq_snapshot',{});
+    assert.deepEqual(out.rows[0].volume_pace,good);
+    assert.equal(out.rows[1].volume_pace,null);
+    assert.deepEqual(out.coverage.volume_fields.withheld,[{symbol:'MSFT',field:'volume_pace',reason,typical_sessions:bad.typical_sessions}]);
   }
 });

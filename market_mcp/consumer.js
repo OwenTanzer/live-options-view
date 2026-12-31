@@ -173,6 +173,24 @@ function nasdaqReading(row, now) {
       basis: observed ? 'provider_observed_at' : 'provider observation time unavailable'}};
 }
 
+// Receipt describes file cadence. Provider clocks describe the prices actually
+// returned, including NDX. An untimed price cannot certify the whole page.
+function nasdaqFreshness(receipt, rows) {
+  const prices = rows.filter(r => r.status === 'available');
+  const timed = prices.map(r => r.freshness).filter(f => f.status !== 'unknown');
+  const oldest = timed.sort((a,b) => b.age_seconds - a.age_seconds)[0];
+  if (receipt.status === 'stale') return receipt;
+  const basis = 'oldest available provider observation in result';
+  if (oldest?.status === 'stale') return {...oldest, basis};
+  if (!oldest || prices.length !== timed.length || receipt.status !== 'fresh')
+    return {...age(null, 0, NASDAQ_STALE_SECONDS), basis:'incomplete price or receipt times'};
+  return {...oldest, basis};
+}
+
+// RSS redirects conceal the target path. Match a chart-page title template
+// only, never a story merely discussing a chart. Keep the raw file intact.
+const chartPage = item => /\)\s+interactive stock chart(?:\s+-\s+Yahoo!? Finance(?: [a-z]+)?){0,2}\s*$/i.test(item.title);
+
 function nasdaqSnapshot(p) {
   check(object(p) && p.schema_version === 1 && p.dataset === 'nasdaq_snapshot' &&
     typeof p.as_of === 'string' && Number.isFinite(Date.parse(p.as_of)) &&
@@ -339,10 +357,10 @@ warnings.qqq_term_structure = termStructure.warnings;
 warnings.qqq_hedge_cost = hedgeCost.warnings;
 warnings.treasury_curve = treasury.warnings;
 warnings.nasdaq_snapshot = ['Per-stock percent_change is Nasdaq\'s latest reported move (after-hours move after the close); the index percent_change is the regular-session move vs previous close. The two bases differ and are labelled on every row.',
-  'Row and index freshness use provider observation times at query. The envelope uses collector receipt. Capture-time assessments are historical.',
+  'Row and index freshness use provider observation times at query. The page includes NDX and cannot be fresher than its oldest available price or receipt. receipt_freshness tracks file cadence. Capture-time assessments are historical.',
   'News headlines are evidence only; they do not establish a cause for any price move.',
   'A source-unavailable stock carries null price fields; no price is substituted or carried forward.',
-  'daily_reference and volume_pace come from Yahoo bars, which are split-adjusted and separate from the quoted price. Snapshots from before #504 do not carry them; null means there was not enough complete history.'];
+  'daily_reference and volume_pace come from Yahoo bars, which are split-adjusted and separate from the quoted price. Snapshots from before #504 do not carry them; null means absent or withheld; see coverage.volume_fields.'];
 
 // The dataset each tool answers with. market_context depends on its underlying; see call().
 const TOOL_DATASETS = Object.freeze({
@@ -661,7 +679,13 @@ class Consumer {
     const now = this.now();
     out.actual = { universe_version: `${p.universe.listings} listings as of ${p.universe.as_of}`, as_of: p.as_of, generated_at: p.generated_at ?? null, payload_sha256: q.evidence.at(-1).retrieved_sha256 };
     out.producer_times = { observation: null, acquisition_start: p.as_of, acquisition_end: null, publication: null };
-    out.freshness = {...age(p.as_of, now, NASDAQ_STALE_SECONDS), basis: 'collector receipt; hourly cadence'};
+    out.receipt_freshness = {...age(p.as_of, now, NASDAQ_STALE_SECONDS), basis: 'collector receipt; hourly cadence'};
+    let excluded = 0;
+    for (const stock of p.stocks) {
+      const news = stock.news.filter(item => !chartPage(item));
+      excluded += stock.news.length - news.length;
+      stock.news = news;
+    }
     const session = overview.equitySession(now);
     const measured = p.stocks.filter(r => r.status === 'available' && Number.isFinite(r.percent_change)).length;
     const breadth = measured ? p.index.breadth ?? null : null;
@@ -677,14 +701,15 @@ class Consumer {
     }
     const paged = slice(filtered, limit, offset); out.pagination = { ...paged.pagination, sort, ranked_over: sort === 'strip' ? null : 'all matching rows; rows without a percent change sort last' };
     out.rows = paged.rows.map(r => nasdaqReading(r, now)).map(row => ({ ...row, detail_reference: this.reference({ dataset: 'nasdaq_snapshot', row, actual: out.actual, evidence: [...q.evidence] }) }));
+    out.freshness = nasdaqFreshness(out.receipt_freshness, [out.index, ...out.rows]);
     const available = p.stocks.filter(r => r.status === 'available').length;
     out.coverage = { listings: p.universe.listings, available, source_unavailable: p.stocks.length - available,
-      with_news: p.stocks.filter(r => r.news.length).length, matched_rows: filtered.length,
+      chart_pages_excluded: excluded, with_news: p.stocks.filter(r => r.news.length).length, matched_rows: filtered.length,
       with_percent_change: measured, advancers: breadth?.advancers ?? null, decliners: breadth?.decliners ?? null,
       unchanged: breadth?.unchanged ?? null, index_status: p.index.status };
     if (!measured) out.warnings.push('No stock percentage changes were reported. Breadth is unavailable.');
     out.coverage.volume_fields = volumeFields;
-    if (volumeFields.withheld.length) out.warnings.push(`${volumeFields.withheld.length} multi-day or volume-pace field${volumeFields.withheld.length === 1 ? '' : 's'} did not add up and ${volumeFields.withheld.length === 1 ? 'was' : 'were'} withheld.`);
+    if (volumeFields.withheld.length) out.warnings.push(`${volumeFields.withheld.length} multi-day or volume-pace field${volumeFields.withheld.length === 1 ? '' : 's'} failed arithmetic or baseline checks and ${volumeFields.withheld.length === 1 ? 'was' : 'were'} withheld.`);
     out.unmatched_symbols = wanted ? [...wanted].filter(s => !p.stocks.some(r => r.symbol === s)).map(s => ({ symbol: s, status: 'not_in_nasdaq_100' })) : [];
     if (out.unmatched_symbols.length) out.warnings.push(`Symbols outside the NASDAQ-100 universe: ${out.unmatched_symbols.map(s => s.symbol).join(', ')}.`);
     if (p.index.status !== 'available') out.warnings.push('NDX index block is source-unavailable; stock rows still stand on their own.');
@@ -1315,7 +1340,9 @@ class Consumer {
     }
     if(v.dataset==='nasdaq_snapshot') {
       out.producer_times={observation:null,acquisition_start:v.actual.as_of??null,acquisition_end:null,publication:null};
-      out.freshness={...age(v.actual.as_of,this.now(),NASDAQ_STALE_SECONDS),basis:'collector receipt; hourly cadence',note:'Envelope age at detail retrieval. Row freshness is pinned to the originating query.'};
+      const now = this.now();
+      out.receipt_freshness={...age(v.actual.as_of,now,NASDAQ_STALE_SECONDS),basis:'collector receipt; hourly cadence'};
+      out.freshness={...nasdaqFreshness(out.receipt_freshness,[nasdaqReading(v.row, now)]),note:'Detail freshness at retrieval. Row freshness is pinned to the originating query.'};
       out.coverage={scope:'one retained row from the exact queried snapshot'};
       out.warnings.push('Detail uses the retained queried row; a newer snapshot publication does not change it.');return out;
     }

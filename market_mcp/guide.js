@@ -3,9 +3,21 @@
 // This module receives the same public definitions as tools/list. No Consumer,
 // environment, artifact reader, or provider is needed to explain the interface.
 const { createHash } = require('node:crypto');
+// Only the immutable image build supplies this file. Never infer a commit
+// from a mutable runtime environment, the version or the registry hash.
+function imageRevision() {
+  try {
+    const value = require('node:fs').readFileSync(__dirname + '/release-revision','utf8');
+    return /^[0-9a-f]{40}$/.test(value) ? value : null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+const revision = imageRevision();
 const name = 'market_tools_guide';
 const sections = {
-  usage: 'Call market_tools_guide with {} for this overview or {"tool":"market_context"} for one exact definition. Examples are arguments for the named tools. interface_sha256 identifies this guide and registry. The server version alone cannot identify a deployment. Release revision is unknown.',
+  usage: 'Call market_tools_guide with {} for this overview or {"tool":"market_context"} for one exact definition. Examples are arguments for the named tools. interface_sha256 identifies this guide and registry. The server version alone cannot identify a deployment. release_revision identifies the image source commit when supplied at build time, otherwise null.',
   start: 'For a routine check, use monitor_bundle once for prices, changes and feed status. Use discover_sources for dataset capabilities, coverage and supported filters. Use feed_health for cadence, reasons and evidence times. Neither probe covers every tool. Check the specific result before reporting a value.',
   availability: 'Inventory describes this build only. A listing or example cannot confirm a live feed, enabled provider or published session. Check source_mode where present. Fixtures are synthetic or local evidence. Optional feeds can be absent.',
   clocks: 'Provider observation is when the underlying event occurred. Collection or receipt is when a system saw it. Publication is when evidence became available. Retrieval is when this query read it. A fresh retrieval cannot refresh old observations. Keep unknown times unknown.',
@@ -35,9 +47,9 @@ function build(tools, serverInfo, protocolVersion, limits) {
   const inventory = tools.map(t=>t.name);
   const identity = {
     schema:'market-tools-guide.v1', serverInfo, protocolVersion,
-    // This is a contract fingerprint. Deployment revision is not supplied.
+    // This is a contract fingerprint. The image revision is separate.
     interface_sha256:createHash('sha256').update(JSON.stringify({tools, sections, examples, serverInfo, protocolVersion, limits})).digest('hex'),
-    release_revision:null
+    release_revision:revision
   };
   const overview = {...identity, inventory, sections, examples,
     limits:{input_bytes:limits.input_bytes, consumer_output_bytes:limits.output_bytes,

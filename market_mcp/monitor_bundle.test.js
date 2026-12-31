@@ -136,3 +136,39 @@ test('the remaining daily requests come with it, and the tool is read-only', asy
   }
   assert.equal(tools.find(t => t.name === 'monitor_bundle').annotations.readOnlyHint, true); assert.equal(DEFAULT_SYMBOLS.length, 18);
 });
+
+test('Dec 30 strip dates distinguish stale KOSPI, dated US closes and partial arithmetic', async () => {
+  const now = Date.parse('2026-12-30T23:24:02Z'), day = '2026-12-30';
+  const price = strip(now,{timestamp:'2026-12-30T23:24:01.672359+00:00'});
+  for (const label of ['KOSPI','GVZ','OVX']) {
+    const row = price.prices[label];
+    const common = {source:'yfinance',source_symbol:label==='KOSPI'?'^KS11':'^'+label,
+      observed_at:null,observation_timezone:label==='KOSPI'?'Asia/Seoul':'America/New_York',
+      observation_granularity:'day',session:'daily',adjustment_basis:'unadjusted',price_basis:'daily_bar_close'};
+    Object.assign(row,common,{quote_ts:null,observation_time_reason:'daily_bar_has_no_intraday_time'});
+    Object.assign(row.reference,common);
+    row.observation_date = label==='KOSPI'?'2026-12-29':day;
+    row.reference.observation_date = label==='KOSPI'?'2026-12-28':'2026-12-29';
+  }
+  price.prices.QQQ.reference.observation_date = '2026-12-29';
+  const out = await setup(files(now,day,price),now).consumer.call('monitor_bundle',{symbols:['QQQ','KOSPI','OVX','GVZ']});
+  const [qqq,kospi,...daily] = out.rows;
+  assert.equal(qqq.change_status,'partial');
+  assert.ok(qqq.change_pct>0);
+  const group = out.partial_change_reasons.find(g=>g.symbols.includes('QQQ'));
+  assert.deepEqual(group.reasons, overview.rows(price,now).known.find(r=>r.label==='QQQ').change.reasons);
+  assert.ok(group.reasons.includes('adjustment_basis_unverified'));
+  assert.equal(kospi.freshness,'stale');
+  assert.equal(kospi.observed_at,null);
+  assert.equal(kospi.observation_date,'2026-12-29');
+  assert.equal(kospi.price,100);
+  assert.equal(kospi.change_pct,null);
+  assert.equal(kospi.change_status,'unavailable');
+  assert.equal(kospi.reasons[0],'stale_observation');
+  assert.equal(daily.length,2);
+  for (const row of daily) {
+    assert.equal(row.observation_date,day);
+    assert.equal(row.freshness,'dated_close');
+    assert.equal(row.live,false);
+  }
+});

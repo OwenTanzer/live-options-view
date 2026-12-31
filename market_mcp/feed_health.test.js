@@ -221,3 +221,13 @@ test('the hosted server reports the shared daily allowance it enforces', async (
     }
   } finally { await server.shutdown(); }
 });
+
+test('Dec 30 collector missing stream fields do not assert absence of daily closes', async () => {
+  const files = healthy(TUESDAY);
+  const labels = ['OVX','FVX5Y','TYX30Y','GVZ'];
+  files['intraday/health.json'].symbols = {no_data_symbols:labels};
+  const {detail} = byId(await setup(TUESDAY,files).consumer.call('feed_health')).chain_collector;
+  assert.deepEqual(detail.stream_symbols_without_last_or_bid,labels);
+  assert.match(detail.scope,/daily closes/);
+  assert.equal(detail.symbols_without_data,undefined);
+});
