@@ -89,7 +89,8 @@ const FEEDS = Object.freeze([
         detail: { trade_date: p.trade_date ?? null, past_stop: p.collector.past_stop ?? null, last_error: p.feed.last_error ?? null,
           reconnects: p.feed.reconnect_count ?? null, missed_snapshots_today: p.cadence?.missed_snapshot_count ?? null,
           upload_failures_today: p.uploads?.failure_count ?? null, last_snapshot_upload_at: p.uploads?.last_snapshot_upload_time ?? null,
-          symbols_without_data: list(p.symbols?.no_data_symbols) } };
+          stream_symbols_without_last_or_bid: list(p.symbols?.no_data_symbols),
+          scope: 'Collector stream only. Check market_overview for independently dated daily closes.' } };
     } },
   { id: 'qqq_chain', name: 'QQQ option chain', key: 'intraday/latest.json', cadence: 60, lateAfter: 180, window: 'collector', basis: 'snapshot collection time', read: chainSnapshot('QQQ') },
   { id: 'spy_chain', name: 'SPY option chain', key: 'intraday/spy/latest.json', cadence: 60, lateAfter: 180, window: 'collector', basis: 'snapshot collection time', read: chainSnapshot('SPY') },

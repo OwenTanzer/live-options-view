@@ -4,11 +4,11 @@ Generated from the local MCP registry with `node market_mcp/render-guide.js`. Ch
 
 `market-tools-guide.v1` · options-view-market-reader 0.1.0 · MCP 2025-11-25
 
-Interface SHA-256 `eaac1979f181e9b7911493751086a79986f3744c1837311d5fa1246af6f1059a`
+Interface SHA-256 `213ba1ef3bf125e2b4d91d24ac45b0dcb66cec6226bde42d909efba373db5fed`
 
 **Usage**
 
-Call market_tools_guide with {} for this overview or {"tool":"market_context"} for one exact definition. Examples are arguments for the named tools. interface_sha256 identifies this guide and registry. The server version alone cannot identify a deployment. Release revision is unknown.
+Call market_tools_guide with {} for this overview or {"tool":"market_context"} for one exact definition. Examples are arguments for the named tools. interface_sha256 identifies this guide and registry. The server version alone cannot identify a deployment. release_revision identifies the image source commit when supplied at build time, otherwise null.
 
 **Start**
 

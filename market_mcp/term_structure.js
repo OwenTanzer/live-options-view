@@ -71,13 +71,13 @@ function closeOf(expiration) {
 // Chain files are named with the New York time of their capture.
 const captureOf = (day, t) => fromNewYork(day, `${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}.${t.slice(6, 9)}`);
 
-function quotes(rows, expiration, key, captured) {
+function quotes(rows, expiration, key, captured, timeFields = ['BidReceivedAt','AskReceivedAt']) {
   const strikes = new Map(); let count = 0, stale = 0, spot = null;
   for (const r of rows) {
     check(r.Expiration === expiration && ['call', 'put'].includes(r.Type) && Number(r.Strike) > 0 && /^QQQ\d{6}[CP]\d{8}$/.test(r.OptionSymbol ?? ''), 'Unsupported QQQ chain file.', key);
     spot ??= Number(r.UnderlyingPrice) || null;
-    const bid = Number(r.Bid), ask = Number(r.Ask), times = [Date.parse(r.BidReceivedAt), Date.parse(r.AskReceivedAt)];
-    // Two-sided quotes with receipt times only: a one-sided or undated row is
+    const bid = Number(r.Bid), ask = Number(r.Ask), times = timeFields.map(field => Date.parse(r[field]));
+    // Weekly CSV uses receipts. Same-day JSON requires provider times: a one-sided or undated row is
     // never priced from its last trade.
     if (r.Bid === null || r.Ask === null || !(bid > 0) || !(ask >= bid) || !times.every(Number.isFinite)) continue;
     // The older side dates the quote, so one fresh side cannot vouch for the other.
