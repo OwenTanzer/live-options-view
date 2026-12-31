@@ -1,0 +1,18 @@
+[
+  {
+    "name": "rss-oct-pce",
+    "url": "https://www.bea.gov/news/2026/personal-income-and-outlays-october-2026",
+    "status": 200,
+    "bytes": 53235,
+    "sha256": "8d29dc4e0f12956721e36e30306167c0ce8f6764693ac2da7ab73c37cb888725",
+    "seen_at": "2026-12-07T00:57:46.025116+00:00"
+  },
+  {
+    "name": "sep-pce",
+    "url": "https://www.bea.gov/news/2026/personal-income-and-outlays-september-2026",
+    "status": 200,
+    "bytes": 52038,
+    "sha256": "d03882ad17d3ecb22af546bb759074f02eac5a55d46547ab5b45c6ee0087b75a",
+    "seen_at": "2026-12-07T00:57:48.347056+00:00"
+  }
+]

@@ -1,0 +1,24 @@
+[
+  {
+    "source": "https://www.bls.gov/bls/news-release/cpi.htm",
+    "status": 200,
+    "matched": [
+      "https://www.bls.gov/news.release/archives/cpi_11102026.htm",
+      "https://www.bls.gov/news.release/archives/cpi_10142026.htm"
+    ]
+  },
+  {
+    "source": "https://apps.bea.gov/rss/rss.xml",
+    "status": 200,
+    "matched": [
+      "https://www.bea.gov/news/2026/personal-income-and-outlays-october-2026",
+      "https://www.bea.gov/news/2026/personal-income-and-outlays-september-2026",
+      "https://www.bea.gov/news/2026/personal-income-and-outlays-july-2026",
+      "https://www.bea.gov/news/2026/personal-income-and-outlays-june-2026",
+      "https://www.bea.gov/news/2026/personal-income-and-outlays-may-2026",
+      "https://www.bea.gov/news/2026/personal-income-and-outlays-april-2026",
+      "https://www.bea.gov/news/2026/personal-income-and-outlays-january-2026",
+      "https://www.bea.gov/news/2026/personal-income-and-outlays-december-2025"
+    ]
+  }
+]
