@@ -19,6 +19,7 @@ from typing import Optional
 import websocket
 
 from .config import log
+from .quote_clock_diagnostic import QuoteClockDiagnostic
 from .btc_quote_clock import BtcQuoteClock
 
 # -- DXLink websocket feed ----------------------------------------------------
@@ -71,7 +72,7 @@ class DXLinkFeed:
         self._ts_counts = {"received": 0, "accepted": 0, "corrected": 0,
                            "cancelled": 0, "out_of_order": 0, "invalid": 0,
                            "unmatched": 0, "invalidated": 0, "duplicate": 0}
-        self._data_logged         = False
+        self._quote_clock = QuoteClockDiagnostic()
         # lifecycle telemetry
         self._connected           = False
         self._authorized          = False
@@ -299,6 +300,7 @@ class DXLinkFeed:
                 "last_close_code":      self._last_close_code,
                 "last_feed_event_time": self._last_event_time,
                 "event_counts": dict(self._event_counts),
+                "quote_clock_diagnostic": self._quote_clock.snapshot(),
                 "quote_time_counts": dict(self._quote_time_counts),
                 "event_fields": {name: list(fields)
                                  for name, fields in self._event_fields.items()},
@@ -425,7 +427,7 @@ class DXLinkFeed:
             self._subscribed  = False  # reset so FEED_CONFIG re-subscribes after reconnect
             self._ts_subscribed = False
             self._ts_error = None
-            self._data_logged = False
+            self._quote_clock = QuoteClockDiagnostic()
             if self._first_connect_seen:
                 self._reconnect_count += 1
             self._first_connect_seen = True
@@ -533,6 +535,8 @@ class DXLinkFeed:
             # may send multiple FEED_CONFIGs (one per batch ack), so guard
             # with a flag to avoid repeated resets.
             with self._lock:
+                if channel == 1:
+                    self._quote_clock.configure(msg)
                 if self._subscribed:
                     return
                 self._subscribed = True
@@ -546,11 +550,11 @@ class DXLinkFeed:
 
         elif mtype == "FEED_DATA":
             data = msg.get("data", [])
-            with self._lock:
-                if not self._data_logged:
-                    self._data_logged = True
-                    log.info(f"FEED_DATA sample (first message): {str(data[:3])[:500]}")
-            self._ingest(data)
+            channel = msg.get("channel", 1)
+            if channel == 1 and isinstance(data, list) and data and isinstance(data[0], str):
+                with self._lock:
+                    self._quote_clock.compact(data, self._event_time)
+            self._ingest(data, channel=channel)
 
         elif mtype == "KEEPALIVE":
             self._send({"type": "KEEPALIVE", "channel": 0})
@@ -832,7 +836,7 @@ class DXLinkFeed:
         s["ts_valid"] = valid
         s["ts_received_at"] = datetime.now(timezone.utc).isoformat()
 
-    def _ingest(self, data):
+    def _ingest(self, data, *, channel=1):
         if not isinstance(data, list):
             return
         now = datetime.now(timezone.utc)
@@ -861,6 +865,8 @@ class DXLinkFeed:
                     a = self._to_float(event.get("askPrice"))
                     bid_time = self._event_time(event.get("bidTime"))
                     ask_time = self._event_time(event.get("askTime"))
+                    if channel == 1:
+                        self._quote_clock.full(event, bid_time, ask_time)
                     if bid_time or ask_time:
                         self._quote_time_counts["with_provider_time"] += 1
                     else:
