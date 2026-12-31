@@ -158,7 +158,7 @@ function bfEventText(e) {
 }
 
 function bfHeader(title, data, nowMs) {
-  const asOf = data && data.as_of ? bfClockSeconds.format(new Date(data.as_of)) : '—';
+  const asOf = Number.isFinite(Date.parse(data?.as_of)) ? bfClockSeconds.format(new Date(data.as_of)) : '—';
   return `<div class="bf-head">
     <span class="bf-title">${escapeHtml(title)}</span>
     <span class="bf-clock">${bfClockSeconds.format(new Date(nowMs))} ET</span>
@@ -184,13 +184,13 @@ function bfCollect(scored, nowMs) {
 function bfFloorHtml(scored, data, markFn, nowMs) {
   const { rows, events } = bfCollect(scored, nowMs);
   const coverage = bfCoverage(rows);
-  const live = rows.filter(r => !r.s.bot.account_closed);
+  const live = rows.filter(r => r.s.status !== 'retired');
   const inPos = live.filter(r => (r.s.bot.positions || []).length).length;
   const entries = events.filter(e => e.kind === 'entry').length;
   const exits = events.filter(e => e.kind === 'exit').length;
-  const marked = rows.filter(r => r.s.complete);
+  const marked = live.filter(r => r.s.complete);
   const floorPnl = marked.reduce((t, r) => t + bfPnl(r.s), 0);
-  const pending = rows.length - marked.length;
+  const pending = live.length - marked.length;
 
   const count = n => coverage === 'unavailable' ? '—' :
     coverage === 'partial' ? `${n}<small> · partial</small>` : String(n);
@@ -198,7 +198,7 @@ function bfFloorHtml(scored, data, markFn, nowMs) {
     ['BOTS IN A POSITION', `${inPos} / ${live.length}`, 'bf-amber'],
     ['ENTRIES TODAY', count(entries), 'bf-red'],
     ['EXITS TODAY', count(exits), 'bf-blue'],
-    ['FLOOR P&amp;L SINCE START', escapeHtml(bfMoney(floorPnl)) + (pending ? `<small> · ${pending} pending</small>` : ''),
+    ['FLOOR P&amp;L SINCE START', escapeHtml(bfMoney(marked.length ? floorPnl : null)) + (pending ? `<small> · ${pending} pending</small>` : ''),
       floorPnl >= 0 ? 'bf-green' : 'bf-red'],
   ].map(([label, value, cls]) => `<div class="bf-stat"><div class="bf-stat-label">${label}</div>
     <div class="bf-stat-value ${cls}">${value}</div></div>`).join('');
@@ -217,9 +217,10 @@ function bfFloorHtml(scored, data, markFn, nowMs) {
       ? `${BF_KIND_LABEL[last.kind]} ${bfHm(last.ms)}`
       : bot.account_closed ? 'CLOSED' : replay.coverage === 'complete' ? 'NO FILLS TODAY' : 'FILLS UNAVAILABLE';
     const side = bfSide(bot);
+    const lifecycle = s.status === 'retired' ? ' · EXITS ONLY' : '';
     const sideCls = side.endsWith('CALL') ? 'bf-tag-call' : side.endsWith('PUT') ? 'bf-tag-put' : side === 'FLAT' ? 'bf-tag-flat' : 'bf-tag-other';
     return `<div class="bf-tile ${edge}${bot.account_closed ? ' bf-closed' : ''}" style="background:${bfHeat(pnl, bot.starting_balance, 0.55)}">
-      <div class="bf-tile-top"><span class="bf-alias">${escapeHtml(bot.alias)}</span><span class="bf-tag ${sideCls}">${side}</span></div>
+      <div class="bf-tile-top"><span class="bf-alias">${escapeHtml(bot.alias)}</span><span class="bf-tag ${sideCls}">${side}${lifecycle}</span></div>
       <div class="bf-tile-mid"><span class="bf-pnl">${escapeHtml(bfMoney(pnl))}</span><span>${escapeHtml(contract)}</span></div>
       <div class="bf-tile-low"><span>IN ${p && p.avg_price != null ? fmtQ(p.avg_price) : '—'} · MK ${mark != null ? fmtQ(mark) : '—'}</span>
         <span class="${recent ? 'bf-flash ' : ''}${last ? bfKindClass(last.kind) : ''}">${event}</span></div>
@@ -250,7 +251,7 @@ function bfFloorHtml(scored, data, markFn, nowMs) {
     </div>
     <div class="bf-foot"><span>Tile colour = P&amp;L since start (deeper = bigger) ·
       <span class="bf-in">amber border = entered</span> · <span class="bf-out">blue border = exited</span> in the last 15 min</span>
-      <span>Sorted best → worst</span></div>
+      <span>Ranked by current return</span></div>
   </div>`;
 }
 
@@ -288,7 +289,7 @@ function bfLanesHtml(scored, data, nowMs) {
         ${endInLane ? `<span class="bf-mk ${seg.settled ? 'bf-dim' : 'bf-out'}${seg.reversalEnd ? ' bf-mk-reversal-out' : ''}" style="left:${right.toFixed(3)}%" title="${seg.settled ? 'Settlement' : 'Exit'}">${seg.settled ? '◆' : '✕'}</span>` : ''}`;
     }).join('');
     return `<div class="bf-lane">
-      <div class="bf-lane-label"><span class="bf-alias">${escapeHtml(s.bot.alias)}</span>
+      <div class="bf-lane-label"><span class="bf-alias">${escapeHtml(s.bot.alias)}${s.status === 'retired' ? ' · exits only' : ''}</span>
         <span class="${pnl == null ? 'bf-dim' : pnl >= 0 ? 'bf-green' : 'bf-red'}">${escapeHtml(bfMoney(pnl))}</span></div>
       <div class="bf-track" style="background:${bfHeat(pnl, s.bot.starting_balance, 0.22)}">${segs}
         <div class="bf-now" style="left:${nowPct.toFixed(3)}%"></div></div>
@@ -314,6 +315,14 @@ function bfLanesHtml(scored, data, nowMs) {
 function renderBotFloor(scored, data, markFn) {
   const host = document.getElementById('bot-floor');
   if (!host || bfView === 'cards') return;
+  if (typeof botsRosterFresh === 'function' && !botsRosterFresh(Date.now())) {
+    host.innerHTML = '<div class="bf-dim" role="status">Waiting for a current roster.</div>';
+    return;
+  }
+  if (!scored?.length && data?.bots?.length) {
+    host.innerHTML = '<div class="bf-dim" role="status">No confirmed active accounts or retired accounts holding positions. See Cards for account status and history.</div>';
+    return;
+  }
   const nowMs = typeof window !== 'undefined' && window.oneClockDashboard
     ? window.oneClockDashboard.liveTime() : Date.now();
   host.innerHTML = bfView === 'lanes'

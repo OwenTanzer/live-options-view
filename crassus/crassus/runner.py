@@ -291,6 +291,9 @@ class Runner:
         self.sessions: dict[str, AccountSession] = {}
         self.loss_retirement = LossRetirement(self.state_dir, base_url)
         self.loss_restrictions = {}
+        self.mirror_receipts: dict[str, dict] = {}
+        self.mirror_checked_session = {}
+        self.checked_accounts: set[str] = set()
         self.executors: dict[str, ExecutionClient] = {}
         for account in accounts:
             session = AccountSession(
@@ -345,7 +348,9 @@ class Runner:
         log.info("run_id=%s ledger=%s", self.ledger.run_id, self.ledger.paths.ledger)
         for account in self.accounts:
             session = self.sessions[account.alias]
-            if getattr(self, "loss_retirement", None) is not None and self._loss_receipt(account) is not None:
+            receipt = self._loss_receipt(account) if getattr(self, "loss_retirement", None) else None
+            if receipt is not None:
+                self._queue_receipt(account, receipt)
                 session.registration_allowed = False
                 session.recovery_reduce_only = True
             try:
@@ -377,6 +382,54 @@ class Runner:
                     and not self.executors[account.alias].pending_intent()
                     and not getattr(session, "recovery_reduce_only", False)):
                 self._retire_closed(account, state)
+
+        self._sync_receipts()
+
+    def _queue_receipt(self, account: Any, receipt: dict) -> None:
+        if (not self.dry_run and receipt.get("reason") == "account_return_below_minus_99_percent"
+                and receipt.get("username") == account.username and receipt.get("retired_at")):
+            self.mirror_receipts[account.alias] = receipt
+
+    def _sync_receipts(self) -> None:
+        # Kept outside account eligibility: a flat retired bot is skipped by the trading loop.
+        # Replay at startup and across the session close. Retry failed acknowledgements next cycle.
+        if not getattr(self, "mirror_receipts", None):
+            return
+        now = clock.now_et()
+        session_window = (now.date(), now.time() >= session_close(now.date()))
+        for alias, receipt in self.mirror_receipts.items():
+            if self.mirror_checked_session.get(alias) == session_window:
+                continue
+            try:
+                self.sessions[alias].mirror_retirement(receipt)
+            except (CrassusError, ValueError) as exc:
+                event(log, "loss_retirement_mirror_pending", level=logging.WARNING,
+                      account_alias=alias, error_type=type(exc).__name__, reason=str(exc))
+            else:
+                self.mirror_checked_session[alias] = session_window
+
+    def _publish_runner_status(self, observed_at: str) -> None:
+        if getattr(self, "dry_run", True) or not self.accounts:
+            return
+        statuses = []
+        for account in self.accounts:
+            session = self.sessions[account.alias]
+            if (account.alias in self.retired or session.recovery_reduce_only
+                    or account.username in self.loss_restrictions):
+                status = "restricted"
+            elif account.username in self.checked_accounts:
+                status = "checked"
+            else:
+                status = "unknown"
+            statuses.append({"username": account.username, "status": status})
+        try:
+            self.sessions[self.accounts[0].alias].publish_runner_status({
+                "observed_at": observed_at, "run_id": self.ledger.run_id,
+                "cycle_sequence": self.cycle_count, "accounts": statuses,
+            })
+        except (CrassusError, ValueError) as exc:
+            event(log, "runner_status_publish_failed", level=logging.WARNING,
+                  error_type=type(exc).__name__, reason=str(exc))
 
     def _recover_pending(self, account: Any) -> bool:
         """Resolve an intent left in flight by a crash, idempotently.
@@ -547,6 +600,7 @@ class Runner:
                 self.key_health.maybe_check()
             except Exception as exc:  # never let a diagnostic break a cycle
                 log.warning("key health check failed to run: %s", type(exc).__name__)
+        self.checked_accounts = set()
         processed = 0
         skipped = 0
         try:
@@ -584,6 +638,8 @@ class Runner:
                 duration_seconds=round(time.monotonic() - started, 3),
             )
             raise
+        self._sync_receipts()
+        self._publish_runner_status(fields["cycle_started_at"])
         completed_at = clock.iso_utc()
         duration = round(time.monotonic() - started, 3)
         report_cycle("cycle_completed", **fields, cycle_completed_at=completed_at,
@@ -698,6 +754,9 @@ class Runner:
             )
             return
 
+        if retirement is None and getattr(session, "server_retired_at", None):
+            retirement = {"retired_at": session.server_retired_at, "source": "paper_api"}
+            self.loss_restrictions[account.username] = retirement
         quarantine_pending = False
         if retirement is not None:
             try:
@@ -730,10 +789,13 @@ class Runner:
                     # A mark outage must not prevent an already-authorized exit.
                     base["retirement_valuation_error"] = type(exc).__name__
                     value = None
+                if value is not None and not value["below_threshold"]:
+                    self.checked_accounts.add(account.username)
                 if value is not None and value["below_threshold"]:
                     try:
                         retirement = ({"valuation": value, "dry_run": True} if self.dry_run
                                       else loss_store.record(account.username, value))
+                        self._queue_receipt(account, retirement)
                     except (OSError, ValueError, TypeError) as exc:
                         retirement = self._loss_error(account, exc, "write")
             if retirement is not None:

@@ -79,6 +79,73 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(self.submits(), 2)
         self.assertIn(self.account.alias, self.runner.retired)
 
+    def test_skipped_flat_account_retries_mirror_and_replays_after_restart(self):
+        self.run_visit()
+        self.assertIn(self.account.alias, self.runner.retired)
+        original = self.receipt()
+        session = self.runner.sessions[self.account.alias]
+        ack = FakeResponse(200, json.dumps({"username": self.account.username,
+                                            "retired_at": original["retired_at"]}))
+        session._request.reset_mock()
+        session._request.side_effect = [FakeResponse(503), FakeResponse(200, "{}"), ack]
+        for _ in range(4):
+            self.runner._sync_receipts()
+        self.assertEqual(session._request.call_count, 3)
+        for call in session._request.call_args_list:
+            self.assertEqual(call.args, ("POST", "/api/bots/retirement"))
+            self.assertEqual(call.kwargs["headers"], {"X-Bot-Registration-Key": "local-test-key"})
+            self.assertEqual(call.kwargs["json"], {"username": self.account.username, "receipt": original})
+        self.assertEqual(self.receipt(), original)
+        self.assertEqual(self.submits(), 0)
+        restarted = self.new_runner()
+        session = restarted.sessions[self.account.alias]
+        fake_state = Mock(account_closed=False, balance_cash=99.99, trades=[])
+        with (patch.object(session, "ensure_session", return_value=fake_state),
+              patch.object(session, "mirror_retirement") as mirror):
+            restarted.startup()
+            mirror.assert_called_once_with(original)
+
+    def test_remote_retirement_holds_even_after_equity_recovers(self):
+        self.payload.update(retired_at=clock.iso_utc(), balance_cash=20000, trades=[TRADE])
+        self.run_visit()
+        self.assertIsNone(self.receipt())
+        self.assertEqual(self.submits(), 0)
+        self.payload.pop("retired_at")
+        self.strategy.return_value = self.decision("sell")
+        self.run_visit()
+        submit = self.runner.executors[self.account.alias].submit
+        self.assertTrue(submit.call_args.kwargs["reduce_only"])
+        self.assertFalse(self.runner.mirror_receipts)
+
+    def test_runner_status_separates_restrictions_and_incomplete_checks(self):
+        runner, healthy, payloads, orders = self.two_accounts()
+        loss_session = runner.sessions[self.account.alias]
+        with patch.object(loss_session, "publish_runner_status") as publish:
+            self.assertTrue(runner.run_cycle())
+            first = publish.call_args.args[0]
+            self.assertEqual(first["accounts"], [
+                {"username": self.account.username, "status": "restricted"},
+                {"username": healthy.username, "status": "checked"},
+            ])
+            self.assertEqual(first["cycle_sequence"], 1)
+            payloads[healthy.alias]["trade_history_complete"] = False
+            publish.side_effect = TransportError("unavailable")
+            self.assertTrue(runner.run_cycle())
+            second = publish.call_args.args[0]
+            self.assertEqual(second["accounts"][0]["status"], "restricted")
+            self.assertEqual(second["accounts"][1]["status"], "unknown")
+            runner.dry_run = True
+            self.assertTrue(runner.run_cycle())
+            self.assertEqual(publish.call_count, 2)
+
+    def test_dry_run_never_mirrors(self):
+        self.runner.dry_run = True
+        self.run_visit()
+        self.runner._sync_receipts()
+        self.assertIsNone(self.receipt())
+        session = self.runner.sessions[self.account.alias]
+        self.assertFalse(any(c.args[1] == "/api/bots/retirement" for c in session._request.call_args_list))
+
     def test_actual_starting_balance(self):
         self.payload.update(starting_balance=20000, balance_cash=199.99)
         self.run_visit()
@@ -248,6 +315,12 @@ class RetirementTests(unittest.TestCase):
                                                   execution_request_id=body["execution_request_id"]))
                     payload["balance_cash"] += 50
                     return FakeResponse(201, json.dumps({"trade": payload["trades"][-1]}))
+                if (method, path) == ("POST", "/api/bots/runner-status"):
+                    return FakeResponse(200, json.dumps(kw["json"]))
+                if (method, path) == ("POST", "/api/bots/retirement"):
+                    receipt = kw["json"]["receipt"]
+                    return FakeResponse(200, json.dumps({"username": account.username,
+                                                         "retired_at": receipt["retired_at"]}))
                 self.assertIn((method, path), [("POST", "/api/login"), ("POST", "/api/bot-metadata"),
                                               ("GET", "/api/me")])
                 return FakeResponse(200, json.dumps(payload))

@@ -53,6 +53,8 @@ test('every mutation route is delegated locally and leaves no capture object', a
       '/api/login': { username: 'storage_probe', password: 'disposable-password' },
       '/api/logout': {},
       '/api/bot-metadata': { username: 'storage_probe' },
+      '/api/bots/retirement': { username: 'storage_probe' },
+      '/api/bots/runner-status': {},
       '/api/bot-index/reconcile': {},
       '/api/paper-trade': {
         execution_request_id: crypto.randomUUID(), sym: 'QQQ', instrument_type: 'share', side: 'buy', qty: 1,

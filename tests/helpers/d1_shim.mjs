@@ -58,7 +58,7 @@ export class FakeD1 {
   }
 
   static schemaSql() {
-    return ['0001_accounts_sessions.sql', '0002_cutover_support.sql']
+    return ['0001_accounts_sessions.sql', '0002_cutover_support.sql', '0017_bot_runner_status.sql']
       .map(name => fs.readFileSync(path.join(ROOT, 'backend', 'migrations', name), 'utf8'))
       .join('\n');
   }

@@ -9,6 +9,8 @@ import {
   computeBookFromTrades, jsonResponse, readJsonBody, sleep,
   withUserRecord,
 } from './common.js';
+import { runnerObservations } from './bot-runner-status.js';
+import { accountSummary, rosterMarks } from './bot-account-summary.js';
 import { createStorage } from './storage.js';
 import { operationalBucket } from './operational-storage.js';
 
@@ -245,14 +247,14 @@ export async function handleBotMetadata(request, env) {
 //      spread-the-record-and-delete-secrets approach would leak any field a
 //      later commit adds, so the projection is explicit.
 //
-// Positions are netted server-side but left unmarked; the client marks them
-// against the same live quotes the paper panel already polls, so the roster
-// and the single-account view can never disagree about the mark.
+// Positions and account summaries are reconstructed together. This GET never
+// mutates a position or a receipt and never requires a browser-held quote.
 export async function handleBots(request, env) {
   try {
     const usernames = await botUsernames(env);
 
     const bots = [];
+    const sourceRecords = new Map();
     const asOf = new Date();
     const store = createStorage(env);
     for (const name of usernames) {
@@ -261,6 +263,7 @@ export async function handleBots(request, env) {
       if (!record.is_bot) continue;    // index and record disagree -- trust the record
       if (record.strategy_id?.startsWith('reddit_sentiment_qqq')) continue;
       const trades = Array.isArray(record.trades) ? record.trades : [];
+      sourceRecords.set(record.username, record);
       bots.push({
         username: record.username,
         alias: record.alias || record.username,
@@ -282,6 +285,14 @@ export async function handleBots(request, env) {
       });
     }
 
+    const symbols = bots.flatMap(bot => bot.positions.filter(p => p.instrument_type === 'share' ||
+      (p.instrument_type === 'option' && p.exp && p.exp >= NEW_YORK_DAY.format(asOf))).map(p => p.sym));
+    const [marks, observations] = await Promise.all([rosterMarks(symbols, env), runnerObservations(env)]);
+    const finished = new Date();
+    for (const bot of bots) {
+      bot.account_summary = accountSummary(sourceRecords.get(bot.username), bot.positions, marks, finished, asOf,
+        observations.get(bot.username.toLowerCase()));
+    }
     bots.sort((a, b) => a.alias.localeCompare(b.alias));
     return jsonResponse({ bots, as_of: asOf.toISOString() }, 200);
   } catch {
