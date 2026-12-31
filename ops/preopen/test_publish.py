@@ -71,5 +71,5 @@ def test_publish(lane, offset):
 
 
 def test_history(monkeypatch):
-    monkeypatch.setattr(p.overview_history, "publish_once", lambda s, b, cadence_seconds: (s, b, cadence_seconds))
+    monkeypatch.setattr(p.overview_history, "publish_once", lambda s, b, cadence_seconds: (s.client, b, cadence_seconds))
     assert p.publish(None, "fixture", "history", None) == (None, "fixture", 120)
