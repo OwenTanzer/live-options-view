@@ -162,6 +162,21 @@ function invalidVolumeFields(r) {
 function stockVolume(stocks) {
   const withheld = [];
   for (const r of stocks) for (const field of invalidVolumeFields(r)) { r[field] = null; withheld.push({ symbol: r.symbol, field }); }
+  // Stock minutes come from Yahoo, not the QQQ/SPY stream. Never transfer
+  // another symbol's missing days. The artifact lacks individual day totals,
+  // so a contaminated average cannot be repaired by removing a date label.
+  for (const r of stocks) {
+    const v = r.volume_pace;
+    if (!v) continue;
+    const dates = v.typical_sessions;
+    const reason = dates.some(day => EARLY_CLOSES.includes(day)) ? 'shortened_session'
+      : new Set(dates).size !== dates.length ? 'duplicate_session'
+      : dates.some(day => !tradingDayList.includes(day)) ? 'unverified_exchange_session' : null;
+    if (reason) {
+      r.volume_pace = null;
+      withheld.push({ symbol: r.symbol, field: 'volume_pace', reason, typical_sessions: dates });
+    }
+  }
   const published = stocks.some(r => Object.hasOwn(r, 'daily_reference') || Object.hasOwn(r, 'volume_pace'));
   return { status: published ? 'published' : 'not_in_this_snapshot', with_daily_reference: stocks.filter(r => r.daily_reference).length, with_volume_pace: stocks.filter(r => r.volume_pace).length, withheld };
 }
