@@ -82,3 +82,38 @@ def test_transport_timeout(delays):
 def test_refuse_unconditional():
     with pytest.raises(ValueError):
         write(Mock())
+
+
+@pytest.mark.parametrize("case", ["short", "checksum", "length", "trailing", "exact"])
+def test_readback_requires_verified_eof(case, delays):
+    response = pytest.importorskip("botocore.response")
+    checksum = pytest.importorskip("botocore.httpchecksum")
+    errors = pytest.importorskip("botocore.exceptions")
+    client = Mock()
+    client.put_object.side_effect = [failure("InternalError", 500),
+                                     failure("ServiceUnavailable", 503),
+                                     failure("PreconditionFailed", 412)]
+    body = b"fixed"
+    stream = response.StreamingBody(BytesIO(body), len(body))
+    expected = RuntimeError
+    if case == "short":
+        stream = response.StreamingBody(BytesIO(body), len(body) + 1)
+        expected = errors.IncompleteReadError
+    elif case == "checksum":
+        stream = checksum.StreamingChecksumBody(BytesIO(body), len(body),
+                                                checksum.Crc32Checksum(), "AAAAAA==")
+        expected = errors.FlexibleChecksumError
+    elif case == "trailing":
+        stream = Mock()
+        stream.read.side_effect = [body, b"x"]
+    result = {"Body": stream}
+    if case in ("length", "exact"):
+        result["ContentLength"] = len(body) + (case == "length")
+    client.get_object.return_value = result
+    if case == "exact":
+        write(client, IfMatch="prior")
+    else:
+        with pytest.raises(expected):
+            write(client, IfMatch="prior")
+    assert client.put_object.call_count == 3 and len(delays) == 2
+    client.get_object.assert_called_once_with(Bucket="test", Key=h.history.HISTORY_KEY)

@@ -44,7 +44,12 @@ class HistoryStore:
                     # A lost response can hide a committed PUT. Never refresh
                     # the precondition or overwrite a different writer's bytes.
                     current = self.get_object(Bucket=request["Bucket"], Key=request["Key"])
-                    if current["Body"].read(len(body) + 1) == body:
+                    stream = current["Body"]
+                    # A nonempty sized read can defer botocore length and
+                    # checksum validation until the following EOF read.
+                    if (current.get("ContentLength", len(body)) == len(body)
+                            and stream.read(len(body) + 1) == body
+                            and stream.read(1) == b""):
                         logging.info("history verified after ambiguous PUT attempt=%d", attempt)
                         return
                 if attempt == 3 or not retryable(error):
