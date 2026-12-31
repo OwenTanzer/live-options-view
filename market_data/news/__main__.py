@@ -1,6 +1,11 @@
 """News archive CLI.
 
   python -m market_data.news collect-once [--fixtures DIR] [--store DIR] [--spool DIR]
+  python -m market_data.news mediaflow-cycle [--store DIR] [--spool DIR]
+      one MediaFlow 15-minute collection cycle over all enabled registry
+      sources (direct first, archive.is fallback; paid wires via archive.is).
+      Runs ONE cycle; no schedule is installed — the 15-minute cadence comes
+      from an external timer.
   python -m market_data.news enrich       [--store DIR] [--spool DIR]
   python -m market_data.news verify       [--store DIR]
   python -m market_data.news replay       [--store DIR]
@@ -44,6 +49,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import config
+from . import cycle
+from . import registry
 from .adapters.rss import FetchResponse, http_fetch
 from .archive import (ArchiveError, LocalObjectStore, R2ObjectStore, collect_once, enrich_pending,
                       identity_state, scan_history)
@@ -111,6 +118,8 @@ def main(argv=None) -> int:
     c.add_argument("--streams", default=",".join(config.STREAMS))
     c.add_argument("--enable-source", action="append", default=[], help="enable a configured-but-disabled source id")
     c.add_argument("--full-replay", action="store_true", help="read every committed run; do not use or save the checkpoint")
+    mc = sub.add_parser("mediaflow-cycle", help="one MediaFlow 15-minute collection cycle (no schedule installed)")
+    common(mc, writes=True)
     hc = sub.add_parser("checkpoint", help="history checkpoint: status, compare with full replay, or rebuild")
     common(hc, writes=True)
     hc.add_argument("action", choices=("status", "compare", "rebuild"))
@@ -200,8 +209,9 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
 
     if args.cmd == "sources":
-        for s in config.SOURCES.values():
-            print(f"{'ENABLED ' if s.enabled else 'disabled'}  {s.id:40s} {','.join(s.streams):18s} {s.url}")
+        for s in registry.SOURCES.values():
+            print(f"{'ENABLED ' if s.enabled else 'disabled'}  {s.id:40s} {s.kind:16s} {s.via:10s} "
+                  f"{','.join(s.streams):18s} {s.url}")
         print(f"config_digest={config.config_digest()} rules_digest={config.rules_digest()}")
         return 0
 
@@ -241,6 +251,22 @@ def main(argv=None) -> int:
 
     try:
         store = build_store(args)
+        if args.cmd == "mediaflow-cycle":
+            # One 15-minute MediaFlow cycle over all enabled registry
+            # sources. No schedule is installed; the cadence comes from an
+            # external timer. cycle.run raises ValueError when the registry
+            # is empty — that is the safe default, not a crash.
+            report = cycle.run(store, args.spool, fixed_or_real_clock(args.clock),
+                               break_stale_lease=args.break_stale_lease)
+            m = report.manifest
+            print(json.dumps({"run_id": report.run_id, "status": m["status"], "committed_at": m["committed_at"],
+                              "counts": m["counts"], "enrichment": {k: m["enrichment"][k] for k in ("status", "classified", "failed")},
+                              "recovered_runs": report.recovered, "availability_settled": report.settled,
+                              "index_error": report.index_error, "history": report.checkpoint,
+                              "sources": [{k: s.get(k) for k in ("source_id", "status", "entries", "new_items", "new_revisions",
+                                                                 "unchanged", "failed_entries", "entry_failures", "error")}
+                                          for s in m["sources"] if s["status"] != "disabled"]}, indent=1))
+            return 0 if m["status"] != "failed" else 1
         if args.cmd == "collect-once":
             fetch = http_fetch if args.network else fixture_fetcher(Path(args.fixtures))
             streams = [s for s in args.streams.split(",") if s]
@@ -249,6 +275,7 @@ def main(argv=None) -> int:
                 raise ArchiveError(f"unknown streams: {sorted(unknown)}")
             report = collect_once(store, args.spool, fetch, fixed_or_real_clock(args.clock), streams=streams,
                                   extra_sources=args.enable_source, break_stale_lease=args.break_stale_lease,
+                                  source_set=registry.enabled_sources(),
                                   use_checkpoint=not args.full_replay)
             m = report.manifest
             print(json.dumps({"run_id": report.run_id, "status": m["status"], "committed_at": m["committed_at"],

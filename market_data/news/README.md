@@ -10,6 +10,7 @@ service, runs no model and writes nothing to the bucket.
 ```sh
 python -m market_data.news sources                     # sources, streams, digests
 python -m market_data.news collect-once --clock 2026-11-09T15:00:00Z   # fixtures -> ./news-archive-local
+python -m market_data.news mediaflow-cycle --clock 2026-12-05T15:00:00Z   # one 15-min cycle over all enabled sources; no schedule installed
 python -m market_data.news verify                      # committed / corrupt / uncommitted runs
 python -m market_data.news replay                      # rebuild identity state, list object digests
 python -m market_data.news query --as-of 2026-11-09T16:00:00Z --mode collector --stream oil
@@ -25,7 +26,11 @@ tests or by the default commands.
 | File | Role |
 |---|---|
 | `config.py` | Sources (feed URLs copied verbatim from the pinned prototypes), the `oil` and `ai_buildout` streams, keyword and category rules, contract bounds, digests |
-| `adapters/rss.py` | RSS 2.0, RSS 1.0 (RDF) and Atom parsing with the standard library; bounded fetching (20 s timeout, 2 retries with backoff, 4 fetch workers shared across cycles, 180 s cycle budget) |
+| `adapters/rss.py` | RSS 2.0, RSS 1.0 (RDF) and Atom parsing with the standard library; bounded fetching (20 s timeout, 2 retries with backoff, 4 fetch workers shared across cycles, 180 s cycle budget). `FetchResponse` carries `via`/`archive_url`/`archived_at`, and `fetch_source` stamps those onto entries fetched via archive.is. |
+| `registry.py` | MediaFlow source catalog: the 83 configured feeds plus Federal Register, GDELT, the BLS release schedule, and the four paid wires; each source carries `kind` and `via`. `enabled_sources()` returns every enabled source. |
+| `cycle.py` | One 15-minute MediaFlow run: resolves the enabled registry, builds a source-aware fetch (direct first, archive.is fallback, paid straight through archive.is), and delegates the lease/spool/commit protocol to `collect_once`. `CYCLE_CRON` is `*/15 * * * *` (defined, NOT installed). |
+| `adapters/archiveis.py` | archive.is fallback helper: HTTP snapshot first (`archive.is/newest/<url>`), KE browser wrapper second; returns the snapshot HTML with its archive.is origin URL and snapshot timestamp (never guessed). |
+| `adapters/paid.py` | Pure parser for the paid wires (Reuters, AP, Bloomberg, Dow Jones): archived front-page HTML -> raw entry dicts. No credential slots, no env config, no keys. Registered as `PARSERS["paid"]` in `adapters/api.py`. |
 | `normalize.py` | Canonical URLs, source times, identity, content-addressed revisions |
 | `classify.py` | Versioned rules classification (`rules-v1`), saved as separate events tied to one revision |
 | `archive.py` | Object stores, writer lease, spool, commit protocol, history verification, `collect_once`, `enrich_pending` |
@@ -42,14 +47,54 @@ tests or by the default commands.
 The [Fed/Treasury headline pilot](THEME_MAPPING_PILOT.md) provides optional,
 versioned topic-to-ticker relevance for these same four sources. The News panel shows matched tickers on headline cards. Python replay is opt-in.
 
-Only OilPrice.com, EIA Today in Energy, TechCrunch and Ars Technica are
-enabled. The other 79 sources from both prototypes are configured but disabled;
-`--enable-source <id>` enables one explicitly. Every entry from an enabled
-source is archived. Stream membership and category are enrichment, so
-changing the rules later can be re-applied to history instead of having
-filtered it away at collection. A source shared by both prototypes, such as
-EIA Today in Energy, is one source with both streams, and its items can be in
-both streams.
+All 83 configured sources are enabled in `config.py` (`ENABLED_SOURCE_NAMES`
+is derived from the two prototype feed lists, so it cannot drift). A run
+fetches every enabled source, with no clearance check. `python -m
+market_data.news sources` lists the registry with kind and via.
+Every entry from an enabled source is archived. Stream membership and
+category are enrichment, so changing the rules later can be re-applied to
+history instead of having filtered it away at collection. A source shared by
+both prototypes, such as EIA Today in Energy, is one source with both
+streams, and its items can be in both streams.
+
+## MediaFlow collector (15-minute runs)
+
+`cycle.py` + `registry.py` run the MediaFlow collector over the same archive
+contract above. One run (`python -m market_data.news mediaflow-cycle`) does a
+single 15-minute cycle: it resolves `registry.enabled_sources()`, fetches each
+enabled source's current listing, and archives only new/changed entries
+(identity state dedups unchanged sightings). The 15-minute cadence comes from
+an external timer; **no schedule is installed by this build** and no command
+here starts a service.
+
+- **Direct first, archive.is fallback.** Each source is fetched directly; on a
+  fetch error or a non-200 status the fetcher tries archive.is once and
+  re-raises the original error if the fallback also fails. Entries fetched
+  via archive.is carry `via:archiveis`, `archive_url:<snapshot URL>`, and
+  `archived_at:<ISO timestamp>` in their categories, so as-of reads can tell
+  fallback-retrieved content from direct retrieval.
+- **archive.is helper (`adapters/archiveis.py`).** HTTP snapshot first
+  (`https://archive.is/newest/<url>`, same bounds as the RSS fetcher; the
+  snapshot timestamp is parsed from the final snapshot URL and is `None`
+  when the URL carries none — never guessed); the KE browser wrapper second.
+- **Paid wires straight through archive.is.** Reuters, AP, Bloomberg, and Dow
+  Jones have no credential slots, no env config, and no keys: their front
+  pages are fetched via archive.is and parsed by `adapters/paid.py`
+  (`PARSERS["paid"]`), which produces raw entry dicts (guid/link/title,
+  empty summary, no times — front pages do not supply reliable times or
+  excerpts, so none are fabricated).
+- **KE seam.** The Python collector drives the KE scraper's Puppeteer/stealth
+  browser as a separate process through a thin CLI wrapper
+  (`scripts/mediaflow-fetch` in the KE repo, NDJSON over stdio, serial one
+  browser slot); the browser stack is not ported to Python. The wrapper is
+  built; its absence raises a clear `FetchError`. For an API source or a
+  source that cannot be accessed directly, the archive.is path takes the
+  relevant section/category listing link as input, and the caller picks the
+  relevant articles from the returned listing by the current MediaFlow focus
+  (politics, QQQ, the stock market in general).
+- **Build-only status.** The collector is built, not run: no manual
+  verification run, no live fetches, no schedule switched on, nothing
+  committed or pushed.
 
 ## Records
 
@@ -388,7 +433,10 @@ verifies every committed run. It stays the reference. The checkpoint
   local-store tests only.
 - **Deferred adapters.** Official HTML pages, Reddit, NewsAPI, and
   Google News outlet links (identity uses the Google redirect link) are not
-  implemented yet.
+  implemented yet. Paid wires (Reuters, AP, Bloomberg, Dow Jones) are
+  implemented as archive.is-backed parsers (`adapters/paid.py`); the KE
+  `scripts/mediaflow-fetch` browser wrapper they can fall back to is built
+  (see `MEDIAFLOW_COLLECTOR_DESIGN.md` §3).
 - **Unchanged sightings are counted, not listed per item.** Disappearance from
   a feed is therefore not recorded, and is never treated as a retraction.
 - **Release review items.**
