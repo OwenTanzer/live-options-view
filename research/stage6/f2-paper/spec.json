@@ -1,0 +1,41 @@
+{
+  "arm": {
+    "name": "S6-F2-180",
+    "bot": {
+      "kind": "regime_oi_orb",
+      "needs_oi": true,
+      "range_minutes": 30,
+      "range_min_samples": 5,
+      "first_entry": [
+        10,
+        5
+      ],
+      "last_entry": [
+        15,
+        0
+      ],
+      "oi_max_age_minutes": 7,
+      "premium_cap": 180,
+      "max_otm_steps": 10,
+      "s6": [
+        "F2"
+      ]
+    }
+  },
+  "execution": {
+    "quote_max_age_ms": 5000,
+    "latency_ms": 0,
+    "adverse_ticks": 0,
+    "tick": 0.01,
+    "fee_per_contract_side": 0.65,
+    "basis": "buy at the displayed ask, sell at the displayed bid, both sides and the receipt no more than 5 s old, displayed size >= 1 Tape fills require fresh quotes; board fills are labelled separately and reported alongside a tape-only subset."
+  },
+  "account": {
+    "starting_cash": 10000,
+    "sizing": "1 contract",
+    "flatten_minutes_before_close": 15
+  },
+  "paper_opening_entries_per_session": 3,
+  "runner_revision": "7934af26f0d87cbb3d889ca16f83cdb0938bed72",
+  "config_sha256": "df49b006a605187ba562d69cb9ec3092e87fd8b9e672884e6974e6c782d979a3"
+}

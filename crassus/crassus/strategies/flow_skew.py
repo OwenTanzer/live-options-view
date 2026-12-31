@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import math
 import threading
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -188,6 +189,23 @@ def window_reading(now: FlowSnapshot, base: FlowSnapshot, spot: float, params: d
                 "why": f"Flow imbalance {imbalance:+.3f} is inside +/-{params['imbalance_threshold']}."}
     return {**reading, "lean": "call" if imbalance > 0 else "put",
             "why": f"Near-money flow imbalance {imbalance:+.3f} over {signed} signed contracts."}
+
+
+def f2_window_reading(now: FlowSnapshot, base: FlowSnapshot, spot: float, params: dict[str, Any]) -> dict[str, Any]:
+    """Stage 6 F2: measure each contract type independently on the same window."""
+    readings = {}
+    for side in ("call", "put"):
+        current = replace(now, contracts={s: c for s, c in now.contracts.items() if c.type == side})
+        previous = replace(base, contracts={s: c for s, c in base.contracts.items() if c.type == side})
+        readings[side] = window_reading(current, previous, spot, params)
+    call, put = readings["call"]["lean"], readings["put"]["lean"]
+    if "unavailable" in (call, put):
+        lean = "unavailable"
+    elif call == put and call in ("call", "put"):
+        lean = call
+    else:
+        lean = "neutral"
+    return {"lean": lean, "why": f"F2 call flow {call}, put flow {put}", "components": readings}
 
 
 def flow_reading(ctx: StrategyContext, flow: FlowSnapshot | None, error: str | None,
