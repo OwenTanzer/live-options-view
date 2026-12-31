@@ -433,3 +433,67 @@ and what activation still needs. Tests (authored, NOT RUN): `tests/test_news_gen
 ## P1: research captures and annotations (local, inactive)
 
 `research.py` keeps a separate research ledger (`news/v1/research/`) of prepared research captures and versioned annotations (positioning / institutional pressure), with collector, archive, publication (hindsight) and research visibility. `research-import`, `research-settle` and `research-view` work on local stores only. The view module `site/js/news-research.js` is not loaded by the site. See [RESEARCH.md](RESEARCH.md).
+
+## Staged Federal Reserve Board source profile (inactive)
+
+`python -m market_data.news sources` lists one source registry. Research-only
+entries are visible but do not enter collection or the legacy coverage roster.
+The existing four-source pilot continues to use its unchanged configuration,
+archive scope, options, digest and limits. Its historical manual override
+does not admit the newly catalogued candidates.
+
+The opt-in `deploy/news-fed-board.json` uses the normal bounded launcher and
+selects exactly three official [Board RSS feeds](https://www.federalreserve.gov/feeds/feeds.htm):
+
+| Feed | Retained fields |
+| --- | --- |
+| Monetary Policy | Board headline, canonical Board monetary-policy release URL, RSS publisher timestamp |
+| Speeches | Board headline, canonical Board speech URL, RSS publisher timestamp |
+| Testimony | Board headline, canonical Board testimony URL, RSS publisher timestamp |
+
+The [Board notice](https://www.federalreserve.gov/disclaimer.htm) asks users to
+attribute the Board and excludes marked and third-party material from the general
+public-domain permission. The profile explicitly attributes the Board; it
+does not collect linked text, graphics, enclosure content, descriptions, other
+items, or redirected links. A channel-level rights, copyright, or license
+declaration, or non-Board provenance refuses the entire Board channel before
+normalizing items. The same checks apply to individual items: a marked or
+third-party item is dropped without withholding eligible items in its channel.
+Publisher time is retained as provided, not used to
+claim a first-observed time. The legacy adapters have no verified rights-aware
+Board full-text extractor; linked full text is not part of this profile.
+
+One read-only request per feed on 2026-12-13 returned HTTP 200 with 15 RSS entries,
+Board links, ETag and Last-Modified. None returned a numeric polling limit.
+The proposed limit is at most one request per feed per 30-minute tick (not a
+publisher-specified limit), no in-cycle retries. Conditional requests and
+durable per-feed private receipts honor validator and publisher cache/backoff
+signals across invocations. Refused and unverified responses never trigger an
+alternative route. Other official, general-media and discovery sources remain
+inactive; no archive/paywall or paid routing is included.
+
+The profile file is `active: false`. A merge alone does not enable it or
+change the existing timer, site, trading, or any production store. Before
+an authorized cutover, confirm the exact installed News revision and timer
+without modifying them, verify the existing storage/cost envelope and distinct
+Fed-profile bucket identities, and use the reviewed isolated News producer
+revision and one owner-approved one-shot using the existing launcher. Never
+start a second writer to the existing public index or share the existing pilot's
+deployment secrets under different variable names. Establish the rollback
+identity, cash/storage bounds, and retained publication snapshot before any
+provider change. Roll back by stopping only the Fed-profile invocation and keeping
+the present pilot and archive intact; use the existing News-only documented stop,
+status and restore protocol. No provider or scheduler change is included in this
+candidate.
+
+For a same-index rehearsal, `deploy/news-combined.json` is a separate,
+inactive profile for exactly the original four plus those three Board feeds,
+using the original News storage aliases and the same launcher fence. This
+file must replace the existing job's configuration only at an approved
+single-writer cutover; never start it alongside the legacy job. It supports
+the existing 15-minute timer and the checked-in 30-minute timer. A private
+per-source fence still limits Board requests to one per 30 minutes or slower,
+without changing the four legacy sources' schedule. A failed Board source is
+recorded separately and does not suppress successful legacy sources. The
+published two streams retain their existing relevance rules; the unfiltered
+archive/read mode has the complete approved metadata.

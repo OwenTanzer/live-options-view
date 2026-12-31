@@ -201,7 +201,8 @@ def main(argv=None) -> int:
 
     if args.cmd == "sources":
         for s in config.SOURCES.values():
-            print(f"{'ENABLED ' if s.enabled else 'disabled'}  {s.id:40s} {','.join(s.streams):18s} {s.url}")
+            print(f"{'ENABLED ' if s.enabled else 'disabled'}  {s.id:40s} {','.join(s.streams):18s} {s.url}"
+                  + (f"  [{s.lane}: {s.access}]" if s.lane != "legacy" else ""))
         print(f"config_digest={config.config_digest()} rules_digest={config.rules_digest()}")
         return 0
 
@@ -377,6 +378,11 @@ def _pilot_main(args) -> int:
     out, code = None, 0
     if args.cmd == "pilot-cycle":
         fetch = http_fetch if args.live else fixture_fetcher(Path(args.fixtures))
+        if args.live and cfg.source_profile in config.FED_BOARD_PROFILES:
+            from .adapters.fed_board import board_fetcher
+
+            legacy = http_fetch if cfg.source_profile == config.FED_BOARD_COMBINED_PROFILE else None
+            fetch = board_fetcher(private, legacy_fetch=legacy)
         out = pub.pilot_cycle(private, public, args.spool, fetch, clock, cfg,
                               break_stale_lease=args.break_stale_lease)
         code = 1 if out["status"] == "published" and out["run"]["status"] == "failed" else 0

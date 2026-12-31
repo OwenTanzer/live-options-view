@@ -462,7 +462,7 @@ class StreamFilteredRoster(unittest.TestCase):
         self.assertNotIn("techcrunch", {s["source_id"] for s in run["sources"]})
         self.assertEqual(run["source_scope"]["streams_requested"], ["oil"])
         self.assertEqual(sorted(run["source_scope"]["selected"]), ["eia_today_in_energy", "oilprice_com"])
-        self.assertEqual({r["source_id"] for r in run["source_scope"]["roster"]}, set(config.SOURCES))
+        self.assertEqual({r["source_id"] for r in run["source_scope"]["roster"]}, set(config.source_roster()))
 
     def test_ai_buildout_is_not_covered_by_eia_alone(self):
         for seg in self.segs("ai_buildout"):

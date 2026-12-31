@@ -685,7 +685,7 @@ def _object_meta(prefix: str, name: str, data: bytes, records: int) -> dict:
 
 
 def _draft(run_id, kind, started, finished, sources, counts, enrichment, observations, classifications, status,
-           source_scope=None):
+           source_scope=None, config_digest=None):
     date = started.strftime("%Y-%m-%d")
     prefix = run_prefix(date, run_id)
     blobs = {"observations": encode_jsonl_gz(observations), "classifications": encode_jsonl_gz(classifications)}
@@ -699,7 +699,7 @@ def _draft(run_id, kind, started, finished, sources, counts, enrichment, observa
         "git_revision": os.environ.get("NEWS_GIT_REVISION") or os.environ.get("RAILWAY_GIT_COMMIT_SHA") or None,
         "adapter_version": config.ADAPTER_VERSION,
         "rules_version": config.RULES_VERSION,
-        "config_digest": config.config_digest(),
+        "config_digest": config_digest if config_digest is not None else config.config_digest(),
         "rules_digest": config.rules_digest(),
         "source_baselines": config.SOURCE_BASELINES,
         "started_at": iso(started),
@@ -738,7 +738,8 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
                  sleep=time.sleep,
                  classifier=classify_rules, commit_clock=None, run_id=None, lease_holder=None,
                  break_stale_lease=False, budget_s=config.CYCLE_BUDGET_S, monotonic=time.monotonic,
-                 rebuild_index=True, fetch_pool=None, use_checkpoint=True) -> RunReport:
+                 rebuild_index=True, fetch_pool=None, use_checkpoint=True,
+                 source_profile=config.LEGACY_PROFILE) -> RunReport:
     """One bounded collection cycle: recover, replay history, fetch, normalize, classify, spool, commit."""
     commit_clock = commit_clock or clock
     with WriterLease(store, clock, lease_holder, break_stale=break_stale_lease):
@@ -752,7 +753,8 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
 
         started = clock()
         run_id = run_id or new_run_id(started)
-        sources = config.enabled_sources(streams=streams, extra=tuple(extra_sources))
+        roster = config.source_roster(source_profile)
+        sources = config.enabled_sources(streams=streams, extra=tuple(extra_sources), profile=source_profile)
         if only_sources is not None:
             sources = [s for s in sources if s.id in set(only_sources)]
         # The full roster is recorded so that readers never infer coverage from
@@ -762,13 +764,16 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
             "only_sources": sorted(only_sources) if only_sources is not None else None,
             "extra_sources": sorted(extra_sources),
             "selected": [s.id for s in sources],
-            "roster": [{"source_id": s.id, "streams": list(s.streams), "enabled": s.enabled or s.id in extra_sources}
-                       for s in config.SOURCES.values()],
+            "roster": [{"source_id": s.id, "streams": list(s.streams),
+                        "enabled": s.enabled or s.id in extra_sources or s.id in config.FED_BOARD_SOURCE_IDS}
+                       for s in roster.values()],
         }
         pool = fetch_pool or default_pool()
         busy_at_start = pool.busy()
+        if source_profile in config.FED_BOARD_PROFILES and hasattr(fetch, "before_sources"):
+            fetch.before_sources(sources)
         results = fetch_all(sources, fetch, clock, sleep, budget_s=budget_s, monotonic=monotonic, pool=pool)
-        digest = config.config_digest()
+        digest = config.config_digest(roster)
         observations, source_rows = [], []
         totals = {"entries": 0, "new_items": 0, "new_revisions": 0, "unchanged": 0, "failed_entries": 0}
         for src in sources:
@@ -778,6 +783,8 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
                    "observed_at": res.observed_at, "bytes": res.bytes,
                    "entries": len(res.entries), "new_items": 0, "new_revisions": 0, "unchanged": 0,
                    "failed_entries": 0, "entry_failures": []}
+            if src.kind == "fed_board_rss":
+                row["filtered_entries"] = res.filtered_entries
             for index, entry in enumerate(res.entries):
                 try:
                     record, outcome = normalize_entry(entry, src, run_id, res.observed_at, digest, state)
@@ -797,8 +804,8 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
             for k in totals:
                 totals[k] += row[k]
             source_rows.append(row)
-        for src_id in sorted(set(config.SOURCES) - {s.id for s in sources}):
-            src = config.SOURCES[src_id]
+        for src_id in sorted(set(roster) - {s.id for s in sources}):
+            src = roster[src_id]
             if streams is None or set(streams).intersection(src.streams):
                 source_rows.append({"source_id": src_id, "name": src.name, "streams": list(src.streams),
                                     "status": "not_selected" if src.enabled else "disabled"})
@@ -814,10 +821,12 @@ def collect_once(store, spool_root, fetch, clock, *, streams=None, extra_sources
         totals["fetch_workers_busy_at_start"] = busy_at_start
         draft, blobs = _draft(run_id, "collect", started, finished, source_rows, totals,
                               _enrichment_summary(classifications, failed, error),
-                              observations, classifications, status, source_scope)
+                              observations, classifications, status, source_scope, config_digest=digest)
         cleared += [c for c in [_guard_frontier(store, [run_prefix(draft["observation_date"], run_id)])] if c]
         spool_run(spool_root, draft, blobs)
         manifest = commit_spooled(store, spool_root, run_id, commit_clock)
+        if source_profile in config.FED_BOARD_PROFILES and hasattr(fetch, "after_archive"):
+            fetch.after_archive(source_rows)
         report = RunReport(run_id, manifest, recovered, settled=settled,
                            checkpoint=_save_checkpoint(store, scan, commit_clock, use_checkpoint))
         if cleared:

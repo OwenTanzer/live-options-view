@@ -180,7 +180,9 @@ def normalize_entry(entry: dict, source, run_id: str, observed_at: str, config_d
     excerpt_full = clean_text(entry.get("summary"))
     excerpt = excerpt_full[:MAX_EXCERPT_CHARS]
     original_url = (entry.get("link") or "").strip()
-    canonical = canonical_url(original_url)
+    # The Board adapter has already allowlisted this exact HTTPS original.
+    # Keep its official host rather than manufacturing the www-less variant.
+    canonical = original_url if getattr(source, "kind", "rss") == "fed_board_rss" else canonical_url(original_url)
     item_id, quality = item_identity(source.id, canonical, entry.get("guid"), title)
     published_raw = entry.get("published_raw")
     updated_raw = entry.get("updated_raw")
