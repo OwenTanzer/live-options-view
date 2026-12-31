@@ -1,4 +1,4 @@
-name: Publish reviewed Nasdaq-534 market MCP image
+name: Publish reviewed reader evidence market MCP image
 
 on:
   pull_request:
@@ -12,9 +12,9 @@ on:
 permissions: {}
 
 env:
-  SOURCE_SHA: 43af2cc008d5f40d7e9ecac9d8e50515cc9afa5c
-  SOURCE_TREE: 848a0c30d9e1607480a4b826234a0940e0351dc3
-  ROLLBACK: sha256:bea79d75babb5aade59c8ec170c3f60542876ad536a669995312e6f595e18aee
+  SOURCE_SHA: d8ddd9e9b8288d5ca022c8eeb2db1e0cf5228e42
+  SOURCE_TREE: 3468af8439b8673f46f9f6aee7d79b51e9c2fbd3
+  ROLLBACK: sha256:82fc5bc5c8a3a0a0c78d92b1105e3d853e0a3374d492b5dd2ee996226d5e4bc2
   IMAGE: ghcr.io/owentanzer/market-mcp-read-only
 
 jobs:
@@ -31,22 +31,22 @@ jobs:
         with:
           path: publisher
           persist-credentials: false
-      - name: Check out the reviewed Nasdaq merge
+      - name: Check out the reviewed reader merge
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           path: source
           ref: ${{ env.SOURCE_SHA }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Check exact Nasdaq merge, tree, clean source and master ancestry
+      - name: Check exact reader merge, tree, clean source and master ancestry
         run: |
           set -euo pipefail
           test "$(git -C source rev-parse HEAD^{tree})" = "$SOURCE_TREE"
-          test "$(git -C source rev-parse HEAD^1)" = 3f678c5b757db7e6dfdc90919afe90020909d4bc
+          test "$(git -C source rev-parse HEAD^1)" = 1ddbd97cf315e9a6c796b6bc3309942a56a54bfe
           python3 publisher/.github/scripts/market_mcp_source_guard.py --repo source \
             --sha "$SOURCE_SHA" --master-ref refs/remotes/origin/master \
-            --allow market_mcp/README.md --allow market_mcp/consumer.js \
-            --allow market_mcp/nasdaq_snapshot.test.js --allow market_mcp/term_structure.test.js
+            --allow market_mcp/README.md --allow market_mcp/hedge_cost.js \
+            --allow market_mcp/hedge_cost.test.js --allow market_mcp/term_structure.js
           python3 -m unittest discover -s publisher/.github/scripts -p 'test_market_mcp_source_guard.py'
           python3 -m unittest discover -s publisher/.github/scripts -p 'test_market_mcp_tag_guard.py'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -89,8 +89,9 @@ jobs:
           base="$(docker image inspect --format '{{index .RepoDigests 0}}' node:22-bookworm-slim)"
           [[ "$base" =~ ^(docker.io/library/)?node@sha256:[0-9a-f]{64}$ ]]
           sed -i "1cFROM node@${base#*@}" "$recipe"
-          local_image="nasdaq-534:$SOURCE_SHA"
+          local_image="reader-evidence:$SOURCE_SHA"
           docker build --network none -f "$recipe" \
+            --build-arg "SOURCE_SHA=$SOURCE_SHA" \
             --label "org.opencontainers.image.revision=$SOURCE_SHA" \
             --label "org.opencontainers.image.base.digest=${base#*@}" \
             --label "net.moopertonic.tree=$SOURCE_TREE" \
@@ -98,7 +99,7 @@ jobs:
             -t "$local_image" "$context"
           docker image inspect --format '{{json .Config.Env}}' "$local_image" | \
             jq -e 'all(.[]; test("^(PATH|NODE_VERSION|YARN_VERSION|NODE_ENV)="))' >/dev/null
-          docker run --rm -i --network none --entrypoint node "$local_image" - \
+          docker run --rm -i --network none --entrypoint node "$local_image" - "$SOURCE_SHA" \
             < "$GITHUB_WORKSPACE/publisher/.github/scripts/market_mcp_525_smoke.cjs"
           bash market_mcp/verify-image.sh "$local_image"
           docker run --rm --network none --entrypoint node \
@@ -111,7 +112,7 @@ jobs:
           printf 'Node base: `%s`\nRollback snapshot: `%s@%s`\n' "$base" "$IMAGE" "$ROLLBACK" >> "$GITHUB_STEP_SUMMARY"
       - name: Save the verified image for this master dispatch
         if: github.event_name == 'workflow_dispatch' && github.repository == 'OwenTanzer/live-options-view' && github.ref == 'refs/heads/master'
-        run: docker save "nasdaq-534:$SOURCE_SHA" -o "$RUNNER_TEMP/verified-image.tar"
+        run: docker save "reader-evidence:$SOURCE_SHA" -o "$RUNNER_TEMP/verified-image.tar"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: archive
         if: github.event_name == 'workflow_dispatch' && github.repository == 'OwenTanzer/live-options-view' && github.ref == 'refs/heads/master'
@@ -129,7 +130,7 @@ jobs:
       contents: read
       packages: write
     env:
-      RELEASE_TAG: 43af2cc008d5f40d7e9ecac9d8e50515cc9afa5c-run-${{ github.run_id }}-${{ github.run_attempt }}
+      RELEASE_TAG: d8ddd9e9b8288d5ca022c8eeb2db1e0cf5228e42-run-${{ github.run_id }}-${{ github.run_attempt }}
       VERIFIED_ID: ${{ needs.verify.outputs.image_id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -143,7 +144,7 @@ jobs:
       - name: Match the verified image and check the run tag
         run: |
           docker load -i "$RUNNER_TEMP/consumer-image/verified-image.tar"
-          local_image="nasdaq-534:$SOURCE_SHA"
+          local_image="reader-evidence:$SOURCE_SHA"
           test "$(docker image inspect --format '{{.Id}}' "$local_image")" = "$VERIFIED_ID"
           test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$local_image")" = "$SOURCE_SHA"
           test "$(docker image inspect --format '{{ index .Config.Labels "net.moopertonic.tree" }}' "$local_image")" = "$SOURCE_TREE"

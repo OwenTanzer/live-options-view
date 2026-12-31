@@ -5,6 +5,13 @@ const hash = bytes => require('node:crypto').createHash('sha256').update(bytes).
 // Freeze every import and file byte before loading application code. Equivalent
 // to LC_ALL=C sort of relative paths | xargs sha256sum | sha256sum.
 const files = fs.readdirSync('.', {recursive:true}).sort();
+// Only the final image has a build stamp. Check it separately against the
+// reviewed source revision passed by the publisher, before loading code.
+const expectedRevision = process.argv[2] ?? null;
+if (expectedRevision !== null) {
+  require('node:assert/strict').match(expectedRevision,/^[a-f0-9]{40}$/);
+  require('node:assert/strict').equal(fs.readFileSync('market_mcp/release-revision','utf8'),expectedRevision);
+}
 const manifest = [];
 // Reproduce the independent Windows review receipt without modifying any
 // runtime bytes. The site JS files are pinned to LF by .gitattributes.
@@ -13,6 +20,7 @@ for (const file of files) {
   const stat = fs.lstatSync(file);
   if (stat.isDirectory()) continue;
   if (!stat.isFile()) throw Error('Non-regular runtime input');
+  if (expectedRevision && file === 'market_mcp/release-revision') continue;
   const data = fs.readFileSync(file);
   if (/TASTY|TRADIER|AWS_|API_KEY|R2_SECRET|BROKER/.test(data.toString()))
     throw Error('Unexpected provider configuration in ' + file);
@@ -22,9 +30,9 @@ for (const file of files) {
   manifest.push(hash(data) + '  ' + file + '\n');
 }
 require('node:assert/strict').equal(hash(manifest.join('')),
-  '437b7e2e1f14156019887132d07fa31ea70cdadb7223ab23d36d3b01dadfbd1b');
+  'e739496033a4fc774831ac49a9b8002a6915f2e48ce12ce61a163a2c22ce368b');
 require('node:assert/strict').equal(hash(reviewManifest.join('')),
-  '03ae74c743bd975521fc9c7dc18ec5854c94ed732a13c3ac7ed319e4de2c8d41');
+  'ffac4b28c9579f316ed7ade6d8ff88b78b614bb739443e15296fb68d07543781');
 
 const assert = require('node:assert/strict');
 const { Protocol, tools } = require('./market_mcp/server');
@@ -64,10 +72,11 @@ const call = args => rpc('tools/call', {name:'one_clock_observations', arguments
   assert.deepEqual(listed.map(t => t.name), expected);
   const guide = (await rpc('tools/call', {name:'market_tools_guide',arguments:{}})).result;
   assert.equal(guide.isError, false);
+  assert.equal(guide.structuredContent.release_revision,expectedRevision);
   assert.deepEqual(JSON.parse(guide.content[0].text), guide.structuredContent);
   assert.deepEqual(guide.structuredContent.inventory, expected);
   assert.equal(guide.structuredContent.interface_sha256,
-    'eaac1979f181e9b7911493751086a79986f3744c1837311d5fa1246af6f1059a');
+    '213ba1ef3bf125e2b4d91d24ac45b0dcb66cec6226bde42d909efba373db5fed');
   assert.equal(reads, 0);
   const {result} = await call(query);
   assert.deepEqual(result.structuredContent,page);
