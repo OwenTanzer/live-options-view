@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from market_data import overview_history
+from ops.preopen.history_store import HistoryStore
 from market_data.nasdaq_collector import candles, etf_volume
 from market_data.theme_watchlist import fetcher
 
@@ -53,7 +54,7 @@ def build(lane):
 
 def publish(s3, bucket, lane, calendar, clock=utc, builder=build):
     if lane == "history":
-        return overview_history.publish_once(s3, bucket, cadence_seconds=120)
+        return overview_history.publish_once(HistoryStore(s3), bucket, cadence_seconds=120)
     at = slot(lane, clock(), calendar)
     if at is None:
         return "idle"
@@ -91,10 +92,11 @@ def main():
     calendar = None if args.lane == "history" else json.loads(Path("sessions.json").read_text())
     import boto3
     from botocore.config import Config
+    timeouts = {"connect_timeout": 3, "read_timeout": 10} if args.lane == "history" else {}
     store = boto3.client("s3", endpoint_url=os.environ["R2_ENDPOINT_URL"],
                          aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
                          aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto",
-                         config=Config(retries={"total_max_attempts": 1}))
+                         config=Config(retries={"total_max_attempts": 1}, **timeouts))
     print(publish(store, os.environ["NASDAQ_R2_BUCKET"], args.lane, calendar))
 
 
