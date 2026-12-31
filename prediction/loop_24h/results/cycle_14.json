@@ -1,0 +1,10 @@
+{
+ "cycle": 14,
+ "ran_at_utc": "2026-11-29T14:04:47Z",
+ "variant_id": "K-c1c4-september",
+ "script": "test_c1c4_september.py",
+ "exit": 0,
+ "stdout": "SEPTEMBER: all step-1 n=55182 dir 51.86% MAE 0.1006 vs zero 0.1002 | C1C4 n=32126 dir 52.8% MAE 0.0939 vs zero 0.094\nwrote /home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_c1c4_september_20261128.json\n",
+ "result_file": "test_c1c4_september_20261128.json",
+ "note": null
+}

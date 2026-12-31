@@ -1,0 +1,10 @@
+{
+ "cycle": 22,
+ "ran_at_utc": "2026-11-29T22:04:34Z",
+ "variant_id": "AE-c1c4-strongest",
+ "script": "test_c1c4_strongest.py",
+ "exit": 0,
+ "stdout": "FINAL C1C4 (0.9): n=10174 dir 54.77% MAE 0.0823 vs zero 0.0828 (+0.6%)\nFINAL C1C4 + |pred|>=0.05: n=63 dir 41.27% MAE 0.2896 vs zero 0.2709 (-6.9%)\nFINAL C1C4 + |pred|>=0.1: n=1 dir 0.0% MAE 0.1396 vs zero 0.0191 (-630.8%)\nFINAL2 C1C4 (0.9): n=17776 dir 51.88% MAE 0.1011 vs zero 0.1012 (+0.1%)\nFINAL2 C1C4 + |pred|>=0.05: n=170 dir 54.12% MAE 0.1672 vs zero 0.1675 (+0.2%)\nFINAL2 C1C4 + |pred|>=0.1: n=6 dir 100.0% MAE 0.2513 vs zero 0.3455 (+27.3%)\nwrote /home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_c1c4_strongest_20261128.json\n",
+ "result_file": "test_c1c4_strongest_20261128.json",
+ "note": null
+}

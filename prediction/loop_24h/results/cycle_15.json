@@ -1,0 +1,10 @@
+{
+ "cycle": 15,
+ "ran_at_utc": "2026-11-29T15:04:44Z",
+ "variant_id": "T-c1c4-board-move",
+ "script": "test_c1c4_board_move.py",
+ "exit": 0,
+ "stdout": "FINAL C1C4 (0.9): n=10174 dir 54.77% MAE 0.0823 vs zero 0.0828 (+0.6%)\nFINAL C1C4 + |boardR|>=0.05: n=5488 dir 52.82% MAE 0.0926 vs zero 0.0923 (-0.3%)\nFINAL C1C4 + |boardR|>=0.1: n=2615 dir 51.93% MAE 0.1078 vs zero 0.107 (-0.8%)\nFINAL2 C1C4 (0.9): n=17776 dir 51.88% MAE 0.1011 vs zero 0.1012 (+0.1%)\nFINAL2 C1C4 + |boardR|>=0.05: n=10942 dir 51.51% MAE 0.1047 vs zero 0.1048 (+0.1%)\nFINAL2 C1C4 + |boardR|>=0.1: n=6098 dir 51.25% MAE 0.1146 vs zero 0.1147 (+0.0%)\nwrote /home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_c1c4_board_move_20261128.json\n",
+ "result_file": "test_c1c4_board_move_20261128.json",
+ "note": null
+}

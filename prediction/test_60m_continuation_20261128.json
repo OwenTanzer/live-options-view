@@ -1,0 +1,84 @@
+{
+ "variant": "60m-continuation-after-2bar-run",
+ "method": "after two consecutive same-sign 60-min bars, predict the next bar continues with magnitude m (signed mean next-bar return after 2-bar runs, October train)",
+ "m_next_pp_train": -0.0029,
+ "m_magnitude_pp_train": 0.0133,
+ "tests": {
+  "FINAL_all": {
+   "continuation": {
+    "n": 2533,
+    "direction_pct": 46.27,
+    "cond_direction_pct": 46.69,
+    "mae_pp": 0.5643,
+    "mae_zero_pp": 0.5632,
+    "mae_vs_zero_pct": -0.19
+   },
+   "fade": {
+    "n": 2533,
+    "direction_pct": 52.82,
+    "cond_direction_pct": 53.31,
+    "mae_pp": 0.5626,
+    "mae_zero_pp": 0.5632,
+    "mae_vs_zero_pct": 0.11
+   },
+   "coverage_pct": 37.74
+  },
+  "FINAL_liquid": {
+   "continuation": {
+    "n": 2125,
+    "direction_pct": 46.87,
+    "cond_direction_pct": 47.16,
+    "mae_pp": 0.5539,
+    "mae_zero_pp": 0.553,
+    "mae_vs_zero_pct": -0.17
+   },
+   "fade": {
+    "n": 2125,
+    "direction_pct": 52.52,
+    "cond_direction_pct": 52.84,
+    "mae_pp": 0.5525,
+    "mae_zero_pp": 0.553,
+    "mae_vs_zero_pct": 0.1
+   },
+   "coverage_pct": 45.15
+  },
+  "FINAL2_all": {
+   "continuation": {
+    "n": 5140,
+    "direction_pct": 48.04,
+    "cond_direction_pct": 48.42,
+    "mae_pp": 0.7115,
+    "mae_zero_pp": 0.7109,
+    "mae_vs_zero_pct": -0.08
+   },
+   "fade": {
+    "n": 5140,
+    "direction_pct": 51.17,
+    "cond_direction_pct": 51.58,
+    "mae_pp": 0.7106,
+    "mae_zero_pp": 0.7109,
+    "mae_vs_zero_pct": 0.04
+   },
+   "coverage_pct": 42.07
+  },
+  "FINAL2_liquid": {
+   "continuation": {
+    "n": 4035,
+    "direction_pct": 48.85,
+    "cond_direction_pct": 49.1,
+    "mae_pp": 0.6854,
+    "mae_zero_pp": 0.685,
+    "mae_vs_zero_pct": -0.05
+   },
+   "fade": {
+    "n": 4035,
+    "direction_pct": 50.63,
+    "cond_direction_pct": 50.9,
+    "mae_pp": 0.6849,
+    "mae_zero_pp": 0.685,
+    "mae_vs_zero_pct": 0.02
+   },
+   "coverage_pct": 47.31
+  }
+ }
+}

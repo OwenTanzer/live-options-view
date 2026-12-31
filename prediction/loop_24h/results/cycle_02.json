@@ -1,0 +1,10 @@
+{
+ "cycle": 2,
+ "ran_at_utc": "2026-11-29T02:04:36Z",
+ "variant_id": "B-c1c4-60m",
+ "script": "test_c1c4_60m.py",
+ "exit": 1,
+ "stdout": "train rows 16118, weights [-0.0003  0.0672 -0.0308 -0.012   0.0216 -0.0013], intercept -0.0228; coins with 60m presence>=0.9: 21/29 (dropped: ['ASTER', 'BCH', 'BNB', 'CRO', 'PEPE', 'SHIB', 'VVV', 'WLFI'])\n/home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/direct_horizons.py:49: RuntimeWarning: Mean of empty slice\n  board = np.nanmean(np.where(np.isfinite(rets), rets, np.nan), axis=1)\n/home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/direct_horizons.py:61: RuntimeWarning: All-NaN slice encountered\n  med = np.nanmedian(vols[lo:i + 1], axis=0)\n/home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_c1c4_60m.py:42: RuntimeWarning: Mean of empty slice\n  board = np.nanmean(np.where(np.isfinite(rets), rets, np.nan), axis=1)\nTraceback (most recent call last):\n  File \"/home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_c1c4_60m.py\", line 87, in <module>\n    raise SystemExit(main())\n                     ^^^^^^\n  File \"/home/hatch/workspace/goals/coinbase-price-tracker/hidden_files/paper-multi/predictor/test_c1c4_60m.py\", line 68, in main\n    idx = np.where(te)[0][okte]\n          ~~~~~~~~~~~~~~~^^^^^^\nIndexError: boolean index did not match indexed array along dimension 0; dimension is 240 but corresponding boolean dimension is 6960\n",
+ "result_file": "test_c1c4_60m_20261128.json",
+ "note": null
+}
