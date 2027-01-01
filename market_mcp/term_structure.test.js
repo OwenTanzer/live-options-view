@@ -2,6 +2,7 @@
 // qqq_term_structure: volatility recovered from synthetic quotes that were
 // priced from a known smile and a known forward, so every answer is checkable.
 const test = require('node:test');
+const { fixtureClient } = require('./fixtures');
 const assert = require('node:assert/strict');
 const { Consumer, csv } = require('./consumer');
 const { Source, DataError, LIMITS, permitted } = require('./source');
@@ -195,4 +196,36 @@ test('the tenor ranges match the opt-in collector', t => {
   let text; try { text = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'market_data', 'live_market', 'far_tenors.py'), 'utf8'); } catch { return t.skip('the collector source is not mounted here'); }
   const rows = [.../^TENORS = \((.*)\)$/m.exec(text)[1].matchAll(/\("(\w+)", \d+, (\d+), (\d+)\)/g)].map(m => [m[1], Number(m[2]), Number(m[3])]);
   assert.deepEqual(rows, ts.TENORS.slice(1).map(r => [...r]));
+});
+
+test('MCP dates each CSV capture and receipt independently on both QQQ tools', async () => {
+  const far = '2027-01-13', near = '2027-01-12';
+  const files = store([near, far]);
+  const receipt = new Date(CAPTURE - 2000).toISOString();
+  files[name(far)] = chain(far, { edit: r => ({ ...r, bidAt: receipt }) });
+  const { call, tools } = await fixtureClient(files, CAPTURE + 53 * 60000);
+  for (const name of ['qqq_term_structure', 'qqq_hedge_cost']) {
+    assert.match(tools.find(t => t.name === name).description, /hourly beyond 14 days/);
+    const distant = await call(name, { expiration: far });
+    const row = distant.rows[0];
+    assert.equal(row.capture_cadence_seconds, 3600);
+    assert.equal(row.capture_age_seconds, 3180);
+    assert.equal(row.age_seconds, 3182);
+    assert.equal(row.time_basis, 'collector_receipt');
+    assert.equal(row.stale_after_seconds, 5400);
+    assert.equal(row.freshness, 'fresh');
+    assert.equal(distant.freshness.age_seconds, row.age_seconds);
+    const close = (await call(name, { expiration: near })).rows[0];
+    assert.equal(close.capture_cadence_seconds, 900);
+    assert.equal(close.stale_after_seconds, 2400);
+    assert.equal(close.freshness, 'stale');
+    for (const [age, status] of [[5400, 'fresh'], [5401, 'stale']]) {
+      const client = await fixtureClient(files, CAPTURE + (age - 2) * 1000);
+      assert.equal((await client.call(name, { expiration: far })).rows[0].freshness, status);
+    }
+  }
+  const history = await call('qqq_term_structure', { expiration: far, history_days: 1 });
+  assert.equal(history.rows[0].freshness, 'historical');
+  assert.equal(history.freshness.status, 'historical');
+  assert.equal((await call('qqq_term_structure', { expiration: '2026-12-29' })).status, 'empty');
 });

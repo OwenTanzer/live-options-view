@@ -4,7 +4,7 @@ Generated from the local MCP registry with `node market_mcp/render-guide.js`. Ch
 
 `market-tools-guide.v1` · options-view-market-reader 0.1.0 · MCP 2025-11-25
 
-Interface SHA-256 `213ba1ef3bf125e2b4d91d24ac45b0dcb66cec6226bde42d909efba373db5fed`
+Interface SHA-256 `95fee93bf7728b61033af1a65c98dee00bfe4f333ccd6c5c428116f1dd4886c8`
 
 **Usage**
 
@@ -12,7 +12,7 @@ Call market_tools_guide with {} for this overview or {"tool":"market_context"} f
 
 **Start**
 
-For a routine check, use monitor_bundle once for prices, changes and feed status. Use discover_sources for dataset capabilities, coverage and supported filters. Use feed_health for cadence, reasons and evidence times. Neither probe covers every tool. Check the specific result before reporting a value.
+Use monitor_bundle for compact prices, changes, feed status and the last errors from both collectors. Use market_overview for volume and full per-symbol provenance. Check discover_sources for coverage and filters. Use feed_health for health alone. Check the specific result before reporting a value.
 
 **Availability**
 
@@ -61,6 +61,7 @@ Read-only research. No account access, orders, execution, scanner runs, publicat
 | `monitor_bundle` | `{"symbols":["QQQ","SPY"]}` |
 | `discover_sources` | `{}` |
 | `feed_health` | `{}` |
+| `volume_pace` | `{"symbols":["QQQ"]}` |
 | `market_context` | `{"underlying":"SPY","type":"call","limit":3}` |
 | `market_overview` | `{"symbols":["QQQ","SPY"],"limit":2}` |
 | `overview_history` | `{"symbols":["QQQ"],"window_minutes":30,"points":10}` |
@@ -81,7 +82,7 @@ Read the latest QQQ or SPY underlying context and a bounded chain page (underlyi
 
 ### `monitor_bundle`
 
-One call for a routine check: prices and changes for up to 20 overview symbols (18 by default), the status of monitored feeds, what each feed should be doing at this hour, symbols that were renamed or retired, and the requests left today. Replaces separate market_overview and feed_health calls.
+Get compact prices and changes for up to 20 overview symbols (18 by default), feed status, collector details including last errors, expected activity, renamed or retired symbols and remaining daily requests. Use market_overview for volume and full per-symbol provenance. Use feed_health for health alone.
 
 ### `squeeze_results`
 
@@ -133,15 +134,15 @@ Read a bounded QQQ option-trade summary: session call and put volume with inferr
 
 ### `volume_pace`
 
-Read how share volume compares with its usual pace. QQQ and SPY: the last 15, 30 and 60 minutes and the day so far against the same minutes of earlier sessions, with the exact baseline dates and every excluded date. SMH, HYG, LQD, IEF, TLT, IWM, RSP, KRE and XLV: 20-session average and pace once their file is published. Missing readings are null with a reason.
+Compare volume with its usual pace for one ticker. Use symbols with one entry or the legacy symbol string. Both together are invalid. Omit both for QQQ. QQQ and SPY: the last 15, 30 and 60 minutes and the day so far against the same minutes of earlier sessions, with the exact baseline dates and every excluded date. SMH, HYG, LQD, IEF, TLT, IWM, RSP, KRE and XLV: 20-session average and pace once their file is published. Missing readings are null with a reason.
 
 ### `qqq_term_structure`
 
-Read at-the-money IV, 25-delta put and call IV and 25-delta skew for each published QQQ expiration after today, with quote receipt times and the strikes used. Set expiration and history_days for the last capture of each recent day. Computed from two-sided quotes; tenors that are not collected are listed as missing.
+Read at-the-money IV, 25-delta put and call IV and 25-delta skew for each published QQQ expiration after today, with quote receipt times and the strikes used. Set expiration and history_days for the last capture of each recent day. Latest excludes same-day. CSV captures run every 15 minutes, hourly beyond 14 days. Check capture_age_seconds and age_seconds (oldest collector receipt). Fresh means within the receipt threshold, never proof of live provider quotes.
 
 ### `qqq_hedge_cost`
 
-Read what representative QQQ puts and calls cost: at the money, about 25 delta and about 10 delta, for the same-day, next-session and nearest weekly expirations, or one published expiration. Each contract has its strike, bid, ask, midpoint, spread, quote receipt times, IV and delta solved from quotes, or a reason it is unavailable. Quote context, not advice.
+Read what representative QQQ puts and calls cost: at the money, about 25 delta and about 10 delta, for the same-day, next-session and nearest weekly expirations, or one published expiration. Each contract has its strike, bid, ask, midpoint, spread, quote receipt times, IV and delta solved from quotes, or a reason it is unavailable. CSV uses collector receipts every 15 minutes, hourly beyond 14 days. Check capture_age_seconds and age_seconds. Fresh is cadence-relative and cannot prove live quotes. Same-day minute quotes are unavailable without valid provider bid and ask times. Quote context, not advice.
 
 ### `treasury_curve`
 

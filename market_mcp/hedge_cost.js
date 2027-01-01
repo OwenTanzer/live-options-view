@@ -6,7 +6,6 @@
 // not a recommendation. Implied volatility and delta come from term_structure.js
 // (forward from put-call parity), never from the feed's own IV or Delta columns.
 const { DataError } = require('./source');
-const { judge } = require('./feed_health');
 const { tradingDayList } = require('./overview');
 const term = require('./term_structure');
 
@@ -178,18 +177,21 @@ async function read(q, now, today, csv, { expiration = null } = {}) {
     if (next !== session) missing.push({ role: 'next_session', reason: 'not_published' });
     if (weekly) pick(weekly, 'nearest_weekly'); else missing.push({ role: 'nearest_weekly', reason: 'not_published' });
   }
-  const verdictFor = (at, limit) => { const v = judge({ at, lateAfter: limit, window: 'regular' }, now); return { ...v, status: { ok: 'fresh', late: 'stale' }[v.status] ?? v.status }; };
   for (const [e, roles] of picks) {
     // On its expiry day the weekly chain is still captured with quote times; otherwise check the minute JSON contract.
     const file = byExpiration[e]?.filter(f => e !== today || f.day === today).at(-1), timed = Boolean(file);
     const cutoff = term.closeOf(e), result = !Number.isFinite(cutoff) ? unavailable('expiration_cutoff_unverified') : now >= cutoff ? unavailable('expired') : timed ? measure(csv(await q.get(file.key)), e, file.key, file.captured) : minuteSnapshot(await q.json(SNAPSHOT), today, now);
     const limit = timed ? term.lateAfter(today, e) : SNAPSHOT_LATE_AFTER;
-    rows.push({ expiration: e, roles, days_to_expiry: term.daysBetween(today, e), sessions_to_expiry: term.sessionsBetween(today, e), quote_times: timed ? 'per_quote' : 'not_published', freshness: verdictFor(result.oldest_input_at, limit).status, stale_after_seconds: limit, ...result });
+    const cadence = timed ? term.captureCadence(file.day, e) : 60;
+    const clock = term.timing(result, now, cadence, limit, timed ? 'collector_receipt' : 'provider_event');
+    rows.push({ expiration: e, roles, days_to_expiry: term.daysBetween(today, e), sessions_to_expiry: term.sessionsBetween(today, e),
+      quote_times: timed ? 'per_quote' : 'not_published', ...clock, ...result });
   }
   const dated = rows.filter(r => r.oldest_input_at), oldest = dated.sort((a, b) => (Date.parse(a.oldest_input_at) + a.stale_after_seconds * 1000) - (Date.parse(b.oldest_input_at) + b.stale_after_seconds * 1000))[0] ?? null;
-  const limit = oldest?.stale_after_seconds ?? LATE_AFTER, verdict = verdictFor(oldest?.oldest_input_at ?? null, limit);
+  const limit = oldest?.stale_after_seconds ?? LATE_AFTER, verdict = term.verdictFor(oldest?.oldest_input_at ?? null, limit, now);
   return { rows, status: !rows.length ? 'empty' : missing.length || rows.some(r => r.status !== 'ok') || ['stale', 'unknown'].includes(verdict.status) ? 'partial' : 'available', actual: { underlying: 'QQQ', exchange_date: today },
-    freshness: { status: verdict.status, reasons: verdict.reasons, observed_at: oldest?.oldest_input_at ?? null, age_seconds: verdict.age, stale_after_seconds: limit, basis: 'oldest quote behind any returned contract that has quote times' },
+    freshness: { status: verdict.status, reasons: verdict.reasons, observed_at: oldest?.oldest_input_at ?? null, age_seconds: verdict.age, stale_after_seconds: limit, basis: 'oldest input in the row with the earliest freshness deadline',
+      time_basis: oldest?.time_basis ?? null, capture_cadence_seconds: oldest?.capture_cadence_seconds ?? null },
     coverage: { requested_expiration: expiration && !rows.length ? 'not_published' : expiration, missing_expirations: missing, contracts_quoted: rows.flatMap(r => r.contracts).filter(c => c.mid !== null).length, contracts_requested: rows.length * 6 } };
 }
 
@@ -198,5 +200,5 @@ const warnings = ['Representative contracts for quote context. This is not a rec
   'Same-day minute JSON requires both DXLink observations with valid receipts. Legacy snapshots show only raw ATM quotes separately. Weekly archive quotes use collector receipts, including on weekly expiration day.',
   'IV and delta are solved from the quote midpoint with the forward price implied by put-call parity. The IV and Delta columns of the feed are not used.',
   'The 25 and 10 delta rows are the listed contract closest to that delta, within 0.07 and 0.04. Outside that range the row is unavailable.',
-  'A midpoint is not a fill price. Weekly captures are every 15 minutes in the regular session.'];
+  'A midpoint is not a fill price. CSV captures run every 15 minutes in the regular session, hourly beyond 14 days. Fresh refers to each row\'s threshold. Collector receipts cannot establish provider quote age.'];
 module.exports = { BUCKETS, SNAPSHOT, read, measure, minuteSnapshot, isWeekly, units, warnings };

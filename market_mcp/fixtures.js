@@ -84,6 +84,36 @@ function activeFixtures({withoutFinal=false}={}){
   return {files,prefix,pointer,summary,manifest};
 }
 async function writeFixtures(root){for(const [key,value] of Object.entries(activeFixtures().files)){const target=path.join(root,key);await fs.mkdir(path.dirname(target),{recursive:true});await fs.writeFile(target,value);}}
-module.exports={fixtures,activeFixtures,writeFixtures,SESSION,NOW,RUN,ARCHIVE,CONTRACT,PUT,SPY_CONTRACT};
+// Exercise the same discovery and call path used by both MCP transports.
+async function fixtureClient(files, now) {
+  const assert = require('node:assert/strict');
+  const { Protocol, VERSION } = require('./server');
+  const { Consumer } = require('./consumer');
+  const { Source, DataError } = require('./source');
+  const reads = [];
+  const source = new Source({ read: async key => {
+    reads.push(key);
+    if (!Object.hasOwn(files, key)) throw new DataError('missing_artifact', 'Fixture is absent.', key);
+    return typeof files[key] === 'string' ? files[key] : JSON.stringify(files[key]);
+  } });
+  const protocol = new Protocol(new Consumer(source, { now: () => now }));
+  let id = 0;
+  const rpc = (method, params) => protocol.handle({ jsonrpc: '2.0', id: ++id, method, params });
+  await rpc('initialize', { protocolVersion: VERSION, capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
+  await protocol.handle({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  const { tools } = (await rpc('tools/list', {})).result;
+  assert.equal(tools.length, 21);
+  assert.ok(tools.every(t => t.annotations.readOnlyHint && !t.annotations.destructiveHint));
+  async function call(name, args = {}) {
+    assert.ok(tools.some(t => t.name === name));
+    const { result } = await rpc('tools/call', { name, arguments: args });
+    const value = result.structuredContent;
+    assert.deepEqual(JSON.parse(result.content[0].text), value);
+    assert.equal(result.isError, value.status === 'failed');
+    return value;
+  }
+  return { tools, reads, call };
+}
+module.exports={fixtureClient,fixtures,activeFixtures,writeFixtures,SESSION,NOW,RUN,ARCHIVE,CONTRACT,PUT,SPY_CONTRACT};
 
 

@@ -161,27 +161,27 @@ const row = (feed, key, fields) => ({ id: feed.id, name: feed.name, status: 'unk
   source_locator: key, error: null, detail: null, ...fields });
 const failed = (feed, key, error) => row(feed, key, { status: error.code === 'missing_artifact' ? 'missing' : 'failed', reasons: [error.code], error });
 
-// `given` replaces one feed's file with evidence the caller has already read, by feed id.
-async function read(q, now, calendar, given = {}) {
-  const rows = [];
-  for (const feed of FEEDS) {
-    const key = given[feed.id]?.key ?? (typeof feed.key === 'function' ? feed.key(now) : feed.key);
-    const probe = given[feed.id] ?? await q.optionalJson(key);
-    if (probe.error) {
-      // The scanner writes no in-progress file until its first six sweeps finish.
-      const early = feed.id === 'options_scanner' && probe.error.code === 'missing_artifact' &&
-        lastOpenedSession(now) === dayOf(now) && (minutesOf(now) - REGULAR_OPEN) * 60 < feed.lateAfter;
-      rows.push(early ? row(feed, key, { status: 'pending', reasons: ['first_publication_not_due'] }) : failed(feed, key, probe.error));
-      continue;
-    }
-    try {
-      const evidence = (given[feed.id]?.read ?? feed.read)(probe.value, now);
-      const verdict = judge({ ...evidence, lateAfter: feed.lateAfter, window: feed.window }, now);
-      const at = instant(evidence.at);
-      rows.push(row(feed, key, { status: verdict.status, reasons: verdict.reasons, age_seconds: verdict.age,
-        last_evidence_at: at === null ? null : new Date(at).toISOString(), detail: evidence.detail ?? null }));
-    } catch (e) { rows.push(failed(feed, key, errorRecord(e, key))); }
+async function readFeed(q, now, feed, given) {
+  const key = given?.key ?? (typeof feed.key === 'function' ? feed.key(now) : feed.key);
+  const probe = given ?? await q.optionalJson(key);
+  if (probe.error) {
+    // The scanner writes no in-progress file until its first six sweeps finish.
+    const early = feed.id === 'options_scanner' && probe.error.code === 'missing_artifact' &&
+      lastOpenedSession(now) === dayOf(now) && (minutesOf(now) - REGULAR_OPEN) * 60 < feed.lateAfter;
+    return early ? row(feed, key, { status: 'pending', reasons: ['first_publication_not_due'] }) : failed(feed, key, probe.error);
   }
+  try {
+    const evidence = (given?.read ?? feed.read)(probe.value, now);
+    const verdict = judge({ ...evidence, lateAfter: feed.lateAfter, window: feed.window }, now);
+    const at = instant(evidence.at);
+    return row(feed, key, { status: verdict.status, reasons: verdict.reasons, age_seconds: verdict.age,
+      last_evidence_at: at === null ? null : new Date(at).toISOString(), detail: evidence.detail ?? null });
+  } catch (e) { return failed(feed, key, errorRecord(e, key)); }
+}
+
+async function read(q, now, calendar) {
+  const rows = [];
+  for (const feed of FEEDS) rows.push(await readFeed(q, now, feed));
   const docs = [];
   for (const key of [SQUEEZE.key, SQUEEZE.attempt, SQUEEZE.schedule]) docs.push(await q.optionalJson(key));
   const [pointer, attempt, schedule] = docs;
@@ -193,12 +193,16 @@ async function read(q, now, calendar, given = {}) {
       last_evidence_at: at === null ? null : new Date(at).toISOString(), age_seconds: at === null || at > now ? null : (now - at) / 1000,
       detail: { scheduled_for: pointer.value?.scheduled_for ?? null, schedule_status: schedule.value?.status ?? null, message: state.message } }));
   }
+  return { rows, ...summarize(rows), session: { equity: equitySession(now), last_opened: lastOpenedSession(now) } };
+}
+
+function summarize(rows) {
   const counts = {};
   for (const r of rows) counts[r.status] = (counts[r.status] ?? 0) + 1;
   const attention = rows.filter(r => !['ok', 'idle', 'pending'].includes(r.status)).map(r => r.id);
-  return { rows, counts, attention, session: { equity: equitySession(now), last_opened: lastOpenedSession(now) } };
+  return { counts, attention };
 }
 const warnings = ['A status describes the published file only. It does not say why a feed is late, and a current file can still contain gaps for individual symbols.',
   'idle means the market is closed and the last evidence comes from the latest session. late means the feed should be newer than it is.',
   'Early-close days are reported as unknown after the feed ages, because the shared calendar carries no closing times.'];
-module.exports = { FEEDS, SQUEEZE, read, judge, squeezeState, lastOpenedSession, warnings };
+module.exports = { FEEDS, SQUEEZE, read, readFeed, summarize, judge, squeezeState, lastOpenedSession, warnings };

@@ -18,7 +18,7 @@ const revision = imageRevision();
 const name = 'market_tools_guide';
 const sections = {
   usage: 'Call market_tools_guide with {} for this overview or {"tool":"market_context"} for one exact definition. Examples are arguments for the named tools. interface_sha256 identifies this guide and registry. The server version alone cannot identify a deployment. release_revision identifies the image source commit when supplied at build time, otherwise null.',
-  start: 'For a routine check, use monitor_bundle once for prices, changes and feed status. Use discover_sources for dataset capabilities, coverage and supported filters. Use feed_health for cadence, reasons and evidence times. Neither probe covers every tool. Check the specific result before reporting a value.',
+  start: 'Use monitor_bundle for compact prices, changes, feed status and the last errors from both collectors. Use market_overview for volume and full per-symbol provenance. Check discover_sources for coverage and filters. Use feed_health for health alone. Check the specific result before reporting a value.',
   availability: 'Inventory describes this build only. A listing or example cannot confirm a live feed, enabled provider or published session. Check source_mode where present. Fixtures are synthetic or local evidence. Optional feeds can be absent.',
   clocks: 'Provider observation is when the underlying event occurred. Collection or receipt is when a system saw it. Publication is when evidence became available. Retrieval is when this query read it. A fresh retrieval cannot refresh old observations. Keep unknown times unknown.',
   replay: 'Use one_clock_observations for recorded availability in one New York session. from and through are inclusive UTC epoch milliseconds, at most 10 minutes apart. Use availableAt for eligibility. eventAt describes the event and receivedAt can be a later observer receipt. Latest snapshots and shortlist pointer times alone cannot prove replay eligibility. Coverage is partial.',
@@ -34,6 +34,7 @@ const examples = {
   monitor_bundle: {symbols:['QQQ','SPY']},
   discover_sources: {},
   feed_health: {},
+  volume_pace: {symbols:['QQQ']},
   market_context: {underlying:'SPY',type:'call',limit:3},
   market_overview: {symbols:['QQQ','SPY'],limit:2},
   overview_history: {symbols:['QQQ'],window_minutes:30,points:10},
@@ -53,7 +54,7 @@ function build(tools, serverInfo, protocolVersion, limits) {
   };
   const overview = {...identity, inventory, sections, examples,
     limits:{input_bytes:limits.input_bytes, consumer_output_bytes:limits.output_bytes,
-      artifact_requests_per_query:limits.requests, detail_ttl_ms:limits.reference_ttl_ms}};
+      artifact_requests_per_query:limits.requests, monitor_bundle_artifact_requests:limits.requests+1, detail_ttl_ms:limits.reference_ttl_ms}};
   return args=>{
     if (Object.keys(args).length===0) return overview;
     if (Object.keys(args).length!==1 || !Object.hasOwn(args,'tool')) return null;

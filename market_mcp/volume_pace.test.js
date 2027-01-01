@@ -1,5 +1,6 @@
 'use strict';
 const test = require('node:test');
+const { fixtureClient } = require('./fixtures');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -164,4 +165,33 @@ test('the names are allowlisted exactly and the tool is read-only', () => {
   permitted('baselines/spy_rvol_buckets.json'); permitted(`publications/v1/collector-chain/SPY/entries/${'0'.repeat(12)}.json`); permitted(ETF_KEY);
   for (const key of ['baselines/iwm_rvol_buckets.json', 'publications/v1/collector-chain/QQQ/head.json', 'publications/v1/collector-chain/IBIT/entries/000000000001.json', 'publications/v1/collector-chain/QQQ/blobs/../x', ETF_KEY + 'x']) assert.throws(() => permitted(key));
   const tool = tools.find(t => t.name === 'volume_pace'); assert.equal(tool.annotations.readOnlyHint, true); assert.deepEqual(tool.inputSchema.properties.symbol.enum, [...SYMBOLS]);
+});
+
+test('MCP accepts one symbols entry or legacy symbol and rejects conflicts before any read', async () => {
+  const { tools, reads, call } = await fixtureClient({ ...store(), ...store({ symbol: 'SPY' }) }, Date.parse(at(SESSION, 663)));
+  const schema = tools.find(t => t.name === 'volume_pace').inputSchema;
+  assert.deepEqual(schema.properties.symbols, { type: 'array', minItems: 1, maxItems: 1, items: { type: 'string', enum: SYMBOLS } });
+  assert.deepEqual(schema.not.required, ['symbol', 'symbols']);
+  assert.equal(schema.additionalProperties, false);
+  for (const args of [{ symbols: [] }, { symbols: 'SPY' }, { symbols: ['QQQ', 'SPY'] }, { symbols: ['QQQ', 'QQQ'] },
+    { symbols: ['NVDA'] }, { symbols: [1] }, { symbols: null }, { symbol: null }, { symbol: ['QQQ'] },
+    { symbols: ['SPY'], symbol: 'QQQ' }, { symbols: ['QQQ'], symbol: 'QQQ' }, { symbols: ['QQQ'], extra: 1 }]) {
+    const out = await call('volume_pace', args);
+    assert.equal(out.errors[0].code, 'invalid_filter');
+  }
+  assert.deepEqual(reads, []);
+  const run = async args => {
+    const start = reads.length;
+    const { rows, status, freshness, actual, coverage } = await call('volume_pace', args);
+    return { rows, status, freshness, actual, coverage, keys: reads.slice(start) };
+  };
+  const spy = await run({ symbols: ['SPY'] });
+  assert.equal(spy.status, 'available');
+  assert.equal(spy.actual.symbol, 'SPY');
+  assert.deepEqual(spy, await run({ symbol: 'SPY' }));
+  assert.deepEqual(await run({ symbols: ['QQQ'] }), await run({}));
+  assert.equal((await run({ symbols: ['SMH'] })).status, 'missing');
+  const catalog = await call('discover_sources');
+  assert.equal(catalog.volume_pace.max_symbols, 1);
+  assert.deepEqual(catalog.volume_pace.symbols, SYMBOLS);
 });

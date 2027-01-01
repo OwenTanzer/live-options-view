@@ -1,6 +1,7 @@
 'use strict';
 // monitor_bundle: the same answers as market_overview and feed_health, in one call.
 const test = require('node:test');
+const { fixtureClient } = require('./fixtures');
 const assert = require('node:assert/strict');
 const { Consumer } = require('./consumer');
 const { Source, DataError, LIMITS, NEWS_INDEX_KEY } = require('./source');
@@ -39,7 +40,8 @@ const feeds = out => Object.fromEntries(out.feeds.map(f => [f.id, f]));
 
 test('one call covers prices and every feed, inside the request and size limits', async () => {
   const { consumer, calls } = setup(), out = await consumer.call('monitor_bundle', {}); assert.deepEqual(out.errors, []); assert.equal(out.status, 'available', JSON.stringify(out.needs_attention));
-  assert.deepEqual(out.rows.map(r => r.symbol), [...DEFAULT_SYMBOLS]); assert.equal(out.feeds.length, 10); assert.deepEqual(out.needs_attention, []); assert.equal(calls.length, LIMITS.requests); assert.ok(!calls.includes('intraday/price_lane_health.json'));
+  assert.deepEqual(out.rows.map(r => r.symbol), [...DEFAULT_SYMBOLS]); assert.equal(out.feeds.length, 10); assert.deepEqual(out.needs_attention, []); assert.equal(calls.length, LIMITS.requests + 1);
+  assert.deepEqual(new Set(calls), new Set(Object.keys(files())));
   const spy = out.rows.find(r => r.symbol === 'SPY'); assert.deepEqual([spy.price, spy.previous_close, spy.live, spy.price_basis], [100, 99, true, 'last_trade']); assert.ok(Math.abs(spy.change_pct - 100 / 99) < 1e-5);
 });
 
@@ -54,7 +56,7 @@ test('the whole reply, text and structured content together, stays under 32 KB',
   const worst = await ask({ 'intraday/prices.json': strip(NOON, {}, blank('x'.repeat(200))) }, { symbols }); assert.equal(worst.out.rows.length, 20); assert.ok(worst.out.rows.every(r => r.time_reason.length === 80)); assert.equal(worst.out.trimmed, undefined);
   // Producer text that needs escaping twice, with a request id as long as the input limit allows.
   const loud = '"\\'.repeat(100), rows = Object.fromEntries(LABELS.map(l => [l, { price_basis: loud, observed_at: null, observation_granularity: null, observation_time_reason: loud }])), store = files(NOON, DAY, strip(NOON, { price_lane: { ...LANE, eligible: false, next_transition_at: loud } }, rows));
-  const cut = await ask(store, { symbols }, 'i'.repeat(16000)); assert.deepEqual(cut.out.trimmed, ['row_reasons', 'feed_notes', 'source_details']); assert.ok(cut.out.rows.every(r => r.price === 100 && r.change_pct !== null && r.time_reason === undefined)); assert.equal(cut.out.feeds.length, 10); assert.ok(cut.out.feeds.every(f => f.status && f.expected)); assert.equal(cut.out.sources.length, LIMITS.requests); assert.ok(cut.out.sources.every(s => s.locator)); assert.equal(cut.out.request_allowance.remaining_today, 487);
+  const cut = await ask(store, { symbols }, 'i'.repeat(16000)); assert.deepEqual(cut.out.trimmed, ['row_reasons', 'feed_notes', 'source_details']); assert.ok(cut.out.rows.every(r => r.price === 100 && r.change_pct !== null && r.time_reason === undefined)); assert.equal(cut.out.feeds.length, 10); assert.ok(cut.out.feeds.every(f => f.status && f.expected)); assert.equal(cut.out.sources.length, LIMITS.requests + 1); assert.ok(cut.out.sources.every(s => s.locator)); assert.equal(cut.out.request_allowance.remaining_today, 487);
 });
 
 test('a reply that cannot fit is an explicit error with the same request id', async () => {
@@ -170,5 +172,54 @@ test('Dec 30 strip dates distinguish stale KOSPI, dated US closes and partial ar
     assert.equal(row.observation_date,day);
     assert.equal(row.freshness,'dated_close');
     assert.equal(row.live,false);
+  }
+});
+
+test('MCP preserves feed_health shape and both collector records, including independent failures', async () => {
+  const store = files();
+  Object.assign(store['intraday/health.json'].feed, { last_error: 'reconnected', reconnect_count: 2 });
+  store['intraday/health.json'].symbols.no_data_symbols = ['OVX'];
+  Object.assign(store['intraday/price_lane_health.json'], { last_error: 'cycle failed', consecutive_failures: 1 });
+  delete store['oa203/scanner/' + DAY + '/inprogress/latest.json'];
+  const { call, reads } = await fixtureClient(store, NOON);
+  const health = await call('feed_health');
+  assert.equal(reads.length, 12);
+  assert.ok(!reads.includes(overview.KEY));
+  assert.deepEqual(Object.keys(health).sort(), [
+    'schema', 'dataset', 'requested_filters', 'actual', 'source_mode', 'retrieval_time', 'producer_times',
+    'status', 'freshness', 'coverage', 'units', 'warnings', 'sources', 'pagination', 'errors',
+    'rows', 'counts', 'attention', 'session', 'request_allowance'
+  ].sort());
+  assert.deepEqual(health.attention, ['price_lane', 'options_scanner']);
+  assert.equal(health.request_allowance, null);
+  const byId = Object.fromEntries(health.rows.map(r => [r.id, r]));
+  const bundle = await call('monitor_bundle');
+  assert.deepEqual(reads.slice(12), [overview.KEY, ...reads.slice(0, 12)]);
+  const { chain_collector, price_lane, options_scanner } = feeds(bundle);
+  const { expected, note, ...chain } = chain_collector;
+  assert.deepEqual(chain, byId.chain_collector);
+  assert.equal(chain.detail.last_error, 'reconnected');
+  assert.equal(price_lane.status, 'ok');
+  assert.deepEqual(price_lane.collector_health, byId.price_lane);
+  assert.equal(price_lane.collector_health.detail.last_error, 'cycle failed');
+  assert.deepEqual(options_scanner.error, byId.options_scanner.error);
+  assert.equal(bundle.status, 'partial');
+  assert.ok(bundle.needs_attention.includes('price_lane'));
+  assert.ok(bundle.sources.some(s => s.locator === price_lane.collector_health.source_locator && s.retrieved_sha256));
+  delete store['intraday/price_lane_health.json'];
+  const partial = await call('monitor_bundle', { symbols: ['QQQ'] });
+  assert.equal(partial.rows[0].price, 100);
+  assert.equal(feeds(partial).price_lane.collector_health.status, 'missing');
+  assert.equal(feeds(partial).chain_collector.detail.last_error, 'reconnected');
+  assert.equal((await call('feed_health', { symbols: ['QQQ'] })).errors[0].code, 'invalid_filter');
+});
+
+test('only the bundle reserves one additional read and only for the fixed strip', async () => {
+  for (const name of ['monitor_bundle', 'feed_health']) {
+    const q = new Source({ read: async () => '{}' }).query(name);
+    for (let i = 0; i < 12; i++) await q.get('intraday/health.json');
+    await assert.rejects(q.get('intraday/latest.json'), { code: 'excessive_request' });
+    if (name === 'monitor_bundle') await q.get(overview.KEY);
+    await assert.rejects(q.get(overview.KEY), { code: 'excessive_request' });
   }
 });

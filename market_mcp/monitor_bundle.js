@@ -72,7 +72,7 @@ function priceRow(r) {
 // details go first, in this order, and `trimmed` names them.
 const DETAILS = Object.freeze([
   ['row_reasons', v => { for (const r of v.rows) { delete r.reasons; delete r.time_reason; } }],
-  ['feed_notes', v => { for (const f of v.feeds) { f.note = null; f.reasons = f.reasons.slice(0, 1).map(x => x.slice(0, 40)); } }],
+  ['feed_notes', v => { for (const f of v.feeds) { f.note = null; if (f.id !== 'chain_collector') f.reasons = f.reasons.slice(0, 1).map(x => x.slice(0, 40)); } }],
   ['source_details', v => { v.sources = v.sources.map(s => ({ locator: s.locator })); }],
 ]);
 const TOO_LONG = Object.freeze({ code: 'excessive_response', message: 'The reply would pass 32 KB even without its optional details. Use a shorter request id or ask for fewer symbols.' });
@@ -93,7 +93,14 @@ function fit(value, size) {
 async function read(q, now, calendar, symbols = DEFAULT_SYMBOLS) {
   const strip = await q.optionalJson(overview.KEY); let known = [], error = strip.error;
   if (!error) try { overview.validate(strip.value); known = overview.rows(strip.value, now).known; } catch (e) { error = { code: e.code ?? 'incompatible_schema', message: e.message, locator: overview.KEY }; }
-  const { rows, counts, attention } = await feedHealth.read(q, now, calendar, { price_lane: { key: overview.KEY, value: strip.value, error, read: priceLane } });
+  // Keep the original strip verdict even when the independent heartbeat disagrees.
+  const health = await feedHealth.read(q, now, calendar);
+  const lane = feedHealth.FEEDS.find(f => f.id === 'price_lane');
+  const laneHealth = health.rows.find(r => r.id === lane.id);
+  const stripRow = await feedHealth.readFeed(q, now, lane, { key: overview.KEY, value: strip.value, error, read: priceLane });
+  const rows = health.rows.map(r => r === laneHealth ? stripRow : r);
+  const { counts, attention } = feedHealth.summarize(rows);
+  if (health.attention.includes(lane.id) && !attention.includes(lane.id)) attention.push(lane.id);
   const wanted = [...new Set(symbols)], at = phase(now), windows = Object.fromEntries(feedHealth.FEEDS.map(f => [f.id, f.window]));
   const prices = [], other = [], partial = new Map();
   for (const symbol of wanted) {
@@ -112,18 +119,28 @@ async function read(q, now, calendar, symbols = DEFAULT_SYMBOLS) {
     else if (Object.hasOwn(RENAMED, symbol)) other.push({ symbol, ...RENAMED[symbol] });
     else other.push({ symbol, status: error ? 'price_strip_unavailable' : 'not_in_price_strip' });
   }
-  const feeds = rows.map(r => ({ id: r.id, name: r.name, status: r.status, reasons: r.reasons.slice(0, 5).map(x => String(x).slice(0, 160)), last_evidence_at: r.last_evidence_at, age_seconds: r.age_seconds === null ? null : Math.round(r.age_seconds), ...(r.id === 'price_lane' ? error ? { expected: 'unknown', note: 'the price strip could not be read' } : stripExpectation(strip.value, now) : expectation(windows[r.id] ?? 'slots', at)) }));
-  const failures = rows.filter(r => r.error && r.error.code !== 'missing_artifact');
+  const feeds = rows.map(r => {
+    const expected = expectation(windows[r.id] ?? 'slots', at);
+    if (r.id === 'chain_collector') return { ...r, ...expected };
+    const compact = { id: r.id, name: r.name, status: r.status, reasons: r.reasons.slice(0, 5).map(x => String(x).slice(0, 160)),
+      last_evidence_at: r.last_evidence_at, age_seconds: r.age_seconds === null ? null : Math.round(r.age_seconds),
+      ...(r.error ? { error: r.error } : {}) };
+    if (r.id !== lane.id) return { ...compact, ...expected };
+    return { ...compact, source_locator: r.source_locator, collector_health: laneHealth,
+      ...(error ? { expected: 'unknown', note: 'the price strip could not be read' } : stripExpectation(strip.value, now)) };
+  });
+  const failures = [...rows, laneHealth].filter(r => r.error && r.error.code !== 'missing_artifact');
+  const allFailed = failures.length === rows.length + 1;
   return { rows: prices, partial_change_reasons: [...partial.values()], unmatched_symbols: other, feeds, feed_counts: counts, needs_attention: attention,
     session: { phase: at.name, equity: at.session, exchange_time: `${clock(at.minutes)} ET`, trading_day: at.unverified && !at.trading ? null : at.trading },
-    status: failures.length === rows.length ? 'failed' : error || attention.length || prices.some(r => r.price === null) || other.length ? 'partial' : 'available',
-    errors: failures.length === rows.length ? failures.map(r => r.error) : error ? [{ ...error, locator: overview.KEY }] : [],
+    status: allFailed ? 'failed' : error || attention.length || prices.some(r => r.price === null) || other.length ? 'partial' : 'available',
+    errors: allFailed ? failures.map(r => r.error) : error ? [{ ...error, locator: overview.KEY }] : [],
     freshness: { status: 'per_row' }, coverage: { symbols_requested: wanted.length, symbols_returned: prices.length, priced: prices.filter(r => r.price !== null).length, live: prices.filter(r => r.live).length, feeds: feeds.length },
     actual: { collector_cycle_at: strip.value?.timestamp ?? null } };
 }
 const units = { price: 'see unit on each row', change_pct: 'percentage points against previous_close', change_bps: 'basis points, yields only', percent_including_dividend: 'percentage points with the distribution added back; null with percent_reason unless both prices are known to be unadjusted', age_seconds: 'seconds between the last evidence and this query' };
-const warnings = ['needs_attention lists the feeds that are behind, degraded, missing or unreadable for this hour. A feed that is idle, or whose expected value is last_session, is behaving normally.',
-  'live is true only for a recent price with its own provider time. A price without one is shown with time_reason and is never live.',
-  'The price strip row is judged from the strip itself. feed_health also reads the collector\'s separate health file and can name its last error.',
-  'Stale changes are withheld. See market_overview for provenance. The whole reply stays under 32 KB: details left out to keep it there are named in trimmed, and an answer that still cannot fit is an excessive_response error.'];
+const warnings = ['needs_attention flags feed or collector issues.',
+  'live requires a recent provider time. See time_reason when absent.',
+  'price_lane counts the strip. Its collector_health reports the separate heartbeat. Either can flag needs_attention.',
+  'Stale changes withheld. See market_overview for provenance. trimmed lists omissions for the 32 KB limit.'];
 module.exports = { MAX_SYMBOLS, MAX_RESPONSE_BYTES, fit, DEFAULT_SYMBOLS, RENAMED, read, priceLane, phase, expectation, units, warnings };
