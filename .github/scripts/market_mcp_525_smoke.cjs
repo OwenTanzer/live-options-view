@@ -30,9 +30,9 @@ for (const file of files) {
   manifest.push(hash(data) + '  ' + file + '\n');
 }
 require('node:assert/strict').equal(hash(manifest.join('')),
-  'e739496033a4fc774831ac49a9b8002a6915f2e48ce12ce61a163a2c22ce368b');
+  '7c49b74e5295774fabe9ca8fc4ec78f53f366d4dc94e3a687fbaf60f3b20e48f');
 require('node:assert/strict').equal(hash(reviewManifest.join('')),
-  'ffac4b28c9579f316ed7ade6d8ff88b78b614bb739443e15296fb68d07543781');
+  'c6f8cc6236a74c8ca68fe6167360ab1b05a4e83992613d1541ec0919df5fe694');
 
 const assert = require('node:assert/strict');
 const { Protocol, tools } = require('./market_mcp/server');
@@ -76,7 +76,7 @@ const call = args => rpc('tools/call', {name:'one_clock_observations', arguments
   assert.deepEqual(JSON.parse(guide.content[0].text), guide.structuredContent);
   assert.deepEqual(guide.structuredContent.inventory, expected);
   assert.equal(guide.structuredContent.interface_sha256,
-    '213ba1ef3bf125e2b4d91d24ac45b0dcb66cec6226bde42d909efba373db5fed');
+    '95fee93bf7728b61033af1a65c98dee00bfe4f333ccd6c5c428116f1dd4886c8');
   assert.equal(reads, 0);
   const {result} = await call(query);
   assert.deepEqual(result.structuredContent,page);
