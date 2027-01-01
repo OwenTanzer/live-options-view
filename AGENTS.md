@@ -26,6 +26,9 @@ into a fresh infrastructure audit.
 
 ## One Clock MCP releases and Stocks data rights
 
+- **Market MCP reader pins.** Follow [pin preparation](docs/MARKET_MCP_PINS.md)
+  after a reviewed reader merge. Verify the live rollback, obtain independent
+  review on the pin PR and keep publication and deployment manual.
 - **Live One Clock reader (#491).** The [isolated MCP publisher](.github/workflows/publish-market-mcp-one-clock-484.yml)
   reconstructs the reviewed source tree from a pinned baseline and the #484
   delta. Keep the source and tag guards intact. Pull requests verify the build.
