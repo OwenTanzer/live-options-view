@@ -12,9 +12,9 @@ on:
 permissions: {}
 
 env:
-  SOURCE_SHA: d8ddd9e9b8288d5ca022c8eeb2db1e0cf5228e42
-  SOURCE_TREE: 3468af8439b8673f46f9f6aee7d79b51e9c2fbd3
-  ROLLBACK: sha256:82fc5bc5c8a3a0a0c78d92b1105e3d853e0a3374d492b5dd2ee996226d5e4bc2
+  SOURCE_SHA: 9b6766324cd6e37d07478a6a7a2c97549338376d
+  SOURCE_TREE: 45066c7e15fbc8c387b1f79a9729121a83535516
+  ROLLBACK: sha256:9bc162801f4bcd58452831695e0441ac21c2a69c5549debb5b052ac3f9478bde
   IMAGE: ghcr.io/owentanzer/market-mcp-read-only
 
 jobs:
@@ -42,11 +42,17 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C source rev-parse HEAD^{tree})" = "$SOURCE_TREE"
-          test "$(git -C source rev-parse HEAD^1)" = 1ddbd97cf315e9a6c796b6bc3309942a56a54bfe
+          test "$(git -C source rev-parse HEAD^1)" = 5369c77347064f7f67d84e4b716d97637344e31a
           python3 publisher/.github/scripts/market_mcp_source_guard.py --repo source \
             --sha "$SOURCE_SHA" --master-ref refs/remotes/origin/master \
-            --allow market_mcp/README.md --allow market_mcp/hedge_cost.js \
-            --allow market_mcp/hedge_cost.test.js --allow market_mcp/term_structure.js
+            --allow market_mcp/GUIDE.md --allow market_mcp/README.md \
+            --allow market_mcp/consumer.js --allow market_mcp/feed_health.js \
+            --allow market_mcp/fixtures.js --allow market_mcp/guide.js \
+            --allow market_mcp/guide.test.js --allow market_mcp/hedge_cost.js \
+            --allow market_mcp/hedge_cost.test.js --allow market_mcp/monitor_bundle.js \
+            --allow market_mcp/monitor_bundle.test.js --allow market_mcp/server.js \
+            --allow market_mcp/source.js --allow market_mcp/term_structure.js \
+            --allow market_mcp/term_structure.test.js --allow market_mcp/volume_pace.test.js
           python3 -m unittest discover -s publisher/.github/scripts -p 'test_market_mcp_source_guard.py'
           python3 -m unittest discover -s publisher/.github/scripts -p 'test_market_mcp_tag_guard.py'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -130,7 +136,7 @@ jobs:
       contents: read
       packages: write
     env:
-      RELEASE_TAG: d8ddd9e9b8288d5ca022c8eeb2db1e0cf5228e42-run-${{ github.run_id }}-${{ github.run_attempt }}
+      RELEASE_TAG: 9b6766324cd6e37d07478a6a7a2c97549338376d-run-${{ github.run_id }}-${{ github.run_attempt }}
       VERIFIED_ID: ${{ needs.verify.outputs.image_id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
