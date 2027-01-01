@@ -1,6 +1,6 @@
 'use strict';
 // #493: at-the-money and 25-delta implied volatility per published QQQ
-// expiration, from the collector's 15-minute chain files (raw/weekly/).
+// expiration, from the collector's chain files (raw/weekly/).
 //
 // Volatility is derived here from two-sided quotes instead of copied from the
 // feed's IV column. The feed prices options with a zero interest rate: on
@@ -18,6 +18,7 @@ const MAX_EXPIRATIONS = 8, MAX_HISTORY = 8, LATE_AFTER = 2400;
 // The one- and three-month expirations are captured hourly, everything closer every 15 minutes.
 const HOURLY_BEYOND_DAYS = 14, HOURLY_LATE_AFTER = 5400;
 const daysBetween = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / 86400000);
+const captureCadence = (day, expiration) => daysBetween(day, expiration) > HOURLY_BEYOND_DAYS ? 3600 : 900;
 const lateAfter = (today, expiration) => daysBetween(today, expiration) > HOURLY_BEYOND_DAYS ? HOURLY_LATE_AFTER : LATE_AFTER;
 // Every quote used is judged against its own file's capture time. In 127 files from
 // Sep 9 to Dec 29 2026 the oldest of 16,225 two-sided quotes was 68 seconds old at
@@ -176,6 +177,25 @@ function collected(byExpiration, today) {
 }
 const tenorOf = (live, today, [, min, max]) => live.find(e => daysBetween(today, e) >= min && daysBetween(today, e) <= max) ?? null;
 
+function verdictFor(at, limit, now) {
+  const v = judge({ at, lateAfter: limit, window: 'regular' }, now);
+  return { ...v, status: { ok: 'fresh', late: 'stale' }[v.status] ?? v.status };
+}
+
+// Capture cadence belongs to the file's trade date. The existing query-time
+// late threshold can differ as an expiration moves into the near window.
+function timing(result, now, cadence, limit, basis) {
+  const capture = Date.parse(result.captured_at);
+  const verdict = verdictFor(result.oldest_input_at, limit, now);
+  return {
+    capture_cadence_seconds: cadence,
+    capture_age_seconds: capture <= now ? (now - capture) / 1000 : null,
+    time_basis: result.oldest_input_at ? basis : null,
+    age_seconds: verdict.age, stale_after_seconds: limit,
+    freshness: verdict.status
+  };
+}
+
 async function read(q, now, today, csv, { expiration = null, history_days = null } = {}) {
   const byExpiration = files(await q.json(KEY));
   // The same-day expiration has its own minute file (market_context).
@@ -190,11 +210,12 @@ async function read(q, now, today, csv, { expiration = null, history_days = null
   } else for (const e of wanted) jobs.push([e, byExpiration[e].at(-1)]);
   // Judged on the oldest quote behind the row's own numbers, never on the newest
   // receipt in the file. A row without numbers has nothing to call fresh.
-  const verdictFor = (at, limit = LATE_AFTER) => { const v = judge({ at, lateAfter: limit, window: 'regular' }, now); return { ...v, status: { ok: 'fresh', late: 'stale' }[v.status] ?? v.status }; };
   const rows = [];
   for (const [e, f] of jobs) {
     const result = measure(csv(await q.get(f.key)), e, f.key, f.captured);
-    rows.push({ expiration: e, trade_date: f.day, view: history_days ? 'historical' : 'latest', freshness: history_days ? 'historical' : verdictFor(result.oldest_input_at, lateAfter(today, e)).status, ...result });
+    const clock = timing(result, now, captureCadence(f.day, e), lateAfter(today, e), 'collector_receipt');
+    if (history_days) clock.freshness = 'historical';
+    rows.push({ expiration: e, trade_date: f.day, view: history_days ? 'historical' : 'latest', ...clock, ...result });
   }
   // Latest view: the expiration that is furthest behind decides. History: only the
   // newest day can be current; earlier days are records, whatever today's feed does.
@@ -202,13 +223,14 @@ async function read(q, now, today, csv, { expiration = null, history_days = null
   const dated = rows.filter(r => r.oldest_input_at), behind = r => (now - Date.parse(r.oldest_input_at)) / lateAfter(today, r.expiration);
   const decisive = history_days ? rows.at(-1) : dated.sort((a, b) => behind(b) - behind(a))[0];
   const observed = decisive?.oldest_input_at ?? null, limit = decisive ? lateAfter(today, decisive.expiration) : LATE_AFTER;
-  const verdict = verdictFor(observed, limit);
+  const verdict = verdictFor(observed, limit, now);
   const daysOut = e => daysBetween(today, e);
   const missing = TENORS.filter(t => tenorOf(live, today, t) === null).map(([tenor]) => ({ tenor, reason: 'not_collected' }));
   return { rows, status: !rows.length ? 'empty' : missing.length || rows.some(r => r.status !== 'ok') || ['stale', 'unknown'].includes(verdict.status) ? 'partial' : 'available',
     actual: { underlying: 'QQQ', newest_capture_at: rows.map(r => r.captured_at).filter(Boolean).sort().at(-1) ?? null, view: history_days ? 'daily_history' : 'latest' },
-    freshness: { status: verdict.status, reasons: verdict.reasons, observed_at: observed, age_seconds: verdict.age, stale_after_seconds: limit,
-      basis: history_days ? 'oldest quote used in the newest returned day; earlier rows are historical' : 'oldest quote used in any returned expiration' },
+    freshness: { status: history_days && verdict.status === 'fresh' ? 'historical' : verdict.status, reasons: verdict.reasons, observed_at: observed, age_seconds: verdict.age, stale_after_seconds: limit,
+      basis: history_days ? 'oldest receipt used on the newest returned day only. All rows are historical.' : 'oldest receipt in the row furthest behind relative to its threshold',
+      time_basis: observed ? 'collector_receipt' : null, capture_cadence_seconds: decisive?.capture_cadence_seconds ?? null },
     coverage: { requested_expiration: expiration && !rows.length ? 'not_published' : expiration, expirations_available: live, no_longer_collected: dormant, furthest_days: live.length ? daysOut(live.at(-1)) : null, missing_tenors: missing } };
 }
 const units = { '*.iv': 'annualized volatility as a fraction (0.16 = 16%)', skew_25_delta: 'put 25-delta IV minus call 25-delta IV, as a fraction', forward: 'USD/share', spot: 'USD/share', oldest_input_at: 'receipt time of the oldest quote behind this row', stale_quotes: 'two-sided quotes more than 120 seconds old at capture; never used', days_to_expiry: 'calendar days from the capture to the 16:00 ET close' };
@@ -216,5 +238,5 @@ const warnings = ['Volatility is computed from quote midpoints with the forward 
   'Values between listed strikes are linear interpolations; between names the strikes used. A level that is not bracketed is null, never extrapolated.',
   'Quotes are checked one by one against the capture time of their file. A level that needs a stale quote is null with a *_stale reason instead of falling back to wider strikes.',
   'Black-76 with calendar time and no discounting or early exercise. At one month that lowers IV by about 0.4% of its value at a 5% rate, at three months by about 1.2% (0.2 points on 20%).',
-  'Captures run every 15 minutes in the regular session, hourly for expirations more than two weeks out, and expirations are captured a few seconds apart.'];
-module.exports = { KEY, FILE, MAX_HISTORY, TENORS, YEAR_MS, files, collected, tenorOf, daysBetween, sessionsBetween, lateAfter, quotes, parityOf, d1, read, measure, impliedVol, price, normal, closeOf, captureOf, units, warnings };
+  'Latest excludes same-day. CSV captures run every 15 minutes in the regular session, hourly beyond 14 days. Fresh refers to the receipt threshold, never proof of live provider quotes. History ages refer to the original receipts.'];
+module.exports = { KEY, FILE, MAX_HISTORY, TENORS, YEAR_MS, files, collected, tenorOf, daysBetween, sessionsBetween, lateAfter, captureCadence, verdictFor, timing, quotes, parityOf, d1, read, measure, impliedVol, price, normal, closeOf, captureOf, units, warnings };

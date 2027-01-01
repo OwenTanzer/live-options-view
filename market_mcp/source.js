@@ -176,13 +176,17 @@ class Source {
       throw new DataError('incompatible_schema','Unexpected observation response or scope.');
     return page;
   }
-  query() {
+  query(tool) {
+    // Only the bundle combines the twelve health artifacts with the strip.
+    // Reserve one fixed read under the same byte and deadline limits.
+    let stripReserved = tool === 'monitor_bundle';
     const started = Date.now(); let requests = 0, bytes = 0;
     const evidence = [];
     let cutoff = null;
     const get = async (key, pathSymbol = null) => {
       permitted(key);
-      if (++requests > LIMITS.requests) throw new DataError('excessive_request', 'Query request limit exceeded.', key);
+      if (stripReserved && key === 'intraday/prices.json') stripReserved = false;
+      else if (++requests > LIMITS.requests) throw new DataError('excessive_request', 'Query request limit exceeded.', key);
       const remainingMs = LIMITS.timeout_ms - (Date.now() - started);
       if (remainingMs <= 0) throw new DataError('upstream_timeout', 'Query deadline exceeded.', key);
       const cap = Math.min(LIMITS.artifact_bytes, LIMITS.query_bytes - bytes);

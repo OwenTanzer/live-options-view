@@ -2,6 +2,7 @@
 // qqq_hedge_cost on made-up chains priced from a known volatility and forward,
 // so the right contract, IV and delta are all known in advance.
 const test = require('node:test');
+const { fixtureClient } = require('./fixtures');
 const assert = require('node:assert/strict');
 const { Consumer } = require('./consumer');
 const { Source, DataError } = require('./source');
@@ -165,7 +166,7 @@ async function observed(edit=()=>{}, source=CLOCKS, now=NOW, multi=false) {
   });
   const files = multi ? store() : store([]);
   files['intraday/latest.json'] = minute({timestamp:stamp(0),rows,quote_time_source:source});
-  return call(files,multi ? {} : {expiration:EXP},now);
+  return (await fixtureClient(files, now)).call('qqq_hedge_cost', multi ? {} : { expiration: EXP });
 }
 
 test('DXLink observations date the ATM, forward, delta buckets and minute freshness', async () => {
@@ -174,6 +175,10 @@ test('DXLink observations date the ATM, forward, delta buckets and minute freshn
   assert.equal(row.quote_times,'per_quote');
   assert.deepEqual(row.quote_time_source,CLOCKS);
   assert.equal(row.observed_pairs,162);
+  assert.equal(row.time_basis, 'provider_event');
+  assert.equal(row.capture_cadence_seconds, 60);
+  assert.equal(row.capture_age_seconds, 298);
+  assert.equal(row.age_seconds, 307);
   assert.equal(row.oldest_input_at,stamp(9));
   assert.equal(row.stale_after_seconds,300);
   assert.equal(out.freshness.status,'stale'); // capture 298 s ago, older side 307 s
@@ -208,6 +213,9 @@ test('no provider pair means no derived prices, even with recent receipts', asyn
     const row = (await observed(edit)).rows[0];
     assert.equal(row.quote_times,'not_published');
     assert.equal(row.oldest_input_at,null);
+    assert.equal(row.age_seconds, null);
+    assert.equal(row.time_basis, null);
+    assert.equal(row.freshness, 'unknown');
     assert.equal(row.forward,null);
     assert.ok(row.contracts.every(c=>c.mid===null && c.delta===null));
   }

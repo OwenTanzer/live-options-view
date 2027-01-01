@@ -401,7 +401,7 @@ class Consumer {
       try { return await this.source.observations(a); }
       catch (e) { return {schema:'one-clock.observations.v1',status:'failed',errors:[errorRecord(e)]}; }
     }
-    const q = this.source.query();
+    const q = this.source.query(name);
     const marketDataset = supportedUnderlying(underlyingOf(a)) ? UNDERLYINGS[underlyingOf(a)].dataset : 'unsupported_underlying';
     const dataset = name === 'market_context' ? marketDataset : TOOL_DATASETS[name] || (name === 'discover_sources' ? 'source_catalog' : 'detail');
     let out = this.envelope(dataset, a, q);
@@ -485,7 +485,11 @@ class Consumer {
     return out;
   }
   async volume(a, q, out) {
-    args(a, ['symbol']); const symbol = a.symbol ?? 'QQQ';
+    args(a, ['symbols', 'symbol']);
+    const plural = Object.hasOwn(a, 'symbols'), legacy = Object.hasOwn(a, 'symbol');
+    check(!(plural && legacy), 'Use symbols or the legacy symbol, never both.', 'invalid_filter');
+    check(!plural || (Array.isArray(a.symbols) && a.symbols.length === 1), 'symbols must contain exactly one ticker.', 'invalid_filter');
+    const symbol = plural ? a.symbols[0] : legacy ? a.symbol : 'QQQ';
     check(volumePace.SYMBOLS.includes(symbol), `symbol must be one of ${volumePace.SYMBOLS.join(', ')}.`, 'invalid_filter');
     return Object.assign(out, await volumePace.read(q, this.now(), symbol));
   }
@@ -599,11 +603,11 @@ class Consumer {
     out.treasury_curve = {tool:'treasury_curve',dataset:'treasury_curve',source_locator:treasury.KEY,measures:['yields','change_bp','spreads_bp'],availability:'query required'};
     out.hedge_cost = {tool:'qqq_hedge_cost',dataset:'qqq_hedge_cost',underlying:'QQQ',expirations:['same_day','next_session','nearest_weekly'],contracts:['atm','25_delta','10_delta'],availability:'query required'};
     out.term_structure = {tool:'qqq_term_structure',dataset:'qqq_term_structure',underlying:'QQQ',measures:['atm_iv','put_25_delta','call_25_delta','skew_25_delta'],availability:'query required'};
-    out.volume_pace = {tool:'volume_pace',dataset:'volume_pace',symbols:volumePace.SYMBOLS,windows_minutes:volumePace.WINDOWS,availability:'query required'};
+    out.volume_pace = {tool:'volume_pace',dataset:'volume_pace',symbols:volumePace.SYMBOLS,max_symbols:1,legacy_filter:'symbol',windows_minutes:volumePace.WINDOWS,availability:'query required'};
     out.order_flow = {tool:'order_flow',dataset:'qqq_order_flow',underlying:'QQQ',windows_minutes:orderFlow.WINDOWS,availability:'query required'};
     out.overview_history = {tool:'overview_history',dataset:'overview_history',source_locator:overviewHistory.KEY,measures:['points','window_change','session_high','session_low'],availability:'query required'};
     out.feed_health = {tool:'feed_health',scope:'every published feed judged against its own cadence and market hours'};
-    out.monitor_bundle = {tool:'monitor_bundle',scope:'selected prices, every feed status, what each feed should be doing now and the remaining daily requests, in one call'};
+    out.monitor_bundle = {tool:'monitor_bundle',max_artifact_requests:LIMITS.requests+1,scope:'selected prices, feed status, collector errors, expected activity and remaining daily requests'};
     out.unsupported = ['shared_PCR','shared_max_pain','historical_VWAP_RVOL','account_trading_momentum','buy_only_Black_Scholes','private_accounts_positions_orders'];
     out.limits = LIMITS; out.status = out.capabilities.some(c => ['missing_publication','failed'].includes(c.availability)) ? 'partial' : 'available'; return out;
   }
