@@ -1,0 +1,81 @@
+name: Prepare Market MCP reader pins
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/prepare-market-mcp-pins.yml
+      - .github/scripts/prepare_market_mcp_pins.py
+      - .github/scripts/test_prepare_market_mcp_pins.py
+      - .github/scripts/market_mcp_source_guard.py
+      - .github/scripts/market_mcp_tag_guard.py
+      - .github/scripts/market_mcp_525_smoke.cjs
+      - .github/workflows/publish-market-mcp-guide-525.yml
+  push:
+    branches: [master]
+    paths: ['market_mcp/**']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Replay the reviewed reader release and test refusals
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_prepare_market_mcp_pins.py'
+
+  candidate:
+    needs: test
+    if: github.event_name == 'push' && github.repository == 'OwenTanzer/live-options-view' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Prepare a candidate from one approved reader merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^1)" = "${{ github.event.before }}"
+          python3 -B .github/scripts/prepare_market_mcp_pins.py --prepare "$RUNNER_TEMP/reader.patch" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verify the staged and stamped runtime with the proposed smoke pins
+        run: |
+          set -euo pipefail
+          git apply --index "$RUNNER_TEMP/reader.patch"
+          stage="$(mktemp -d)"
+          python3 -B - "$stage" <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, ".github/scripts")
+          from prepare_market_mcp_pins import runtime, PUBLISHER, rev
+          for name, data in runtime(rev("HEAD"), Path(PUBLISHER).read_text()).items():
+              file = Path(sys.argv[1]) / name
+              file.parent.mkdir(parents=True, exist_ok=True)
+              file.write_bytes(data)
+          PY
+          smoke="$PWD/.github/scripts/market_mcp_525_smoke.cjs"
+          cd "$stage"
+          node - < "$smoke"
+          printf '%s' "$GITHUB_SHA" > market_mcp/release-revision
+          node - "$GITHUB_SHA" < "$smoke"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reader-pins-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reader.patch
+          retention-days: 7
+          if-no-files-found: error
