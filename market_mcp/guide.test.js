@@ -42,6 +42,12 @@ test('stdio guide follows the actual inventory and requires no artifacts',()=>{
   assert.deepEqual(read(detail).tool,tools.find(t=>t.name==='one_clock_observations'));
   assert.match(page.sections.availability,/build only/);
   assert.match(page.sections.start,/discover_sources.*feed_health/);
+  const bundle = tools.find(t=>t.name==='monitor_bundle');
+  for (const text of [bundle.description, page.sections.start]) {
+    assert.doesNotMatch(text,/replaces?[^.]*market_overview/i);
+    assert.match(text,/market_overview[^.]*volume[^.]*full per-symbol provenance/i);
+    assert.match(text,/feed_health for health alone/i);
+  }
 });
 
 test('every selector mirrors tools/list without Consumer calls or reflecting invalid input',async()=>{

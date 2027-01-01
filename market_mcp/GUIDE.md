@@ -4,7 +4,7 @@ Generated from the local MCP registry with `node market_mcp/render-guide.js`. Ch
 
 `market-tools-guide.v1` · options-view-market-reader 0.1.0 · MCP 2025-11-25
 
-Interface SHA-256 `b09fd0c57bb2553f20f58ca6ca474aa0d43e96c89c8d9d6bbf872c56c612e22a`
+Interface SHA-256 `95fee93bf7728b61033af1a65c98dee00bfe4f333ccd6c5c428116f1dd4886c8`
 
 **Usage**
 
@@ -12,7 +12,7 @@ Call market_tools_guide with {} for this overview or {"tool":"market_context"} f
 
 **Start**
 
-For a routine check, use monitor_bundle once for prices, changes and feed status. Use discover_sources for dataset capabilities, coverage and supported filters. Use feed_health for health alone. The bundle includes both collectors and their last errors. Neither probe covers every tool. Check the specific result before reporting a value.
+Use monitor_bundle for compact prices, changes, feed status and the last errors from both collectors. Use market_overview for volume and full per-symbol provenance. Check discover_sources for coverage and filters. Use feed_health for health alone. Check the specific result before reporting a value.
 
 **Availability**
 
@@ -82,7 +82,7 @@ Read the latest QQQ or SPY underlying context and a bounded chain page (underlyi
 
 ### `monitor_bundle`
 
-One call for a routine check: prices and changes for up to 20 overview symbols (18 by default), feed status, collector details including last errors, expected activity, symbols that were renamed or retired, and the requests left today. Replaces separate market_overview and feed_health calls.
+Get compact prices and changes for up to 20 overview symbols (18 by default), feed status, collector details including last errors, expected activity, renamed or retired symbols and remaining daily requests. Use market_overview for volume and full per-symbol provenance. Use feed_health for health alone.
 
 ### `squeeze_results`
 
